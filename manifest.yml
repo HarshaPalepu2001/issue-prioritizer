@@ -1,0 +1,32 @@
+
+modules:
+  jiraServiceManagement:queuePage:
+    - key: issue-prioritizer-hello-world-page
+      resource: main
+      resolver:
+        function: resolver
+      title: Distance Prioritizer
+
+  function:
+    - key: resolver
+      handler: index.handler
+
+resources:
+  - key: main
+    path: static/hello-world/build
+
+permissions:
+  scopes:
+    - read:jira-work
+    - storage:app
+  external:
+    fetch:
+      backend:
+        - https://api.geoapify.com
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/08ff73eb-5e7d-49fc-aeed-a0ffb499a5b8
