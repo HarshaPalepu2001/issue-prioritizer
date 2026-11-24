@@ -93,13 +93,11 @@
 
     <h1>Distance Prioritizer</h1>
 
-    <p class="subtitle">
-      Technician Live GPS Tracking
-    </p>
+    <p class="subtitle">Technician Live GPS Tracking</p>
 
     <p class="subtitle">
       Enable location tracking to share your current GPS coordinates
-      with the Jira Distance Prioritizer queue page.
+      with the Distance Prioritizer dashboard.
     </p>
 
     <button id="startButton" onclick="startTracking()">
@@ -121,12 +119,19 @@
 
     <p class="small">
       Keep this browser tab open while live tracking is required.
-      Your coordinates are sent to the Jira page that opened this tab.
+      Your latest coordinates are shared through the secure session
+      channel with your Distance Prioritizer dashboard.
     </p>
 
   </div>
 
   <script>
+    const WORKER_URL =
+      'https://distance-prioritizer-gps.swasthikpaneyadka.workers.dev';
+
+    const params = new URLSearchParams(window.location.search);
+    const channel = params.get('channel');
+
     let watchId = null;
     let tracking = false;
 
@@ -134,28 +139,106 @@
     const startButton = document.getElementById('startButton');
     const stopButton = document.getElementById('stopButton');
 
-    // Send messages to the Jira queue page that opened this tab.
-    function sendToQueue(message) {
-      if (!window.opener || window.opener.closed) {
-        statusElement.className = 'status error';
-        statusElement.textContent =
-          'The Jira queue page connection is unavailable. ' +
-          'Please open this page using Enable Live Location from Jira.';
-        return false;
+    function showError(message) {
+      statusElement.className = 'status error';
+      statusElement.textContent = message;
+    }
+
+    function showStatus(message) {
+      statusElement.className = 'status';
+      statusElement.textContent = message;
+    }
+
+    async function sendLocationToWorker(position) {
+      const latitude = position.coords.latitude;
+      const longitude = position.coords.longitude;
+      const accuracy = position.coords.accuracy;
+
+      const updatedAt = new Date().toISOString();
+
+      try {
+        const response = await fetch(
+          `${WORKER_URL}/location?channel=${encodeURIComponent(channel)}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              latitude,
+              longitude,
+              accuracy,
+              updatedAt
+            })
+          }
+        );
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+          throw new Error(result.message || 'GPS upload failed.');
+        }
+
+        statusElement.className = 'status success';
+
+        statusElement.innerHTML = `
+          <strong>Live location active</strong><br><br>
+          Latitude: ${latitude}<br>
+          Longitude: ${longitude}<br>
+          Accuracy: Approximately ${Math.round(accuracy)} metres<br>
+          Last updated: ${new Date(updatedAt).toLocaleTimeString()}<br>
+          Cloudflare connection: Connected
+        `;
+
+      } catch (error) {
+        console.error('GPS upload error:', error);
+
+        showError(
+          'GPS detected, but could not send the location to Cloudflare. ' +
+          (error.message || 'Check your internet connection.')
+        );
+      }
+    }
+
+    function handleLocation(position) {
+      sendLocationToWorker(position);
+    }
+
+    function handleLocationError(error) {
+      let message;
+
+      switch (error.code) {
+        case 1:
+          message =
+            'Location permission denied. Allow location access in browser settings.';
+          break;
+
+        case 2:
+          message =
+            'Your current location could not be determined.';
+          break;
+
+        case 3:
+          message =
+            'GPS request timed out. Please try again.';
+          break;
+
+        default:
+          message =
+            'Unable to retrieve your GPS location.';
       }
 
-      window.opener.postMessage(
-        {
-          source: 'distance-prioritizer-gps',
-          ...message
-        },
-        '*'
-      );
-
-      return true;
+      showError(message);
     }
 
     function startTracking() {
+      if (!channel || !/^[a-f0-9]{64}$/i.test(channel)) {
+        showError(
+          'Invalid GPS session. Please open the GPS page again from Jira.'
+        );
+        return;
+      }
+
       if (!navigator.geolocation) {
         showError('Your browser does not support GPS location.');
         return;
@@ -166,26 +249,17 @@
         return;
       }
 
-      if (!window.opener || window.opener.closed) {
-        showError(
-          'Open this page using the Enable Live Location button ' +
-          'inside the Jira queue page.'
-        );
-        return;
-      }
-
       startButton.disabled = true;
-      statusElement.className = 'status';
-      statusElement.textContent = 'Requesting GPS location permission...';
+      showStatus('Requesting GPS location permission...');
 
       navigator.geolocation.getCurrentPosition(
         (position) => {
-          updateLocation(position);
+          handleLocation(position);
 
           tracking = true;
 
           watchId = navigator.geolocation.watchPosition(
-            updateLocation,
+            handleLocation,
             handleLocationError,
             {
               enableHighAccuracy: true,
@@ -195,6 +269,7 @@
           );
 
           startButton.style.display = 'none';
+          startButton.disabled = false;
           stopButton.style.display = 'block';
         },
         (error) => {
@@ -209,32 +284,6 @@
       );
     }
 
-    function updateLocation(position) {
-      const latitude = position.coords.latitude;
-      const longitude = position.coords.longitude;
-      const accuracy = position.coords.accuracy;
-
-      const updatedAt = new Date().toISOString();
-
-      statusElement.className = 'status success';
-
-      statusElement.innerHTML = `
-        <strong>Live location active</strong><br><br>
-        Latitude: ${latitude}<br>
-        Longitude: ${longitude}<br>
-        Accuracy: Approximately ${Math.round(accuracy)} metres<br>
-        Last updated: ${new Date(updatedAt).toLocaleTimeString()}
-      `;
-
-      sendToQueue({
-        type: 'LOCATION_UPDATE',
-        latitude,
-        longitude,
-        accuracy,
-        updatedAt
-      });
-    }
-
     function stopTracking() {
       if (watchId !== null) {
         navigator.geolocation.clearWatch(watchId);
@@ -243,56 +292,30 @@
 
       tracking = false;
 
-      sendToQueue({
-        type: 'LOCATION_STOPPED'
-      });
-
       startButton.disabled = false;
       startButton.style.display = 'block';
       stopButton.style.display = 'none';
 
-      statusElement.className = 'status';
-      statusElement.textContent = 'Live location tracking stopped.';
+      showStatus(
+        'Live location tracking stopped. The last saved location may remain available temporarily.'
+      );
     }
 
-    function handleLocationError(error) {
-      let message;
-
-      switch (error.code) {
-        case 1:
-          message = 'Location permission denied. Allow location access in browser settings.';
-          break;
-        case 2:
-          message = 'Your current location could not be determined.';
-          break;
-        case 3:
-          message = 'GPS request timed out. Please try again.';
-          break;
-        default:
-          message = 'Unable to retrieve your GPS location.';
-      }
-
-      showError(message);
-    }
-
-    function showError(message) {
-      statusElement.className = 'status error';
-      statusElement.textContent = message;
-    }
-
-    // Inform the queue page that the GPS page is ready.
     window.addEventListener('load', () => {
-      sendToQueue({
-        type: 'GPS_PAGE_READY'
-      });
+      if (!channel || !/^[a-f0-9]{64}$/i.test(channel)) {
+        showError(
+          'No valid GPS session was provided. Open this page from the Jira dashboard.'
+        );
+      } else {
+        showStatus(
+          'GPS page ready. Click Enable Live Location to begin.'
+        );
+      }
     });
 
-    // Inform the queue page if this tab is closed.
     window.addEventListener('beforeunload', () => {
-      if (tracking) {
-        sendToQueue({
-          type: 'LOCATION_STOPPED'
-        });
+      if (tracking && watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
       }
     });
   </script>
