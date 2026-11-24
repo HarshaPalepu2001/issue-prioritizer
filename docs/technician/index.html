@@ -1,0 +1,301 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Distance Prioritizer - Technician GPS</title>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: Arial, sans-serif;
+      background: #F4F5F7;
+      color: #172B4D;
+    }
+
+    .container {
+      max-width: 600px;
+      margin: 40px auto;
+      padding: 28px;
+      background: white;
+      border-radius: 12px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+    }
+
+    h1 {
+      margin-top: 0;
+      font-size: 25px;
+    }
+
+    .subtitle {
+      color: #626F86;
+      line-height: 1.5;
+    }
+
+    button {
+      width: 100%;
+      padding: 14px;
+      margin-top: 12px;
+      border: none;
+      border-radius: 6px;
+      color: white;
+      background: #0C66E4;
+      font-size: 15px;
+      font-weight: bold;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .stop {
+      background: #AE2E24;
+    }
+
+    .status {
+      margin-top: 20px;
+      padding: 15px;
+      background: #F4F5F7;
+      border-radius: 6px;
+      line-height: 1.6;
+      overflow-wrap: anywhere;
+    }
+
+    .success {
+      background: #E3FCEF;
+      color: #216E4E;
+    }
+
+    .error {
+      background: #FFEBE6;
+      color: #AE2E24;
+    }
+
+    .small {
+      font-size: 12px;
+      color: #626F86;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="container">
+
+    <h1>Distance Prioritizer</h1>
+
+    <p class="subtitle">
+      Technician Live GPS Tracking
+    </p>
+
+    <p class="subtitle">
+      Enable location tracking to share your current GPS coordinates
+      with the Jira Distance Prioritizer queue page.
+    </p>
+
+    <button id="startButton" onclick="startTracking()">
+      Enable Live Location
+    </button>
+
+    <button
+      id="stopButton"
+      class="stop"
+      onclick="stopTracking()"
+      style="display: none;"
+    >
+      Stop Live Location
+    </button>
+
+    <div id="status" class="status">
+      Waiting for GPS permission.
+    </div>
+
+    <p class="small">
+      Keep this browser tab open while live tracking is required.
+      Your coordinates are sent to the Jira page that opened this tab.
+    </p>
+
+  </div>
+
+  <script>
+    let watchId = null;
+    let tracking = false;
+
+    const statusElement = document.getElementById('status');
+    const startButton = document.getElementById('startButton');
+    const stopButton = document.getElementById('stopButton');
+
+    // Send messages to the Jira queue page that opened this tab.
+    function sendToQueue(message) {
+      if (!window.opener || window.opener.closed) {
+        statusElement.className = 'status error';
+        statusElement.textContent =
+          'The Jira queue page connection is unavailable. ' +
+          'Please open this page using Enable Live Location from Jira.';
+        return false;
+      }
+
+      window.opener.postMessage(
+        {
+          source: 'distance-prioritizer-gps',
+          ...message
+        },
+        '*'
+      );
+
+      return true;
+    }
+
+    function startTracking() {
+      if (!navigator.geolocation) {
+        showError('Your browser does not support GPS location.');
+        return;
+      }
+
+      if (!window.isSecureContext) {
+        showError('GPS requires a secure HTTPS connection.');
+        return;
+      }
+
+      if (!window.opener || window.opener.closed) {
+        showError(
+          'Open this page using the Enable Live Location button ' +
+          'inside the Jira queue page.'
+        );
+        return;
+      }
+
+      startButton.disabled = true;
+      statusElement.className = 'status';
+      statusElement.textContent = 'Requesting GPS location permission...';
+
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          updateLocation(position);
+
+          tracking = true;
+
+          watchId = navigator.geolocation.watchPosition(
+            updateLocation,
+            handleLocationError,
+            {
+              enableHighAccuracy: true,
+              maximumAge: 5000,
+              timeout: 20000
+            }
+          );
+
+          startButton.style.display = 'none';
+          stopButton.style.display = 'block';
+        },
+        (error) => {
+          startButton.disabled = false;
+          handleLocationError(error);
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 5000,
+          timeout: 20000
+        }
+      );
+    }
+
+    function updateLocation(position) {
+      const latitude = position.coords.latitude;
+      const longitude = position.coords.longitude;
+      const accuracy = position.coords.accuracy;
+
+      const updatedAt = new Date().toISOString();
+
+      statusElement.className = 'status success';
+
+      statusElement.innerHTML = `
+        <strong>Live location active</strong><br><br>
+        Latitude: ${latitude}<br>
+        Longitude: ${longitude}<br>
+        Accuracy: Approximately ${Math.round(accuracy)} metres<br>
+        Last updated: ${new Date(updatedAt).toLocaleTimeString()}
+      `;
+
+      sendToQueue({
+        type: 'LOCATION_UPDATE',
+        latitude,
+        longitude,
+        accuracy,
+        updatedAt
+      });
+    }
+
+    function stopTracking() {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+
+      tracking = false;
+
+      sendToQueue({
+        type: 'LOCATION_STOPPED'
+      });
+
+      startButton.disabled = false;
+      startButton.style.display = 'block';
+      stopButton.style.display = 'none';
+
+      statusElement.className = 'status';
+      statusElement.textContent = 'Live location tracking stopped.';
+    }
+
+    function handleLocationError(error) {
+      let message;
+
+      switch (error.code) {
+        case 1:
+          message = 'Location permission denied. Allow location access in browser settings.';
+          break;
+        case 2:
+          message = 'Your current location could not be determined.';
+          break;
+        case 3:
+          message = 'GPS request timed out. Please try again.';
+          break;
+        default:
+          message = 'Unable to retrieve your GPS location.';
+      }
+
+      showError(message);
+    }
+
+    function showError(message) {
+      statusElement.className = 'status error';
+      statusElement.textContent = message;
+    }
+
+    // Inform the queue page that the GPS page is ready.
+    window.addEventListener('load', () => {
+      sendToQueue({
+        type: 'GPS_PAGE_READY'
+      });
+    });
+
+    // Inform the queue page if this tab is closed.
+    window.addEventListener('beforeunload', () => {
+      if (tracking) {
+        sendToQueue({
+          type: 'LOCATION_STOPPED'
+        });
+      }
+    });
+  </script>
+
+</body>
+</html>
