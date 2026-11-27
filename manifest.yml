@@ -1,5 +1,6 @@
-
 modules:
+  # Dispatcher view inside JSM: tickets, technicians on duty, and the address
+  # of the technician web app.
   jiraServiceManagement:queuePage:
     - key: issue-prioritizer-hello-world-page
       resource: main
@@ -7,9 +8,36 @@ modules:
         function: resolver
       title: Distance Prioritizer
 
+  # Technician web app: the page technicians open on their phone, its "Sign
+  # in with Atlassian" callback, and the JSON API it calls. Web trigger URLs
+  # are public; every API call needs a signed-in session.
+  webtrigger:
+    - key: technician-app
+      function: technician-app-fn
+      response:
+        type: dynamic
+
+  # Keeps each technician's job list current without polling Jira. Only
+  # events for issues in the DIST project invoke the function.
+  trigger:
+    - key: issue-events
+      function: issue-events-fn
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
+        - avi:jira:assigned:issue
+        - avi:jira:deleted:issue
+      filter:
+        expression: event.issue.fields.project.key == 'DIST'
+        onError: IGNORE_AND_LOG
+
   function:
     - key: resolver
       handler: index.handler
+    - key: technician-app-fn
+      handler: index.technicianApp
+    - key: issue-events-fn
+      handler: index.issueEvents
 
 resources:
   - key: main
@@ -17,16 +45,27 @@ resources:
 
 permissions:
   scopes:
+    # Read tickets for the dispatcher view and the technicians' job lists.
+    # Technicians' own changes are written with their Atlassian sign-in, so
+    # the app itself needs no write scope.
     - read:jira-work
+    # Forge KVS: sessions, job lists, locations, geocoding cache.
     - storage:app
   external:
     fetch:
       backend:
-        - https://api.geoapify.com
+        # Geocoding: customer addresses are sent to Geoapify.
+        - address: https://api.geoapify.com
+          inScopeEUD: true
+        # Sign in with Atlassian, and Jira calls made as the technician.
+        - address: https://auth.atlassian.com
+          inScopeEUD: true
+        - address: https://api.atlassian.com
+          inScopeEUD: true
 
 app:
   runtime:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
-  id: ari:cloud:ecosystem::app/08ff73eb-5e7d-49fc-aeed-a0ffb499a5b8
+  id: ari:cloud:ecosystem::app/3216065c-522b-4e0a-9134-31d9dd5e46ff
