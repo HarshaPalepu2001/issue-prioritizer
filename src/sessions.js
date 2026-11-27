@@ -8,22 +8,32 @@
 //                                  the session. Kept apart from the session so
 //                                  writing it can never bring a signed-out
 //                                  session back; it means nothing on its own.
-//   techloc:<accountId>        → technician status for the dispatcher view:
-//                                  { accountId, displayName, onDuty,
-//                                    dayStartedAt, latitude, longitude,
-//                                    accuracy, recordedAt, receivedAt,
-//                                    nextJob }
-//   trail:<accountId>:<time>   → { points: [...] }  one uploaded batch, kept
-//                                  TRAIL_RETENTION_DAYS for audit
+//   techduty:<accountId>       → { accountId, displayName, onDuty,
+//                                    dayStartedAt, dayEndedAt }
+//                                  written only by start/end of day
+//   techpos:<accountId>        → { latitude, longitude, accuracy,
+//                                    recordedAt, receivedAt }
+//                                  live position, written only by uploads
+//                                  and arrivals, removed at end of day
+//   techloc:<accountId>        → { accountId, displayName, nextJob,
+//                                    currentJob, openJobs }  job progress
+//   trail:<accountId>:<time>:<random> → { points: [...] }  one uploaded
+//                                  batch, kept TRAIL_RETENTION_DAYS for audit
+//
+// Duty, position and job progress are separate records so that a write to
+// one can never undo another: a location upload finishing at the same moment
+// as "end my day" cannot put the technician back on duty or re-share their
+// position. lib/technician-status.js combines them.
 //
 // A session is created after "Sign in with Atlassian" succeeds. The browser
 // keeps the raw token and sends it as `Authorization: Bearer <token>`; only
 // its hash is stored here.
 
+import { randomUUID } from 'node:crypto';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { createToken, hashToken } from './lib/tokens.js';
 import { SESSION_TTL_DAYS, TRAIL_RETENTION_DAYS } from './config.js';
-import { HIDDEN_POSITION } from './lib/technician-status.js';
+import { combineStatus } from './lib/technician-status.js';
 
 // Status records not updated for this long are removed automatically.
 const STATUS_TTL_DAYS = 30;
@@ -93,76 +103,148 @@ export async function deleteSession(token) {
   await Promise.all([kvs.delete(`session:${hash}`), kvs.delete(`sessioncheck:${hash}`)]);
 }
 
-/** Current status of one technician, or null. */
+const STATUS_TTL = { ttl: { value: STATUS_TTL_DAYS, unit: 'DAYS' } };
+
+/** Whether the technician is on duty, read fresh. Null when never set. */
+export async function getDuty(accountId) {
+  return (await kvs.get(`techduty:${accountId}`)) || null;
+}
+
+/** Current status of one technician (duty, live position, job progress). */
 export async function getTechnicianStatus(accountId) {
-  return (await kvs.get(`techloc:${accountId}`)) || null;
+  const [duty, position, jobs] = await Promise.all([
+    getDuty(accountId),
+    kvs.get(`techpos:${accountId}`),
+    kvs.get(`techloc:${accountId}`)
+  ]);
+
+  return combineStatus({
+    accountId,
+    displayName: duty?.displayName || jobs?.displayName || null,
+    duty,
+    position,
+    jobs
+  });
 }
 
 /**
- * Merge changes into a technician's status record. Pass `current` when it
- * has just been read, to save a second read.
+ * Start or end the technician's day. Either way the current and next job are
+ * cleared (the page reloads them when the day starts); ending the day also
+ * removes the live position.
  */
-export async function updateTechnicianStatus(session, changes, current) {
-  if (current === undefined) current = await getTechnicianStatus(session.accountId);
+export async function setDuty(session, onDuty) {
+  const now = new Date().toISOString();
+  const previous = await getDuty(session.accountId);
+
+  const duty = {
+    accountId: session.accountId,
+    displayName: session.displayName,
+    onDuty,
+    dayStartedAt: onDuty ? now : previous?.dayStartedAt || null,
+    dayEndedAt: onDuty ? null : now
+  };
+
+  await kvs.set(`techduty:${session.accountId}`, duty, STATUS_TTL);
+
+  await Promise.all([
+    onDuty ? null : kvs.delete(`techpos:${session.accountId}`),
+    updateTechnicianStatus(session, { nextJob: null, currentJob: null })
+  ]);
+
+  return duty;
+}
+
+/** Merge changes into the technician's job progress (next/current job). */
+export async function updateTechnicianStatus(session, changes) {
+  const current = (await kvs.get(`techloc:${session.accountId}`)) || {};
   const record = {
-    ...(current || {}),
+    nextJob: current.nextJob ?? null,
+    currentJob: current.currentJob ?? null,
+    openJobs: current.openJobs ?? null,
     ...changes,
     accountId: session.accountId,
     displayName: session.displayName
   };
 
-  await kvs.set(`techloc:${session.accountId}`, record, {
-    ttl: { value: STATUS_TTL_DAYS, unit: 'DAYS' }
-  });
-
+  await kvs.set(`techloc:${session.accountId}`, record, STATUS_TTL);
   return record;
 }
 
 /**
- * Save one uploaded batch of points: the batch goes to the audit trail and,
- * while the technician is on duty, the newest point becomes their live
- * position. Once they are off duty (including the "end my day" call that
- * sends the last points) the live position is cleared instead.
+ * Save one batch of points to the audit trail. With `updatePosition`, the
+ * newest point also becomes the technician's live position; callers pass it
+ * only after checking the technician is on duty.
  */
-export async function savePoints(session, points, extraStatus = {}, current) {
+export async function savePoints(session, points, { updatePosition }) {
   const receivedAt = new Date().toISOString();
   const latest = points[points.length - 1];
 
-  if (current === undefined) current = await getTechnicianStatus(session.accountId);
-  const onDuty = extraStatus.onDuty ?? current?.onDuty === true;
+  const writes = [
+    kvs.set(
+      // The random part keeps two batches received in the same millisecond
+      // (an arrival and an upload, say) from overwriting each other.
+      `trail:${session.accountId}:${receivedAt}:${randomUUID().slice(0, 8)}`,
+      { points },
+      { ttl: { value: TRAIL_RETENTION_DAYS, unit: 'DAYS' } }
+    )
+  ];
 
-  await kvs.set(
-    `trail:${session.accountId}:${receivedAt}`,
-    { points },
-    { ttl: { value: TRAIL_RETENTION_DAYS, unit: 'DAYS' } }
-  );
+  if (updatePosition) {
+    writes.push(
+      kvs.set(
+        `techpos:${session.accountId}`,
+        {
+          latitude: latest.latitude,
+          longitude: latest.longitude,
+          accuracy: latest.accuracy,
+          recordedAt: latest.recordedAt,
+          receivedAt
+        },
+        STATUS_TTL
+      )
+    );
+  }
 
-  const position = onDuty
-    ? {
-        latitude: latest.latitude,
-        longitude: latest.longitude,
-        accuracy: latest.accuracy,
-        recordedAt: latest.recordedAt
-      }
-    : HIDDEN_POSITION;
-
-  return updateTechnicianStatus(session, { ...extraStatus, ...position, receivedAt }, current);
+  await Promise.all(writes);
 }
 
-/** Status of every technician who has used the app (newest first). */
-export async function listTechnicianLocations() {
-  const technicians = [];
+/** Every value stored under a key prefix, by account id. */
+async function readAll(prefix) {
+  const byAccount = new Map();
   let cursor;
 
   // KVS returns results in pages; keep asking until there is no next page.
   do {
-    let query = kvs.query().where('key', WhereConditions.beginsWith('techloc:')).limit(100);
+    let query = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(100);
     if (cursor) query = query.cursor(cursor);
 
     const page = await query.getMany();
-    technicians.push(...page.results.map((result) => result.value));
+    for (const result of page.results) byAccount.set(result.key.slice(prefix.length), result.value);
     cursor = page.nextCursor;
   } while (cursor);
 
-  return technicians.sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
+  return byAccount;
+}
+
+/** Status of every technician who has used the app (most recently seen first). */
+export async function listTechnicianLocations() {
+  const [duties, positions, jobs] = await Promise.all([
+    readAll('techduty:'),
+    readAll('techpos:'),
+    readAll('techloc:')
+  ]);
+
+  const accountIds = new Set([...duties.keys(), ...jobs.keys()]);
+
+  return [...accountIds]
+    .map((accountId) =>
+      combineStatus({
+        accountId,
+        displayName: duties.get(accountId)?.displayName || jobs.get(accountId)?.displayName || null,
+        duty: duties.get(accountId),
+        position: positions.get(accountId),
+        jobs: jobs.get(accountId)
+      })
+    )
+    .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
 }

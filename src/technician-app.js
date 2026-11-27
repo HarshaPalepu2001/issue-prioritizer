@@ -41,14 +41,15 @@ import { getCachedJob, getJobsVersion, isAssignedTo, listJobs, refreshJob } from
 import {
   deleteSession,
   getSession,
+  getDuty,
   getTechnicianStatus,
   markSessionChecked,
   savePoints,
+  setDuty,
   updateTechnicianStatus
 } from './sessions.js';
 import { haversineKm, isValidCoordinate } from './lib/distance.js';
 import { planRoute } from './lib/route.js';
-import { HIDDEN_POSITION } from './lib/technician-status.js';
 import { sessionNeedsRecheck, sessionPastGrace } from './lib/oauth.js';
 import {
   errorResponse,
@@ -259,17 +260,20 @@ async function handleDay(session, request, onDuty) {
   const points = optionalPoints(body.data);
   if (!points.ok) return errorResponse(400, points.error);
 
-  const now = new Date().toISOString();
-  const changes = onDuty
-    ? { onDuty: true, dayStartedAt: now, dayEndedAt: null }
-    : // Ending the day also clears the live position (see savePoints).
-      { onDuty: false, dayEndedAt: now, nextJob: null, currentJob: null, ...HIDDEN_POSITION };
+  // Starting: go on duty first, so the first points count as today's.
+  // Ending: keep the last points for audit only, then go off duty, which
+  // also removes the live position.
+  let duty;
 
-  const status = points.value.length > 0
-    ? await savePoints(session, points.value, changes)
-    : await updateTechnicianStatus(session, changes);
+  if (onDuty) {
+    duty = await setDuty(session, true);
+    if (points.value.length > 0) await savePoints(session, points.value, { updatePosition: true });
+  } else {
+    if (points.value.length > 0) await savePoints(session, points.value, { updatePosition: false });
+    duty = await setDuty(session, false);
+  }
 
-  return jsonResponse(200, { onDuty: status.onDuty, dayStartedAt: status.dayStartedAt || null });
+  return jsonResponse(200, { onDuty: duty.onDuty, dayStartedAt: duty.dayStartedAt || null });
 }
 
 async function handleSaveLocation(session, request) {
@@ -282,19 +286,22 @@ async function handleSaveLocation(session, request) {
   // Location is only collected while on duty. Points arriving after the day
   // ended (for example a late upload from another device) are not stored;
   // the reply tells the page to stop tracking.
-  const current = await getTechnicianStatus(session.accountId);
-  if (current?.onDuty !== true) {
+  // If "end my day" lands while this upload is in flight, the position
+  // written here is ignored: it is only shown while on duty (see
+  // lib/technician-status.js), and this upload never changes the duty record.
+  const duty = await getDuty(session.accountId);
+  if (duty?.onDuty !== true) {
     return jsonResponse(200, { saved: 0, onDuty: false, jobsVersion: null, jobsChanged: false });
   }
 
-  const [status, jobsVersion] = await Promise.all([
-    savePoints(session, points.value, {}, current),
+  const [, jobsVersion] = await Promise.all([
+    savePoints(session, points.value, { updatePosition: true }),
     getJobsVersion(session.accountId)
   ]);
 
   return jsonResponse(200, {
     saved: points.value.length,
-    onDuty: status.onDuty === true,
+    onDuty: true,
     jobsVersion,
     // The page refreshes its job list only when this is true.
     jobsChanged: jobsVersion !== null && jobsVersion !== body.data.jobsVersion
@@ -423,10 +430,13 @@ async function handleArrive(session, issueKey, request) {
     await addComment(session, issueKey, noteAdf, false);
   }
 
+  // The arrival point always goes to the audit trail; it becomes the live
+  // position only while the technician is on duty.
+  const duty = await getDuty(session.accountId);
+
   await Promise.all([
-    savePoints(session, [{ ...location.value, recordedAt: arrivedAt }], {
-      currentJob: { key: issueKey, summary: job.summary, arrivedAt }
-    }),
+    savePoints(session, [{ ...location.value, recordedAt: arrivedAt }], { updatePosition: duty?.onDuty === true }),
+    updateTechnicianStatus(session, { currentJob: { key: issueKey, summary: job.summary, arrivedAt } }),
     transitionId ? refreshAfterChange(issueKey) : null
   ]);
 
