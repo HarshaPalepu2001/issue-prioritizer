@@ -1,0 +1,222 @@
+// Each technician's job list, kept ready in Forge KVS so the technician app
+// never has to search Jira when it opens or refreshes.
+//
+// How it stays current:
+//   - Jira events (issue created / updated / assigned / deleted in DIST) call
+//     handleIssueEvent, which re-reads that one issue and moves it onto, off,
+//     or between technicians' lists. See the `trigger` module in manifest.yml.
+//   - Once a day per technician (JOB_RESYNC_HOURS), or the first time they
+//     use the app, the list is rebuilt from a Jira search. This heals any
+//     event that was missed.
+//
+// Every change bumps the technician's list `version`. The page sends the
+// version it has with each location upload, and the reply says whether the
+// list changed; that is how new assignments reach the phone without polling.
+//
+// Storage keys:
+//   job:<accountId>:<issueKey>  → job (see toJob)
+//   jobowner:<issueKey>         → accountId of the technician it is assigned to
+//   jobsmeta:<accountId>        → { version, syncedAt }
+
+import { kvs, WhereConditions } from '@forge/kvs';
+import { getOpenJobsFor, getProjectIssue } from './jira.js';
+import { locateTickets } from './geo.js';
+import { JOB_RESYNC_HOURS } from './config.js';
+
+// Addresses geocoded while rebuilding a list (sequential Geoapify calls).
+const SYNC_GEOCODE_LIMIT = 20;
+// KVS batch calls take a limited number of items; sets write two keys per job.
+const BATCH_SIZE = 10;
+
+const jobKey = (accountId, issueKey) => `job:${accountId}:${issueKey}`;
+const ownerKey = (issueKey) => `jobowner:${issueKey}`;
+const metaKey = (accountId) => `jobsmeta:${accountId}`;
+
+// Fields that matter to the technician. A change in any of them bumps the
+// list version; other edits (e.g. the description) do not disturb the phone.
+const VISIBLE_FIELDS = [
+  'summary', 'address', 'formattedAddress', 'priority', 'status',
+  'statusCategory', 'dueDate', 'latitude', 'longitude', 'locationStatus'
+];
+
+/** True when a ticket belongs on its assignee's job list. */
+function isOpenAssignedJob(ticket) {
+  return Boolean(ticket?.assignee?.accountId && ticket.address && ticket.statusCategory !== 'done');
+}
+
+/** The job fields stored and sent to the technician app. */
+function toJob(ticket) {
+  return {
+    key: ticket.key,
+    summary: ticket.summary,
+    address: ticket.address,
+    formattedAddress: ticket.formattedAddress || null,
+    priority: ticket.priority,
+    status: ticket.status,
+    statusCategory: ticket.statusCategory,
+    dueDate: ticket.dueDate,
+    latitude: ticket.latitude ?? null,
+    longitude: ticket.longitude ?? null,
+    locationStatus: ticket.locationStatus
+  };
+}
+
+function jobChanged(before, after) {
+  return !before || !after || VISIBLE_FIELDS.some((field) => before[field] !== after[field]);
+}
+
+async function bumpVersion(accountId, extra = {}) {
+  const meta = (await kvs.get(metaKey(accountId))) || {};
+  const updated = { ...meta, ...extra, version: Date.now() };
+  await kvs.set(metaKey(accountId), updated);
+  return updated;
+}
+
+async function inBatches(items, run) {
+  for (let i = 0; i < items.length; i += BATCH_SIZE) {
+    await run(items.slice(i, i + BATCH_SIZE));
+  }
+}
+
+/** Every cached job for one technician (no Jira call). */
+async function readCachedJobs(accountId) {
+  const jobs = [];
+  let cursor;
+
+  do {
+    let query = kvs.query().where('key', WhereConditions.beginsWith(`job:${accountId}:`)).limit(100);
+    if (cursor) query = query.cursor(cursor);
+
+    const page = await query.getMany();
+    jobs.push(...page.results.map((result) => result.value));
+    cursor = page.nextCursor;
+  } while (cursor);
+
+  return jobs;
+}
+
+/** Rebuild one technician's list from a Jira search. Returns the new meta. */
+async function syncJobs(accountId) {
+  const tickets = (await getOpenJobsFor(accountId)).filter(isOpenAssignedJob);
+  const jobs = (await locateTickets(tickets, SYNC_GEOCODE_LIMIT)).map(toJob);
+  const cached = await readCachedJobs(accountId);
+
+  const freshKeys = new Set(jobs.map((job) => job.key));
+  const cachedByKey = new Map(cached.map((job) => [job.key, job]));
+  const stale = cached.filter((job) => !freshKeys.has(job.key));
+  const changed =
+    stale.length > 0 || jobs.some((job) => jobChanged(cachedByKey.get(job.key), job));
+
+  await inBatches(stale, (items) =>
+    kvs.batchDelete(items.map((job) => ({ key: jobKey(accountId, job.key) })))
+  );
+
+  await inBatches(jobs, (items) =>
+    kvs.batchSet(
+      items.flatMap((job) => [
+        { key: jobKey(accountId, job.key), value: job },
+        { key: ownerKey(job.key), value: accountId }
+      ])
+    )
+  );
+
+  const meta = (await kvs.get(metaKey(accountId))) || {};
+  const updated = {
+    ...meta,
+    version: changed || !meta.version ? Date.now() : meta.version,
+    syncedAt: Date.now()
+  };
+
+  await kvs.set(metaKey(accountId), updated);
+  return updated;
+}
+
+/**
+ * A technician's open jobs and the list version. Rebuilds the list from
+ * Jira only when it has never been built or is older than JOB_RESYNC_HOURS.
+ */
+export async function listJobs(accountId) {
+  let meta = await kvs.get(metaKey(accountId));
+
+  if (!meta?.syncedAt || Date.now() - meta.syncedAt > JOB_RESYNC_HOURS * 3600000) {
+    meta = await syncJobs(accountId);
+  }
+
+  return { version: meta.version, jobs: await readCachedJobs(accountId) };
+}
+
+/** Current list version for a technician (one KVS read), or null. */
+export async function getJobsVersion(accountId) {
+  return (await kvs.get(metaKey(accountId)))?.version ?? null;
+}
+
+/** True when the issue is on this technician's job list. */
+export async function isAssignedTo(accountId, issueKey) {
+  return (await kvs.get(ownerKey(issueKey))) === accountId;
+}
+
+/**
+ * Re-read one issue from Jira and put it on the right technician's list
+ * (or take it off). Used by Jira events and right after a technician changes
+ * a job, so the cache is correct before the event arrives.
+ */
+export async function refreshJob(issueKey) {
+  const [ticket, previousOwner] = await Promise.all([
+    getProjectIssue(issueKey),
+    kvs.get(ownerKey(issueKey))
+  ]);
+
+  const owner = isOpenAssignedJob(ticket) ? ticket.assignee.accountId : null;
+
+  if (previousOwner && previousOwner !== owner) {
+    await kvs.delete(jobKey(previousOwner, issueKey));
+    await bumpVersion(previousOwner);
+  }
+
+  if (!owner) {
+    if (previousOwner) await kvs.delete(ownerKey(issueKey));
+    return null;
+  }
+
+  const [located] = await locateTickets([ticket], 1);
+  const job = toJob(located);
+  const before = previousOwner === owner ? await kvs.get(jobKey(owner, issueKey)) : null;
+
+  await kvs.set(jobKey(owner, issueKey), job);
+  if (previousOwner !== owner) await kvs.set(ownerKey(issueKey), owner);
+  if (jobChanged(before, job)) await bumpVersion(owner);
+
+  return job;
+}
+
+/** Take a deleted issue off whichever list it was on. */
+async function removeJob(issueKey) {
+  const owner = await kvs.get(ownerKey(issueKey));
+  if (!owner) return;
+
+  await kvs.delete(jobKey(owner, issueKey));
+  await kvs.delete(ownerKey(issueKey));
+  await bumpVersion(owner);
+}
+
+/** Forge trigger entry point for Jira issue events in PROJECT_KEY. */
+export async function handleIssueEvent(event) {
+  const issueKey = event?.issue?.key;
+  if (!issueKey) return;
+
+  try {
+    if (event.eventType === 'avi:jira:deleted:issue') {
+      await removeJob(issueKey);
+    } else {
+      await refreshJob(issueKey);
+    }
+  } catch (error) {
+    // The daily resync repairs anything missed here.
+    console.error(`Updating the job cache for ${issueKey} failed:`, error, error.details || '');
+  }
+}
+
+/** One cached job of this technician, or null. */
+export async function getCachedJob(accountId, issueKey) {
+  return (await kvs.get(jobKey(accountId, issueKey))) || null;
+}
