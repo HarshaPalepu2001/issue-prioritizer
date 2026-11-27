@@ -1,0 +1,251 @@
+// "Sign in with Atlassian" for the technician web app (OAuth 2.0, 3LO).
+//
+// Flow:
+//   1. The page creates a random nonce, keeps it in sessionStorage and opens
+//      /auth/start?n=<nonce>. We store a one-time `state` (10 min) and send
+//      the browser to Atlassian's sign-in and consent screen.
+//   2. Atlassian sends the browser back to /auth/callback?code=..&state=..
+//      We check the state, swap the code for tokens, and confirm:
+//        - who the user is (their Atlassian account id),
+//        - that they can use THIS Jira site (the one Forge is installed on),
+//        - that they are a technician on the DIST project: they can browse
+//          it AND can be assigned its issues (portal customers cannot).
+//   3. Their Atlassian tokens are stored encrypted (KVS secret), a session is
+//      created, and the browser goes back to the page with
+//      #t=<session token>&n=<nonce>. The page only accepts the token when the
+//      nonce matches the one it saved, so nobody can sign a technician in to
+//      someone else's account by sending them a link.
+//
+// Storage keys:
+//   signin:<sha256 of state>  → { nonce, createdAt }      (10 minute TTL)
+//   oauth:<accountId>         → { accessToken, refreshToken, expiresAt } (secret)
+
+import api, { webTrigger } from '@forge/api';
+import { kvs } from '@forge/kvs';
+import { createToken, hashToken } from './lib/tokens.js';
+import {
+  buildAuthorizeUrl,
+  cloudIdFromInstallContext,
+  hasTechnicianAccess,
+  needsRefresh,
+  technicianPermissionsUrl,
+  toStoredTokens,
+  ME_URL,
+  RESOURCES_URL,
+  TOKEN_URL
+} from './lib/oauth.js';
+import { OAUTH_SCOPES, PROJECT_KEY } from './config.js';
+import { createSession } from './sessions.js';
+
+const STATE_TTL_MINUTES = 10;
+
+/** A sign-in failure with a short code the page turns into a message. */
+export class SignInError extends Error {
+  constructor(code, message) {
+    super(message || code);
+    this.code = code;
+  }
+}
+
+let appUrlCache;
+
+/** The technician app's public URL (the web trigger URL), without a trailing slash. */
+export async function getAppUrl() {
+  if (!appUrlCache) {
+    appUrlCache = (await webTrigger.getUrl('technician-app')).replace(/\/+$/, '');
+  }
+  return appUrlCache;
+}
+
+/** The callback URL to register in the Atlassian developer console. */
+export async function getRedirectUri() {
+  return `${await getAppUrl()}/auth/callback`;
+}
+
+function getClient() {
+  const clientId = process.env.ATLASSIAN_CLIENT_ID;
+  const clientSecret = process.env.ATLASSIAN_CLIENT_SECRET;
+  return clientId && clientSecret ? { clientId, clientSecret } : null;
+}
+
+/** Step 1: remember the nonce and return the Atlassian sign-in URL. */
+export async function startSignIn(nonce) {
+  const client = getClient();
+
+  if (!client) {
+    throw new SignInError('setup', 'ATLASSIAN_CLIENT_ID or ATLASSIAN_CLIENT_SECRET is not set.');
+  }
+
+  const state = createToken();
+
+  await kvs.set(
+    `signin:${hashToken(state)}`,
+    { nonce, createdAt: Date.now() },
+    { ttl: { value: STATE_TTL_MINUTES, unit: 'MINUTES' } }
+  );
+
+  return buildAuthorizeUrl({
+    clientId: client.clientId,
+    redirectUri: await getRedirectUri(),
+    state,
+    scopes: OAUTH_SCOPES
+  });
+}
+
+async function postToken(body) {
+  return api.fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body)
+  });
+}
+
+async function getJsonWithToken(url, accessToken) {
+  const response = await api.fetch(url, {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` }
+  });
+
+  if (!response.ok) {
+    throw new SignInError('failed', `${url} returned ${response.status}`);
+  }
+
+  return response.json();
+}
+
+/**
+ * Step 2: finish sign-in. Returns `{ sessionToken, nonce }`, or throws a
+ * SignInError with code 'expired', 'wrong_site', 'no_access', 'setup' or 'failed'.
+ */
+export async function finishSignIn({ code, state, installContext }) {
+  const client = getClient();
+  if (!client) throw new SignInError('setup');
+  if (!code || !state) throw new SignInError('failed', 'Missing code or state.');
+
+  // The state can be used once.
+  const stateKey = `signin:${hashToken(state)}`;
+  const pending = await kvs.get(stateKey);
+
+  if (!pending || Date.now() - pending.createdAt > STATE_TTL_MINUTES * 60000) {
+    throw new SignInError('expired');
+  }
+
+  await kvs.delete(stateKey);
+
+  const cloudId = cloudIdFromInstallContext(installContext);
+  if (!cloudId) throw new SignInError('failed', `Unknown install context ${installContext}`);
+
+  const tokenResponse = await postToken({
+    grant_type: 'authorization_code',
+    client_id: client.clientId,
+    client_secret: client.clientSecret,
+    code,
+    redirect_uri: await getRedirectUri()
+  });
+
+  if (!tokenResponse.ok) {
+    throw new SignInError('failed', `Token exchange returned ${tokenResponse.status}`);
+  }
+
+  const tokens = toStoredTokens(await tokenResponse.json());
+  if (!tokens) throw new SignInError('failed', 'Token response had no access token.');
+
+  const [resources, me] = await Promise.all([
+    getJsonWithToken(RESOURCES_URL, tokens.accessToken),
+    getJsonWithToken(ME_URL, tokens.accessToken)
+  ]);
+
+  // The user must have access to the Jira site this app is installed on.
+  const site = (resources || []).find((resource) => resource.id === cloudId);
+  if (!site) throw new SignInError('wrong_site');
+
+  const permissions = await getJsonWithToken(
+    technicianPermissionsUrl(cloudId, PROJECT_KEY),
+    tokens.accessToken
+  );
+
+  if (!hasTechnicianAccess(permissions)) {
+    throw new SignInError('no_access');
+  }
+
+  await kvs.setSecret(`oauth:${me.account_id}`, tokens);
+
+  const sessionToken = await createSession({
+    accountId: me.account_id,
+    displayName: me.name || me.nickname || 'Technician',
+    cloudId,
+    siteUrl: site.url
+  });
+
+  return { sessionToken, nonce: pending.nonce };
+}
+
+/**
+ * A valid Atlassian access token for this technician, refreshing it when it
+ * is about to expire. Null when they need to sign in again.
+ */
+export async function getUserAccessToken(accountId) {
+  const key = `oauth:${accountId}`;
+  const tokens = await kvs.getSecret(key);
+
+  if (!tokens) return null;
+  if (!needsRefresh(tokens)) return tokens.accessToken;
+
+  const client = getClient();
+  if (!client || !tokens.refreshToken) return null;
+
+  const response = await postToken({
+    grant_type: 'refresh_token',
+    client_id: client.clientId,
+    client_secret: client.clientSecret,
+    refresh_token: tokens.refreshToken
+  });
+
+  if (!response.ok) {
+    // The grant was revoked or expired (e.g. 90 days unused): sign in again.
+    if (response.status >= 400 && response.status < 500) {
+      console.warn(`Refreshing the Atlassian token for ${accountId} returned ${response.status}.`);
+      await kvs.deleteSecret(key);
+      return null;
+    }
+    throw new Error(`Refreshing the Atlassian token returned ${response.status}`);
+  }
+
+  const fresh = toStoredTokens(await response.json());
+  if (!fresh) return null;
+
+  // Atlassian rotates refresh tokens; keep the old one if none was returned.
+  fresh.refreshToken = fresh.refreshToken || tokens.refreshToken;
+  await kvs.setSecret(key, fresh);
+
+  return fresh.accessToken;
+}
+
+/**
+ * Re-check a signed-in technician against Atlassian with their own token.
+ * Returns false when their sign-in was revoked or expired, or they are no
+ * longer a technician on the project. Throws on temporary failures (network,
+ * Atlassian 5xx) so the caller can try again on the next request.
+ */
+export async function verifyTechnician(session) {
+  const accessToken = await getUserAccessToken(session.accountId);
+  if (!accessToken) return false;
+
+  const response = await api.fetch(technicianPermissionsUrl(session.cloudId, PROJECT_KEY), {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` }
+  });
+
+  if (response.status === 401 || response.status === 403 || response.status === 404) {
+    return false;
+  }
+
+  if (!response.ok) {
+    throw new Error(`Checking technician access returned ${response.status}`);
+  }
+
+  return hasTechnicianAccess(await response.json());
+}
+
+/** Forget a technician's Atlassian tokens. */
+export async function forgetUserTokens(accountId) {
+  await kvs.deleteSecret(`oauth:${accountId}`);
+}
