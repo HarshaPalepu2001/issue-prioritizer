@@ -22,6 +22,7 @@ import { getAppUrl } from './atlassian-auth.js';
 import { handleIssueEvent } from './jobs.js';
 import { nearestTechnician } from './lib/distance.js';
 import { handleTechnicianRequest } from './technician-app.js';
+import { forDispatcher } from './lib/technician-status.js';
 
 const resolver = new Resolver();
 
@@ -76,7 +77,9 @@ resolver.define('geocodePendingTickets', async () => {
 // Last known position of every technician, for the dispatcher view.
 resolver.define('listTechnicians', async () => {
   try {
-    return { success: true, technicians: await listTechnicianLocations() };
+    // Positions are shown only for technicians who are on duty.
+    const technicians = await listTechnicianLocations();
+    return { success: true, technicians: technicians.map(forDispatcher) };
   } catch (error) {
     console.error('Listing technicians failed:', error);
     return { success: false, message: error.message, technicians: [] };

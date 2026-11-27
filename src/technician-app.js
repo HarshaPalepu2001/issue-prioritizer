@@ -48,6 +48,7 @@ import {
 } from './sessions.js';
 import { haversineKm, isValidCoordinate } from './lib/distance.js';
 import { planRoute } from './lib/route.js';
+import { HIDDEN_POSITION } from './lib/technician-status.js';
 import { sessionNeedsRecheck, sessionPastGrace } from './lib/oauth.js';
 import {
   errorResponse,
@@ -261,7 +262,8 @@ async function handleDay(session, request, onDuty) {
   const now = new Date().toISOString();
   const changes = onDuty
     ? { onDuty: true, dayStartedAt: now, dayEndedAt: null }
-    : { onDuty: false, dayEndedAt: now, nextJob: null, currentJob: null };
+    : // Ending the day also clears the live position (see savePoints).
+      { onDuty: false, dayEndedAt: now, nextJob: null, currentJob: null, ...HIDDEN_POSITION };
 
   const status = points.value.length > 0
     ? await savePoints(session, points.value, changes)
@@ -277,8 +279,16 @@ async function handleSaveLocation(session, request) {
   const points = validateLocationBatch(body.data, MAX_POINTS_PER_UPLOAD);
   if (!points.ok) return errorResponse(400, points.error);
 
+  // Location is only collected while on duty. Points arriving after the day
+  // ended (for example a late upload from another device) are not stored;
+  // the reply tells the page to stop tracking.
+  const current = await getTechnicianStatus(session.accountId);
+  if (current?.onDuty !== true) {
+    return jsonResponse(200, { saved: 0, onDuty: false, jobsVersion: null, jobsChanged: false });
+  }
+
   const [status, jobsVersion] = await Promise.all([
-    savePoints(session, points.value),
+    savePoints(session, points.value, {}, current),
     getJobsVersion(session.accountId)
   ]);
 

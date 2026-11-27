@@ -23,6 +23,7 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 import { createToken, hashToken } from './lib/tokens.js';
 import { SESSION_TTL_DAYS, TRAIL_RETENTION_DAYS } from './config.js';
+import { HIDDEN_POSITION } from './lib/technician-status.js';
 
 // Status records not updated for this long are removed automatically.
 const STATUS_TTL_DAYS = 30;
@@ -97,11 +98,14 @@ export async function getTechnicianStatus(accountId) {
   return (await kvs.get(`techloc:${accountId}`)) || null;
 }
 
-/** Merge changes into a technician's status record. */
-export async function updateTechnicianStatus(session, changes) {
-  const current = (await getTechnicianStatus(session.accountId)) || {};
+/**
+ * Merge changes into a technician's status record. Pass `current` when it
+ * has just been read, to save a second read.
+ */
+export async function updateTechnicianStatus(session, changes, current) {
+  if (current === undefined) current = await getTechnicianStatus(session.accountId);
   const record = {
-    ...current,
+    ...(current || {}),
     ...changes,
     accountId: session.accountId,
     displayName: session.displayName
@@ -115,12 +119,17 @@ export async function updateTechnicianStatus(session, changes) {
 }
 
 /**
- * Save one uploaded batch of points: the batch goes to the audit trail and
- * the newest point becomes the technician's live position.
+ * Save one uploaded batch of points: the batch goes to the audit trail and,
+ * while the technician is on duty, the newest point becomes their live
+ * position. Once they are off duty (including the "end my day" call that
+ * sends the last points) the live position is cleared instead.
  */
-export async function savePoints(session, points, extraStatus = {}) {
+export async function savePoints(session, points, extraStatus = {}, current) {
   const receivedAt = new Date().toISOString();
   const latest = points[points.length - 1];
+
+  if (current === undefined) current = await getTechnicianStatus(session.accountId);
+  const onDuty = extraStatus.onDuty ?? current?.onDuty === true;
 
   await kvs.set(
     `trail:${session.accountId}:${receivedAt}`,
@@ -128,14 +137,16 @@ export async function savePoints(session, points, extraStatus = {}) {
     { ttl: { value: TRAIL_RETENTION_DAYS, unit: 'DAYS' } }
   );
 
-  return updateTechnicianStatus(session, {
-    ...extraStatus,
-    latitude: latest.latitude,
-    longitude: latest.longitude,
-    accuracy: latest.accuracy,
-    recordedAt: latest.recordedAt,
-    receivedAt
-  });
+  const position = onDuty
+    ? {
+        latitude: latest.latitude,
+        longitude: latest.longitude,
+        accuracy: latest.accuracy,
+        recordedAt: latest.recordedAt
+      }
+    : HIDDEN_POSITION;
+
+  return updateTechnicianStatus(session, { ...extraStatus, ...position, receivedAt }, current);
 }
 
 /** Status of every technician who has used the app (newest first). */

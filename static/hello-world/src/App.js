@@ -167,8 +167,10 @@ function TechniciansTable({ technicians }) {
                     >
                       View on map{technician.accuracy != null ? ` (±${Math.round(technician.accuracy)} m)` : ''}
                     </button>
-                  ) : (
+                  ) : technician.onDuty ? (
                     '—'
+                  ) : (
+                    <span style={styles.small}>Hidden while off duty</span>
                   )}
                 </td>
               </tr>
