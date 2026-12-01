@@ -185,10 +185,10 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // What each work order means, shown under the picker.
   var ORDER_HINTS = {
-    route: 'Emergencies first, then the shortest drive that still keeps every SLA it can.',
-    sla: 'The request whose SLA runs out first comes first.',
-    priority: 'Highest priority first. Ties go to the SLA that runs out first.',
-    urgency: 'Most urgent first, as set on the request. Ties go to priority.',
+    route: 'By address only: the least total driving for the whole day.',
+    sla: 'The request whose SLA runs out first comes first. Equal ones: oldest request first.',
+    priority: 'Highest priority first. Equal ones: oldest request first.',
+    urgency: 'Most urgent first, as set on the request. Equal ones: oldest request first.',
     due: 'Earliest due date first. Requests with no due date come last.'
   };
 
@@ -766,7 +766,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // A line above the list; what each order means is shown under the picker.
   function orderHintText() {
     if (state.order === 'route') {
-      return state.onDuty ? '' : 'Most urgent first. Start your day to plan the route from where you are.';
+      return state.onDuty ? '' : 'Shortest way through your jobs. Start your day to plan it from where you are.';
     }
     return state.onDuty ? 'Drive times follow this order.' : '';
   }

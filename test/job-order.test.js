@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { orderJobs, isJobOrder, JOB_ORDERS, DEFAULT_JOB_ORDER } from '../src/lib/job-order.js';
 import { priorityRank, urgencyRank } from '../src/lib/ranking.js';
-import { urgencyWeight } from '../src/lib/route.js';
 import { ROUTE_SETTINGS } from '../src/config.js';
 
 const now = new Date('2026-11-27T10:00:00Z');
@@ -36,13 +35,21 @@ test('orderJobs sorts by the chosen measure', () => {
   assert.deepEqual(keys(orderJobs(jobs, depot, 'due', ROUTE_SETTINGS, now)), ['C', 'A', 'B']);
 });
 
-test('orderJobs breaks ties with the next measure, then oldest first', () => {
+test('each order uses only its own measure; exact ties go to the oldest request', () => {
+  // Same priority: the SLA, urgency and due date do not break the tie.
   const same = [
     { key: 'NEW', priority: 'High', created: '2026-11-27T09:00:00Z', slas: [] },
     { key: 'OLD', priority: 'High', created: '2026-11-27T07:00:00Z', slas: [] },
-    { key: 'SLA', priority: 'High', created: '2026-11-27T09:30:00Z', slas: dueIn(3) }
+    { key: 'SLA', priority: 'High', urgency: 'Critical', dueDate: '2026-11-26', created: '2026-11-27T09:30:00Z', slas: dueIn(1) }
   ];
-  assert.deepEqual(keys(orderJobs(same, null, 'priority', ROUTE_SETTINGS, now)), ['SLA', 'OLD', 'NEW']);
+  assert.deepEqual(keys(orderJobs(same, null, 'priority', ROUTE_SETTINGS, now)), ['OLD', 'NEW', 'SLA']);
+
+  // Same SLA time: priority does not break the tie.
+  const sameSla = [
+    { key: 'LOW', priority: 'Lowest', created: '2026-11-27T07:00:00Z', slas: dueIn(2) },
+    { key: 'TOP', priority: 'Emergency', created: '2026-11-27T08:00:00Z', slas: dueIn(2) }
+  ];
+  assert.deepEqual(keys(orderJobs(sameSla, null, 'sla', ROUTE_SETTINGS, now)), ['LOW', 'TOP']);
 });
 
 test('orderJobs adds drive estimates along the chosen order', () => {
@@ -68,12 +75,4 @@ test('ranks put Emergency and Critical first, and unknown names in the middle', 
   assert.equal(priorityRank('Something custom'), priorityRank('Medium'));
   assert.ok(urgencyRank('Critical') < urgencyRank('High'));
   assert.ok(urgencyRank('Low') < urgencyRank(null));
-});
-
-test('the best route treats urgency and SLA as reasons to go sooner', () => {
-  const base = { priority: 'Medium' };
-  assert.ok(urgencyWeight({ ...base, urgency: 'Critical' }, now) < urgencyWeight(base, now));
-  assert.ok(urgencyWeight({ ...base, slas: dueIn(1) }, now) < urgencyWeight({ ...base, slas: dueIn(10) }, now));
-  assert.ok(urgencyWeight({ ...base, slas: dueIn(-1) }, now) < urgencyWeight({ ...base, slas: dueIn(1) }, now));
-  assert.ok(urgencyWeight({ priority: 'Emergency' }, now) < urgencyWeight({ priority: 'Highest' }, now));
 });

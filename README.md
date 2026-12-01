@@ -22,11 +22,14 @@ Technicians choose their **work order**, and it is saved to their account:
 
 | Order | Jobs come in this order |
 | --- | --- |
-| Best route (default) | Emergencies first (Emergency or Highest priority, Critical urgency), then the shortest total drive for the whole day that keeps every SLA it still can |
+| Best route (default) | By address only: the least total driving for the whole day, from where the technician is |
 | SLA time left | The SLA that runs out first (breached first, paused clocks by time left) |
-| Priority | Emergency, Highest, High, … ; ties go to the SLA |
+| Priority | Emergency, Highest, High, … |
 | Urgency | Critical, High, Medium, Low, not set |
 | Due date | Overdue first, no due date last |
+
+Each order uses its own measure only. Jobs that are equal on it come oldest
+request first.
 
 The first job in the chosen order is what the dispatcher sees as the
 technician's next job. Reassigning a request, or changing its address,

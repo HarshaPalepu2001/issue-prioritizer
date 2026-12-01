@@ -2,17 +2,17 @@
 // work today?"), and the sorting behind each. Pure functions, no Forge
 // imports, so they can be unit tested.
 //
-//   route     Best route: emergencies first, then the least driving that keeps
-//             every SLA it can, planned for the whole day (lib/route.js)
+//   route     Best route: by address only, the least total driving for the
+//             whole day (lib/route.js)
 //   sla       SLA time left: the request whose SLA runs out first comes first
 //   priority  Jira priority: Emergency, Highest, High, ...
 //   urgency   The JSM Urgency field: Critical, High, Medium, Low
 //   due       Due date: overdue first, no due date last
 //
-// Every order except "route" is a plain sort; ties are broken by the other
-// measures in a sensible sequence and finally by the oldest request first.
-// Drive and arrival estimates are then worked out along the chosen order, so
-// the technician still sees how long each leg takes.
+// Each order uses its own measure only; the technician picks the one they
+// want from the dropdown. When two jobs are equal on it, the older request
+// comes first (then the issue key), so the list never jumps around. Drive
+// and arrival estimates are then worked out along the chosen order.
 
 import { planRoute, withTravel } from './route.js';
 import { priorityRank, urgencyRank } from './ranking.js';
@@ -52,15 +52,16 @@ const MEASURES = {
   priority: () => (a, b) => priorityRank(a.priority) - priorityRank(b.priority),
   urgency: () => (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency),
   due: () => (a, b) => nullsLast(a.dueDate || null, b.dueDate || null),
-  created: () => (a, b) => nullsLast(a.created || null, b.created || null)
+  created: () => (a, b) => nullsLast(a.created || null, b.created || null),
+  key: () => (a, b) => String(a.key).localeCompare(String(b.key), undefined, { numeric: true })
 };
 
-// The main measure first, then the tie-breakers.
+// The order's own measure, then only the neutral tie-breakers.
 const SORT_CHAINS = {
-  sla: ['sla', 'priority', 'urgency', 'due', 'created'],
-  priority: ['priority', 'sla', 'urgency', 'due', 'created'],
-  urgency: ['urgency', 'priority', 'sla', 'due', 'created'],
-  due: ['due', 'sla', 'priority', 'urgency', 'created']
+  sla: ['sla', 'created', 'key'],
+  priority: ['priority', 'created', 'key'],
+  urgency: ['urgency', 'created', 'key'],
+  due: ['due', 'created', 'key']
 };
 
 /**

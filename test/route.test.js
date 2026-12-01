@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planRoute, urgencyWeight } from '../src/lib/route.js';
+import { planRoute } from '../src/lib/route.js';
 import { travelBetween } from '../src/lib/distance.js';
 import { ROUTE_SETTINGS } from '../src/config.js';
 
@@ -12,14 +12,7 @@ const near = { key: 'NEAR', priority: 'Medium', latitude: 12.9806, longitude: 77
 const mid = { key: 'MID', priority: 'Medium', latitude: 13.0166, longitude: 77.5946 };
 const far = { key: 'FAR', priority: 'Medium', latitude: 13.0616, longitude: 77.5946 };
 
-test('urgencyWeight favours priority and overdue jobs', () => {
-  assert.ok(urgencyWeight({ priority: 'Highest' }, now) < urgencyWeight({ priority: 'Medium' }, now));
-  assert.ok(urgencyWeight({ priority: 'Medium', dueDate: '2026-11-25' }, now) < urgencyWeight({ priority: 'Medium' }, now));
-  assert.ok(urgencyWeight({ priority: 'Medium', dueDate: '2026-11-26' }, now) < urgencyWeight({ priority: 'Medium' }, now));
-  assert.equal(urgencyWeight({ priority: 'Unknown' }, now), 1);
-});
-
-test('planRoute visits equal-priority jobs nearest first with growing ETAs', () => {
+test('planRoute visits jobs on a line nearest first with growing ETAs', () => {
   const route = planRoute([far, near, mid], depot, ROUTE_SETTINGS, now);
 
   assert.deepEqual(route.map((job) => job.key), ['NEAR', 'MID', 'FAR']);
@@ -29,27 +22,17 @@ test('planRoute visits equal-priority jobs nearest first with growing ETAs', () 
   assert.ok(route[1].etaMinutes >= ROUTE_SETTINGS.onSiteMinutes);
 });
 
-test('planRoute lets an urgent job jump ahead of a slightly closer routine one', () => {
-  const urgentMid = { ...mid, priority: 'Highest' };
-  const route = planRoute([near, urgentMid], depot, ROUTE_SETTINGS, now);
-  assert.equal(route[0].key, 'MID');
-});
-
-test('planRoute does not cross town for a mildly more important job', () => {
-  const highFar = { ...far, priority: 'High' };
-  const route = planRoute([highFar, near], depot, ROUTE_SETTINGS, now);
-  assert.equal(route[0].key, 'NEAR');
-});
-
-test('planRoute puts unlocated jobs last and works without an origin', () => {
+test('planRoute puts jobs without a location last and plans without the technician\'s position', () => {
   const unlocated = { key: 'NOGPS', priority: 'Highest', latitude: null, longitude: null };
   const route = planRoute([unlocated, near], depot, ROUTE_SETTINGS, now);
   assert.deepEqual(route.map((job) => job.key), ['NEAR', 'NOGPS']);
   assert.equal(route[1].etaMinutes, null);
 
-  const noOrigin = planRoute([near, { ...far, priority: 'Highest' }], null, ROUTE_SETTINGS, now);
-  assert.deepEqual(noOrigin.map((job) => job.key), ['FAR', 'NEAR']);
-  assert.equal(noOrigin[0].etaMinutes, null);
+  // No position: still the shortest way through the jobs (from either end),
+  // with no drive estimates.
+  const noOrigin = planRoute([mid, far, near], null, ROUTE_SETTINGS, now);
+  assert.equal(noOrigin[1].key, 'MID');
+  assert.ok(noOrigin.every((job) => job.etaMinutes === null));
 });
 
 test('planRoute does not mutate its input', () => {
@@ -90,13 +73,11 @@ const permutations = (list) =>
 
 test('best route sweeps the south of the city, then goes north once (demo day)', () => {
   const route = planRoute(day, technician, ROUTE_SETTINGS, now);
-  // The Critical job first; then the shortest drive: High urgency alone does
-  // not drag the technician to Manyata and back.
   assert.deepEqual(route.map((job) => job.place), ['Indiranagar', 'HSR', 'Koramangala', 'RT Nagar', 'Manyata']);
 });
 
-test('best route is the shortest possible drive when nothing is urgent', () => {
-  // Seven stops scattered around the city, all routine.
+test('best route is the shortest possible drive', () => {
+  // Seven stops scattered around the city.
   const spots = [
     [12.99, 77.55], [12.91, 77.68], [13.05, 77.58], [12.95, 77.62], [13.01, 77.70], [12.88, 77.59], [13.03, 77.64]
   ].map(([latitude, longitude], i) => ({ key: `J${i}`, priority: 'Medium', latitude, longitude }));
@@ -106,34 +87,16 @@ test('best route is the shortest possible drive when nothing is urgent', () => {
   assert.ok(Math.abs(driveMinutes(route, technician) - best) < 1e-9);
 });
 
-test('emergencies come first even when they are across town', () => {
-  const emergencyFar = { ...far, priority: 'Emergency' };
-  assert.deepEqual(planRoute([near, mid, emergencyFar], depot, ROUTE_SETTINGS, now).map((j) => j.key), ['FAR', 'MID', 'NEAR']);
-  const criticalFar = { ...far, urgency: 'Critical' };
-  assert.equal(planRoute([near, mid, criticalFar], depot, ROUTE_SETTINGS, now)[0].key, 'FAR');
-});
-
-test('a job whose SLA can still be met is reached in time, even off the shortest route', () => {
-  // On the shortest route (NEAR, MID, FAR, EDGE) EDGE is reached after three
-  // visits and misses its SLA; going there first meets it.
-  const edge = { key: 'EDGE', priority: 'Medium', latitude: 13.0796, longitude: 77.5946, slas: slaIn(40) };
-  const route = planRoute([near, mid, far, edge], depot, ROUTE_SETTINGS, now);
-  assert.equal(route[0].key, 'EDGE');
-  assert.ok(route[0].etaMinutes <= 40);
-  // Then the shortest way back.
-  assert.deepEqual(route.map((j) => j.key), ['EDGE', 'FAR', 'MID', 'NEAR']);
-});
-
-test('an SLA that is already breached, or cannot be met anyway, does not reorder the day', () => {
-  const edgeBreached = { key: 'EDGE', priority: 'Medium', latitude: 13.0796, longitude: 77.5946, slas: slaIn(-10) };
-  assert.deepEqual(planRoute([near, mid, far, edgeBreached], depot, ROUTE_SETTINGS, now).map((j) => j.key), ['NEAR', 'MID', 'FAR', 'EDGE']);
-  const edgeHopeless = { ...edgeBreached, slas: slaIn(5) }; // 5 minutes: unreachable
-  assert.deepEqual(planRoute([near, mid, far, edgeHopeless], depot, ROUTE_SETTINGS, now).map((j) => j.key), ['NEAR', 'MID', 'FAR', 'EDGE']);
-});
-
-test('a paused SLA does not pull a job forward', () => {
-  const paused = { key: 'EDGE', priority: 'Medium', latitude: 13.0796, longitude: 77.5946, slas: [{ state: 'paused', remainingMs: 40 * 60000 }] };
-  assert.equal(planRoute([near, mid, far, paused], depot, ROUTE_SETTINGS, now).at(-1).key, 'EDGE');
+test('best route goes by address only: priority, urgency and SLA do not change it', () => {
+  const plain = planRoute([near, mid, far], depot, ROUTE_SETTINGS, now).map((j) => j.key);
+  const loud = [
+    near,
+    mid,
+    { ...far, priority: 'Emergency', urgency: 'Critical', dueDate: '2026-11-25', slas: slaIn(20) }
+  ];
+  assert.deepEqual(planRoute(loud, depot, ROUTE_SETTINGS, now).map((j) => j.key), plain);
+  assert.deepEqual(planRoute(day, technician, ROUTE_SETTINGS, now).map((j) => j.key),
+    planRoute(day.map((job) => ({ ...job, urgency: null, slas: [] })), technician, ROUTE_SETTINGS, now).map((j) => j.key));
 });
 
 test('large days are still planned, with every job once, no worse than nearest-first', () => {
