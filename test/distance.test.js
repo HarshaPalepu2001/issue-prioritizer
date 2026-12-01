@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { haversineKm, sortByDistance, nearestTechnician, isValidCoordinate } from '../src/lib/distance.js';
+import { ROUTE_SETTINGS } from '../src/config.js';
 
 const bengaluru = { latitude: 12.9716, longitude: 77.5946 };
 const mysuru = { latitude: 12.2958, longitude: 76.6394 };
@@ -54,7 +55,9 @@ test('nearestTechnician picks the closest located technician', () => {
 
   const nearest = nearestTechnician(bengaluru, technicians);
   assert.equal(nearest.displayName, 'Near');
-  assert.equal(nearest.distanceKm, Math.round(haversineKm(bengaluru, mysuru) * 10) / 10);
+  // No road distances given: a road estimate, straight line × roadFactor.
+  assert.equal(nearest.distanceKm, Math.round(haversineKm(bengaluru, mysuru) * ROUTE_SETTINGS.roadFactor * 10) / 10);
+  assert.equal(nearest.byRoad, false);
 
   assert.equal(nearestTechnician({ latitude: null, longitude: null }, technicians), null);
   assert.equal(nearestTechnician(bengaluru, []), null);

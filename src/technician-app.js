@@ -48,6 +48,7 @@ import {
   getTechnicianStatus,
   markSessionChecked,
   savePoints,
+  savePosition,
   setDuty,
   updateTechnicianStatus
 } from './sessions.js';
@@ -67,6 +68,7 @@ import {
 import {
   buildArrivalText,
   buildCommentAdf,
+  chooseOrigin,
   validateComment,
   validateLocation,
   validateLocationBatch,
@@ -330,27 +332,29 @@ async function handleSaveLocation(session, request) {
 }
 
 async function handleListJobs(session, request) {
-  // Prefer the position sent with the request; fall back to the last upload.
-  let origin = {
-    latitude: Number(getQueryParam(request, 'lat')),
-    longitude: Number(getQueryParam(request, 'lon'))
-  };
-
   const [status, preferences] = await Promise.all([
     getTechnicianStatus(session.accountId),
     getPreferences(session.accountId)
   ]);
 
-  if (!isValidCoordinate(origin.latitude, origin.longitude)) {
-    origin = status && isValidCoordinate(status.latitude, status.longitude) ? status : null;
-  }
+  // Measure from the phone's fix when it is fresh, and save it as the live
+  // position so the dispatcher measures from the same point; otherwise from
+  // the newer of the fix and the stored position (lib/validate.js).
+  const query = (name) => getQueryParam(request, name);
+  const { origin, save } = chooseOrigin(
+    { lat: query('lat'), lon: query('lon'), acc: query('acc'), at: query('at') },
+    status && isValidCoordinate(status.latitude, status.longitude) ? status : null
+  );
 
   // The page sends the order it is showing, so a change of order takes
   // effect at once even if saving the preference is still on its way.
   const requested = getQueryParam(request, 'order');
   const order = isJobOrder(requested) ? requested : preferences.jobOrder;
 
-  const { version, jobs } = await listJobs(session.accountId);
+  const [{ version, jobs }] = await Promise.all([
+    listJobs(session.accountId),
+    save && status?.onDuty ? savePosition(session, origin) : null
+  ]);
   const travelMatrix = origin ? await fetchRouteMatrix(origin, jobs) : null;
   const route = orderJobs(jobs, origin, order, ROUTE_SETTINGS, new Date(), travelMatrix);
   const plannedAt = new Date().toISOString();
@@ -369,7 +373,7 @@ async function handleListJobs(session, request) {
     version,
     plannedAt,
     order,
-    distanceSource: travelMatrix ? 'ola_maps' : 'haversine',
+    distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
     origin: origin ? { latitude: origin.latitude, longitude: origin.longitude } : null,
     jobs: route
   });

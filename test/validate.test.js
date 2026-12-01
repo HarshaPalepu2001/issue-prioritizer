@@ -7,6 +7,7 @@ import {
   buildCommentAdf,
   buildArrivalText,
   validateLocationBatch,
+  chooseOrigin,
   MAX_COMMENT_LENGTH
 } from '../src/lib/validate.js';
 import { extractAddressText } from '../src/lib/address.js';
@@ -127,4 +128,35 @@ test('tokens are random, URL safe and hashed consistently', () => {
   assert.match(a, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(hashToken(a), hashToken(a));
   assert.match(hashToken(a), /^[0-9a-f]{64}$/);
+});
+
+// ── Where a technician's job distances are measured from ────────────────────
+const NOW = Date.parse('2026-12-01T10:00:00Z');
+const fresh = { lat: '12.97', lon: '77.64', acc: '20', at: '2026-12-01T09:59:30Z' };
+const stored = { latitude: 12.9, longitude: 77.6, recordedAt: '2026-12-01T09:58:00Z' };
+
+test('chooseOrigin uses and saves a fresh, valid fix that is newer than the stored one', () => {
+  const { origin, save } = chooseOrigin(fresh, stored, NOW);
+  assert.equal(save, true);
+  assert.deepEqual(origin, { latitude: 12.97, longitude: 77.64, accuracy: 20, recordedAt: '2026-12-01T09:59:30.000Z' });
+});
+
+test('chooseOrigin never saves a stale, older or undated fix over the stored position', () => {
+  // Older than the stored position (an upload got there first).
+  assert.deepEqual(chooseOrigin({ ...fresh, at: '2026-12-01T09:57:00Z' }, stored, NOW), { origin: stored, save: false });
+  // Too old (page was hidden for a while).
+  assert.deepEqual(chooseOrigin({ ...fresh, at: '2026-12-01T09:50:00Z' }, null, NOW).save, false);
+  // No time given: may be used for distances, never saved as fresh.
+  const undated = chooseOrigin({ lat: '12.97', lon: '77.64' }, null, NOW);
+  assert.equal(undated.save, false);
+  assert.equal(undated.origin.latitude, 12.97);
+  // From the future (clock skew beyond a minute).
+  assert.equal(chooseOrigin({ ...fresh, at: '2026-12-01T10:05:00Z' }, null, NOW).save, false);
+});
+
+test('chooseOrigin rejects missing or bad coordinates and accuracy', () => {
+  assert.deepEqual(chooseOrigin({ lat: '', lon: '' }, stored, NOW), { origin: stored, save: false });
+  assert.deepEqual(chooseOrigin({ lat: '200', lon: '77' }, stored, NOW), { origin: stored, save: false });
+  assert.deepEqual(chooseOrigin({ ...fresh, acc: '-5' }, stored, NOW), { origin: stored, save: false });
+  assert.deepEqual(chooseOrigin({}, null, NOW), { origin: null, save: false });
 });

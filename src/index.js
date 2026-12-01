@@ -14,7 +14,7 @@
 //     change from the web app is written as the technician.
 
 import Resolver from '@forge/resolver';
-import { OLA_MAPS_SETTINGS, PROJECT_KEY } from './config.js';
+import { OLA_MAPS_SETTINGS, PROJECT_KEY, ROUTE_SETTINGS } from './config.js';
 import { getTickets } from './jira.js';
 import { attachLocations, geocodePending, WAITING } from './geo.js';
 import { fetchPairs } from './ola-maps.js';
@@ -30,15 +30,18 @@ const resolver = new Resolver();
 /** Add the nearest technician (if any) to each ticket, for dispatchers. */
 function withNearestTechnician(tickets, technicians, travelMatrix = null) {
   return tickets.map((ticket) => {
-    const nearest = ticket.isResolved ? null : nearestTechnician(ticket, technicians, travelMatrix);
+    const nearest = ticket.isResolved ? null : nearestTechnician(ticket, technicians, travelMatrix, ROUTE_SETTINGS);
 
     return {
       ...ticket,
       nearestTechnician: nearest
         ? {
             displayName: nearest.displayName,
+            // Same calculation as the technician app (lib/distance.js
+            // travelBetween): road distance from Ola Maps, or a road estimate.
             distanceKm: nearest.distanceKm,
-            ...(nearest.travelMinutes !== undefined ? { travelMinutes: nearest.travelMinutes } : {}),
+            travelMinutes: nearest.travelMinutes,
+            byRoad: nearest.byRoad,
             receivedAt: nearest.receivedAt
           }
         : null
@@ -59,7 +62,8 @@ resolver.define('getProjectTickets', async () => {
     // Road distances from Ola Maps: for each open ticket with a location
     // (newest first, up to maxDispatcherTickets), ask only about its few
     // closest technicians in a straight line. Without an Ola Maps key, or if
-    // Ola Maps fails, travelMatrix is null and straight-line distance is used.
+    // Ola Maps fails, travelMatrix is null and the road estimate is used
+    // (lib/distance.js travelBetween, the same as the technician app).
     const locatedOpen = tickets
       .filter((ticket) => !ticket.isResolved && isValidCoordinate(ticket.latitude, ticket.longitude))
       .slice(0, OLA_MAPS_SETTINGS.maxDispatcherTickets);
@@ -71,7 +75,7 @@ resolver.define('getProjectTickets', async () => {
       success: true,
       project: PROJECT_KEY,
       count: tickets.length,
-      distanceSource: travelMatrix ? 'ola_maps' : 'haversine',
+      distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
       pendingGeocoding: tickets.filter((t) => t.address && t.locationStatus === WAITING).length,
       tickets: withNearestTechnician(tickets, onDuty, travelMatrix)
     };

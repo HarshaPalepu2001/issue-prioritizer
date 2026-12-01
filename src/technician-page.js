@@ -444,7 +444,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     button.textContent = 'Finding you…';
 
     currentPosition().then(function (point) {
-      state.lastFix = point;
+      // Jobs are measured from lastFix, so only an accurate fix is kept.
+      if (!(point.accuracy > MAX_ACCURACY)) state.lastFix = point;
       return api('POST', '/api/day/start', { points: [uploadPoint(point)] }).then(function (reply) {
         if (state.me) state.me.dayStartedAt = reply.dayStartedAt;
         state.onDuty = true;
@@ -532,8 +533,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   function onFix(position) {
     var fix = toPoint(position);
-    state.lastFix = fix;
     if (fix.accuracy > MAX_ACCURACY) return;
+    // Jobs are measured from this fix, so only accurate ones are kept.
+    state.lastFix = fix;
 
     var last = state.lastKept;
     var moved = last ? metersBetween(last, fix) : Infinity;
@@ -617,13 +619,35 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   // ── Jobs ──────────────────────────────────────────────────────────────
-  function addressOf(job) { return job.formattedAddress || job.address || ''; }
+  // The address as the customer entered it; the dispatcher sees the same.
+  function addressOf(job) { return job.address || job.formattedAddress || ''; }
+
+  // How close the pin (and so Navigate and every distance) is to the door.
+  var PRECISION_TEXT = {
+    exact: 'exact address',
+    street: 'street only, not the building',
+    area: 'area only, not the building'
+  };
+  function precisionNote(job) {
+    if (!hasCoordinates(job) || !job.locationPrecision || job.locationPrecision === 'exact') return '';
+    return 'Pin is approximate (' + PRECISION_TEXT[job.locationPrecision] + '): Navigate and distances use it. Check the address on arrival.';
+  }
+
+  // Distance and drive time from the technician, worded exactly as on the
+  // dispatcher's queue page.
+  function travelText(job) {
+    if (job.distanceKm === null || job.distanceKm === undefined) return '';
+    return job.distanceKm + ' km · ≈' + Math.max(1, job.travelMinutes) + ' min ' + (job.byRoad ? 'by road' : '(estimated)');
+  }
   function keysText(jobs) { return jobs.map(function (job) { return job.key; }).join(', '); }
 
   function loadJobs(changedByDispatcher) {
     var params = ['order=' + encodeURIComponent(state.order)];
     if (state.lastFix) {
       params.push('lat=' + encodeURIComponent(state.lastFix.latitude), 'lon=' + encodeURIComponent(state.lastFix.longitude));
+      if (typeof state.lastFix.accuracy === 'number') params.push('acc=' + encodeURIComponent(Math.round(state.lastFix.accuracy)));
+      // When it was taken: the server only saves a recent fix as the live position.
+      if (state.lastFix.recordedAt) params.push('at=' + encodeURIComponent(state.lastFix.recordedAt));
     }
 
     // Remember what the list looked like, to say what the dispatcher changed.
@@ -644,12 +668,18 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
       var added = state.jobs.filter(function (job) { return !before[job.key]; });
       var removed = Object.keys(before).filter(function (key) { return !after[key]; }).map(function (key) { return before[key]; });
-      var moved = state.jobs.filter(function (job) { return before[job.key] && addressOf(before[job.key]) !== addressOf(job); });
+      var moved = state.jobs.filter(function (job) {
+        var old = before[job.key];
+        return old && (addressOf(old) !== addressOf(job) || old.latitude !== job.latitude || old.longitude !== job.longitude);
+      });
 
       var news = [];
       if (hadJobs && added.length) news.push((added.length === 1 ? 'New job assigned: ' : 'New jobs assigned: ') + keysText(added));
       if (changedByDispatcher && removed.length) news.push('No longer assigned to you: ' + keysText(removed));
-      if (moved.length) news.push('Address changed: ' + keysText(moved));
+      var readdressed = moved.filter(function (job) { return addressOf(before[job.key]) !== addressOf(job); });
+      var repinned = moved.filter(function (job) { return addressOf(before[job.key]) === addressOf(job); });
+      if (readdressed.length) news.push('Address changed: ' + keysText(readdressed));
+      if (repinned.length) news.push('Location updated: ' + keysText(repinned));
 
       if (news.length) {
         banner('warn', news.join('. ') + '. Your list has been updated.');
@@ -744,15 +774,19 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   function etaText(job) {
     if (!state.onDuty || job.etaMinutes === null || job.etaMinutes === undefined || !state.plannedAt) return '';
     var eta = new Date(Date.parse(state.plannedAt) + job.etaMinutes * 60000);
-    var parts = ['ETA ' + timeText(eta)];
-    if (job.travelMinutes !== null) parts.push('≈' + Math.max(1, job.travelMinutes) + ' min drive');
-    if (job.distanceKm !== null) parts.push(job.distanceKm + ' km');
+    var parts = [];
+    var travel = travelText(job);
+    if (travel) parts.push(travel + ' from you');
+    parts.push('arrive ≈' + timeText(eta) + ' in this order');
     return parts.join(' · ');
   }
 
+  // Navigate goes to the same pin every distance is measured to (and that the
+  // dispatcher's "View on map" shows). Without a pin, Google Maps is given
+  // the address as entered.
   function mapsUrl(job) {
-    var destination = hasCoordinates(job) ? job.latitude + ',' + job.longitude : (job.formattedAddress || job.address);
-    return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination);
+    var destination = hasCoordinates(job) ? job.latitude + ',' + job.longitude : job.address;
+    return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination) + '&travelmode=driving';
   }
 
   function jiraUrl(job) {
@@ -820,6 +854,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         slaLine(job),
         when.length ? el('div', { className: 'meta', textContent: when.join(' · ') }) : null,
         !hasCoordinates(job) ? el('div', { className: 'meta', textContent: 'Location: ' + job.locationStatus }) : null,
+        precisionNote(job) ? el('div', { className: 'meta', textContent: precisionNote(job) }) : null,
         eta ? el('div', { className: 'eta', textContent: eta }) : null,
         el('div', { className: 'row actions' }, actions)
       ]));
@@ -843,7 +878,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     fact('Customer', customer.displayName);
     fact('Email', email ? el('a', { href: 'mailto:' + email, textContent: email }) : null);
     fact('Address', addressOf(job));
-    if (job.formattedAddress && job.address && job.formattedAddress !== job.address) fact('As entered', job.address);
+    if (hasCoordinates(job)) {
+      fact('Pinned at', (job.formattedAddress || job.latitude + ', ' + job.longitude) +
+        ' (' + (PRECISION_TEXT[job.locationPrecision] || PRECISION_TEXT.area) + ')');
+    }
+    fact('Distance', travelText(job) ? travelText(job) + ' from you' : null);
     fact('Priority', job.priority);
     fact('Urgency', job.urgency || 'Not set');
     fact('Status', job.status);
@@ -911,7 +950,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
     openSheet(
       automatic ? 'Arrived at ' + job.key + '?' : 'Record arrival at ' + job.key,
-      job.summary + ' · ' + (job.formattedAddress || job.address),
+      job.summary + ' · ' + addressOf(job),
       [
         el('p', { className: 'meta', textContent: 'Your arrival time and position are added to the ticket in Jira, under your name.' }),
         el('div', { className: 'row actions' }, [startButton, laterButton])

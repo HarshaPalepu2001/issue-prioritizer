@@ -4,12 +4,13 @@
 // Calculates real road distances and (optionally traffic-aware) driving times
 // between coordinates. When OLA_MAPS_API_KEY is not configured or Ola Maps
 // returns an error, every helper returns `null` so the app falls back cleanly
-// to the local Haversine estimate without blocking technicians or dispatchers.
+// to the road estimate (lib/distance.js travelBetween) without blocking
+// technicians or dispatchers.
 //
 // Ola Maps accepts at most 50 origin–destination pairs per request, so larger
 // matrices are split (see splitMatrix in lib/ola-maps.js) and the answers
 // merged. If some of the requests fail, the pairs that did come back are still
-// used; the rest fall back to Haversine leg by leg.
+// used; the rest fall back to the road estimate leg by leg.
 
 import crypto from 'node:crypto';
 import api from '@forge/api';

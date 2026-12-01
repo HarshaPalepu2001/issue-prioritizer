@@ -12,7 +12,7 @@ export const MAX_PAIRS_PER_REQUEST = 50;
 // Ola Maps only routes within India, and refuses a whole request if any point
 // in it is outside (422 "Location(s) out of serviceable boundary"). Points
 // outside this box (India's mainland and islands) are never sent, so one bad
-// address cannot stop the other road distances; they use straight-line
+// address cannot stop the other road distances; they use the road estimate
 // distance instead.
 const SERVICE_AREA = { minLat: 6, maxLat: 37.5, minLon: 68, maxLon: 97.5 };
 
@@ -82,7 +82,7 @@ function extractMetric(field) {
  * `pairKey(origin, destination)` → `{ distanceKm, travelMinutes }`.
  *
  * Elements that are missing or do not have status `'OK'` are omitted so
- * callers can fall back to Haversine for those legs.
+ * callers can fall back to the road estimate (travelBetween) for those legs.
  */
 export function parseDistanceMatrixResponse(data, origins, destinations) {
   const matrix = new Map();

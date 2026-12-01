@@ -2,6 +2,7 @@
 // Pure functions with no Forge imports, so they can be unit tested with Node.
 
 import { pairKey } from './ola-maps.js';
+import { ROUTE_SETTINGS } from '../config.js';
 
 const EARTH_RADIUS_KM = 6371;
 
@@ -104,48 +105,62 @@ export function candidatePairs(points, technicians, perPoint) {
 }
 
 /**
+ * Distance and drive time from one point to another. Every distance the app
+ * shows comes from here, so the queue page and the technician app always give
+ * the same numbers for the same two points.
+ *
+ * Uses Ola Maps' road leg from `travelMatrix` when it has one (`byRoad:
+ * true`). Otherwise a road estimate: the straight line stretched by
+ * `settings.roadFactor`, driven at `settings.averageSpeedKmh` (`byRoad:
+ * false`). Returns unrounded `{ distanceKm, travelMinutes, byRoad }`.
+ */
+export function travelBetween(from, to, settings = ROUTE_SETTINGS, travelMatrix = null) {
+  const roadLeg = travelMatrix?.get(pairKey(from, to)) ?? null;
+  if (roadLeg) {
+    return { distanceKm: roadLeg.distanceKm, travelMinutes: roadLeg.travelMinutes, byRoad: true };
+  }
+
+  const roadKm = haversineKm(from, to) * settings.roadFactor;
+  return { distanceKm: roadKm, travelMinutes: (roadKm / settings.averageSpeedKmh) * 60, byRoad: false };
+}
+
+/** Round a travelBetween() result for display: 0.1 km and whole minutes. */
+export function roundTravel(travel) {
+  return {
+    distanceKm: Math.round(travel.distanceKm * 10) / 10,
+    travelMinutes: Math.round(travel.travelMinutes)
+  };
+}
+
+/**
  * Find the closest technician to a point. `technicians` is a list of
  * `{ accountId, displayName, latitude, longitude, ... }`.
  *
  * When `travelMatrix` (from Ola Maps) has a road leg from at least one
  * technician to `point`, only technicians with a road leg are compared, by
- * road distance, and the result includes `travelMinutes`. Road and
- * straight-line distances are never compared with each other, because a
- * straight line is always shorter and would win unfairly. Without any road
- * leg, the straight-line (Haversine) distance is used for everyone.
+ * road distance. Road and estimated distances are never compared with each
+ * other, because the estimate can be shorter and would win unfairly. Without
+ * any road leg, the road estimate is used for everyone.
  *
- * Returns `{ ...technician, distanceKm, travelMinutes? }`, or null if nobody
- * has a usable location.
+ * Returns `{ ...technician, distanceKm, travelMinutes, byRoad }` (see
+ * travelBetween), or null if nobody has a usable location.
  */
-export function nearestTechnician(point, technicians, travelMatrix = null) {
+export function nearestTechnician(point, technicians, travelMatrix = null, settings = ROUTE_SETTINGS) {
   if (!point || !isValidCoordinate(point.latitude, point.longitude)) {
     return null;
   }
 
   const candidates = technicians
     .filter((tech) => isValidCoordinate(tech.latitude, tech.longitude))
-    .map((tech) => ({ tech, roadLeg: travelMatrix?.get(pairKey(tech, point)) ?? null }));
+    .map((tech) => ({ tech, travel: travelBetween(tech, point, settings, travelMatrix) }));
 
-  const byRoad = candidates.filter((candidate) => candidate.roadLeg);
+  const byRoad = candidates.filter((candidate) => candidate.travel.byRoad);
   const pool = byRoad.length > 0 ? byRoad : candidates;
 
   let best = null;
-
-  for (const { tech, roadLeg } of pool) {
-    const distanceKm = roadLeg ? roadLeg.distanceKm : haversineKm(point, tech);
-
-    if (!best || distanceKm < best.distanceKm) {
-      best = {
-        ...tech,
-        distanceKm,
-        ...(roadLeg ? { travelMinutes: Math.round(roadLeg.travelMinutes) } : {})
-      };
-    }
+  for (const candidate of pool) {
+    if (!best || candidate.travel.distanceKm < best.travel.distanceKm) best = candidate;
   }
 
-  if (best) {
-    best.distanceKm = Math.round(best.distanceKm * 10) / 10;
-  }
-
-  return best;
+  return best ? { ...best.tech, ...roundTravel(best.travel), byRoad: best.travel.byRoad } : null;
 }

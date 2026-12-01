@@ -4,6 +4,10 @@ import {
   chooseLocation,
   extractPinCode,
   geoapifyIsConfirmed,
+  geoapifyPrecision,
+  checkHouseNumber,
+  checkLandmark,
+  olaPrecision,
   parseGeoapifyResult,
   parseOlaGeocodeResults,
   pinStatus
@@ -39,8 +43,8 @@ test('pinStatus compares digits only and treats a missing side as unknown', () =
   assert.equal(pinStatus(null, { postcode: '605005' }), 'unknown');
 });
 
-test('a Geoapify match in the right PIN code is used without asking Ola', () => {
-  const geoapify = { ...olaIndiranagar, confidence: 0.9 };
+test('an exact Geoapify match in the right PIN code is used without asking Ola', () => {
+  const geoapify = { ...olaIndiranagar, confidence: 0.9, precision: 'exact' };
   assert.equal(geoapifyIsConfirmed('560008', geoapify), true);
   assert.deepEqual(chooseLocation('560008', geoapify), { status: 'geocoded', source: 'geoapify', ...geoapify });
 });
@@ -67,8 +71,8 @@ test('when every match is in another PIN code the location is uncertain', () => 
 test('a match with no PIN code is used when nothing better is found', () => {
   const noPostcode = { ...olaIndiranagar, postcode: null };
   assert.equal(chooseLocation('560008', puducherry, [noPostcode]).source, 'ola');
-  // Addresses without a PIN code take Geoapify's match as before.
-  assert.equal(geoapifyIsConfirmed(null, puducherry), true);
+  // Addresses without a PIN code take an exact Geoapify match as before.
+  assert.equal(geoapifyIsConfirmed(null, { ...puducherry, precision: 'exact' }), true);
   assert.equal(chooseLocation(null, puducherry).source, 'geoapify');
 });
 
@@ -81,7 +85,8 @@ test('parseGeoapifyResult reads the first result', () => {
     results: [{ lat: 12.97, lon: 77.64, formatted: 'Indiranagar', postcode: '560008', rank: { confidence: 0.8 } }]
   };
   assert.deepEqual(parseGeoapifyResult(data), {
-    latitude: 12.97, longitude: 77.64, formattedAddress: 'Indiranagar', postcode: '560008', confidence: 0.8
+    latitude: 12.97, longitude: 77.64, formattedAddress: 'Indiranagar', postcode: '560008', confidence: 0.8,
+    precision: 'area', houseNumber: null, name: null
   });
   assert.equal(parseGeoapifyResult({ results: [] }), null);
   assert.equal(parseGeoapifyResult({ results: [{ lat: null, lon: 77 }] }), null);
@@ -110,8 +115,167 @@ test('parseOlaGeocodeResults reads location and postal_code from Ola\'s document
       longitude: 72.873658,
       formattedAddress: 'Mumbai, Mumbai Suburban, Maharashtra, India',
       postcode: '400059',
-      confidence: null
+      confidence: null,
+      precision: 'area',
+      houseNumber: null,
+      name: 'Mumbai'
     }
   ]);
   assert.deepEqual(parseOlaGeocodeResults({ status: 'zero_results' }), []);
+});
+
+// ── Precision: how close the match is to the customer's door ──────────────
+
+test('geoapifyPrecision reads result_type first, then match_type', () => {
+  assert.equal(geoapifyPrecision({ result_type: 'building' }), 'exact');
+  assert.equal(geoapifyPrecision({ result_type: 'amenity' }), 'exact');
+  assert.equal(geoapifyPrecision({ result_type: 'street', rank: { match_type: 'full_match' } }), 'street');
+  assert.equal(geoapifyPrecision({ result_type: 'suburb' }), 'area');
+  assert.equal(geoapifyPrecision({ result_type: 'postcode' }), 'area');
+  assert.equal(geoapifyPrecision({ rank: { match_type: 'match_by_building' } }), 'exact');
+  assert.equal(geoapifyPrecision({ rank: { match_type: 'match_by_street' } }), 'street');
+  assert.equal(geoapifyPrecision({ rank: { match_type: 'match_by_postcode' } }), 'area');
+  assert.equal(geoapifyPrecision({}), 'area');
+});
+
+test('olaPrecision reads types, layer and location_type', () => {
+  assert.equal(olaPrecision({ types: ['premise'] }), 'exact');
+  assert.equal(olaPrecision({ types: ['establishment', 'point_of_interest'] }), 'exact');
+  assert.equal(olaPrecision({ types: ['street_address'] }), 'exact');
+  assert.equal(olaPrecision({ geometry: { location_type: 'ROOFTOP' } }), 'exact');
+  assert.equal(olaPrecision({ layer: ['venue'] }), 'exact');
+  assert.equal(olaPrecision({ types: ['route'] }), 'street');
+  assert.equal(olaPrecision({ layer: ['street'] }), 'street');
+  assert.equal(olaPrecision({ types: ['sublocality', 'political'] }), 'area');
+  assert.equal(olaPrecision({}), 'area');
+});
+
+test('parsers attach precision', () => {
+  const geo = parseGeoapifyResult({
+    results: [{ lat: 12.9, lon: 77.6, postcode: '560102', result_type: 'street', rank: { confidence: 1 } }]
+  });
+  assert.equal(geo.precision, 'street');
+
+  const [ola] = parseOlaGeocodeResults({
+    geocodingResults: [{ types: ['premise'], geometry: { location: { lat: 12.9, lng: 77.6 } } }]
+  });
+  assert.equal(ola.precision, 'exact');
+});
+
+test('chooseLocation prefers the most precise match inside the PIN code', () => {
+  const street = { latitude: 12.91, longitude: 77.64, postcode: '560102', formattedAddress: '20th Main Road', precision: 'street' };
+  const building = { latitude: 12.912, longitude: 77.641, postcode: '560102', formattedAddress: 'Akarsh Apartment', precision: 'exact' };
+  const area = { latitude: 12.90, longitude: 77.65, postcode: '560102', formattedAddress: 'HSR Layout', precision: 'area' };
+
+  const chosen = chooseLocation('560102', street, [building, area]);
+  assert.equal(chosen.source, 'ola');
+  assert.equal(chosen.precision, 'exact');
+  assert.equal(chosen.formattedAddress, 'Akarsh Apartment');
+
+  // Equal precision: Geoapify keeps its place.
+  assert.equal(chooseLocation('560102', street, [{ ...street, latitude: 1 }]).source, 'geoapify');
+});
+
+test('chooseLocation never trades the PIN code for precision', () => {
+  const inPin = { latitude: 12.9, longitude: 77.6, postcode: '560087', precision: 'area' };
+  const otherPin = { latitude: 13.0, longitude: 77.7, postcode: '560037', precision: 'exact' };
+  const chosen = chooseLocation('560087', inPin, [otherPin]);
+  assert.equal(chosen.postcode, '560087');
+  assert.equal(chosen.precision, 'area');
+});
+
+test('Ola is only skipped when Geoapify is in the PIN code and exact', () => {
+  assert.equal(geoapifyIsConfirmed('560102', { postcode: '560102', precision: 'exact' }), true);
+  assert.equal(geoapifyIsConfirmed('560102', { postcode: '560102', precision: 'street' }), false);
+  assert.equal(geoapifyIsConfirmed('560102', { postcode: '560037', precision: 'exact' }), false);
+});
+
+test('a match with a house number the customer did not write is not exact', () => {
+  const dist9 = 'Plot No. 2012, 1st Floor, 100 Feet Road, HAL 2nd Stage, Indiranagar, Bengaluru, Karnataka 560038';
+  const wrongHouse = { precision: 'exact', houseNumber: '773', formattedAddress: '773, 100 Feet Road, Domlur' };
+  assert.equal(checkHouseNumber(dist9, wrongHouse).precision, 'street');
+
+  // The same number written differently still agrees.
+  const dist8 = 'No. 481-B, IV Phase, Peenya Industrial Area, Bengaluru, Karnataka 560058';
+  assert.equal(checkHouseNumber(dist8, { precision: 'exact', houseNumber: '#481-B' }).precision, 'exact');
+  const dist7 = 'Embassy Haven, 400/4, 15th Cross, RT Nagar 2nd Block, Bengaluru 560032';
+  assert.equal(checkHouseNumber(dist7, { precision: 'exact', houseNumber: '400/4' }).precision, 'exact');
+
+  // No house number on the match: nothing to contradict.
+  assert.equal(checkHouseNumber(dist9, { precision: 'exact', houseNumber: null }).precision, 'exact');
+  // Never upgrades, and leaves street/area alone.
+  assert.equal(checkHouseNumber(dist9, { precision: 'area', houseNumber: '773' }).precision, 'area');
+  assert.equal(checkHouseNumber(dist9, null), null);
+});
+
+test('parsers read the match\'s house number', () => {
+  const geo = parseGeoapifyResult({ results: [{ lat: 12.9, lon: 77.6, housenumber: '773', result_type: 'building' }] });
+  assert.equal(geo.houseNumber, '773');
+  const [ola] = parseOlaGeocodeResults({
+    geocodingResults: [{ formatted_address: '#481-B, IV Phase, Peenya', geometry: { location: { lat: 13, lng: 77.5 } } }]
+  });
+  assert.equal(ola.houseNumber, '481-B');
+  const [olaNoNumber] = parseOlaGeocodeResults({
+    geocodingResults: [{ formatted_address: 'Sobha Dream Acres, Panathur Main Rd', geometry: { location: { lat: 13, lng: 77.5 } } }]
+  });
+  assert.equal(olaNoNumber.houseNumber, null);
+  const olaHouse = (formatted) => parseOlaGeocodeResults({ geocodingResults: [{ formatted_address: formatted, geometry: { location: { lat: 13, lng: 77.5 } } }] })[0].houseNumber;
+  assert.equal(olaHouse('C-1104, Prestige Shantiniketan'), 'C-1104');
+  assert.equal(olaHouse('560038, Indiranagar'), null);
+});
+
+// ── Review fixes ─────────────────────────────────────────────────────────
+
+test('house numbers written with No./H.No./Door No:/Plot No prefixes still agree', () => {
+  const ok = (address, houseNumber) => checkHouseNumber(address, { precision: 'exact', houseNumber }).precision;
+  assert.equal(ok('No.12, 3rd Cross, Indiranagar, Bengaluru 560038', '12'), 'exact');
+  assert.equal(ok('H.No.8-2-293/82/A, Road No. 36, Jubilee Hills, Hyderabad 500033', '8-2-293/82/A'), 'exact');
+  assert.equal(ok('Door No:45, Anna Salai, Chennai 600002', '45'), 'exact');
+  assert.equal(ok('Plot No. 2012, 1st Floor, 100 Feet Road, Bengaluru 560038', '2012'), 'exact');
+  assert.equal(ok('Flat C-1104, Sobha Dream Acres, Bengaluru 560087', 'C-1104'), 'exact');
+  assert.equal(ok('#12/3, 5th Main, Bengaluru 560001', '12/3'), 'exact');
+});
+
+test('road names, floors, sectors and the PIN code are not house numbers', () => {
+  const ok = (address, houseNumber) => checkHouseNumber(address, { precision: 'exact', houseNumber }).precision;
+  const dist9 = 'Plot No. 2012, 1st Floor, 100 Feet Road, HAL 2nd Stage, Indiranagar, Bengaluru, Karnataka 560038';
+  assert.equal(ok(dist9, '100'), 'street');
+  assert.equal(ok(dist9, '560038'), 'street');
+  assert.equal(ok('Floor 3, Tower B, Sector 2, Noida 201301', '3'), 'street');
+  assert.equal(ok('Floor 3, Tower B, Sector 2, Noida 201301', '2'), 'street');
+});
+
+test('a landmark the customer is only near is not their exact address', () => {
+  const near = 'No. 5, 2nd Cross, Near Forum Mall, Koramangala, Bengaluru 560095';
+  const mall = { precision: 'exact', name: 'Forum Mall', houseNumber: null };
+  assert.equal(checkLandmark(near, mall).precision, 'street');
+  assert.equal(checkLandmark('Opp. Sony World Signal, Koramangala 560095', { precision: 'exact', name: 'Sony World' }).precision, 'street');
+
+  // The customer's own building is still exact, even if a landmark is also named.
+  const own = 'SOBHA Dream Acres, Panathur Main Road, near Balagere Junction, Bengaluru 560087';
+  assert.equal(checkLandmark(own, { precision: 'exact', name: 'Sobha Dream Acres' }).precision, 'exact');
+  // No landmark words: unchanged.
+  assert.equal(checkLandmark('Block D3, Embassy Manyata, Bengaluru 560045', { precision: 'exact', name: "Lola's" }).precision, 'exact');
+  assert.equal(checkLandmark(near, null), null);
+});
+
+test('only Ola\'s highest-ranked match in the PIN code counts, so a lower-ranked landmark cannot win', () => {
+  const street = { latitude: 12.93, longitude: 77.62, postcode: '560095', precision: 'street' };
+  const olaTop = { latitude: 12.931, longitude: 77.621, postcode: '560095', precision: 'street' };
+  const olaThirdPoi = { latitude: 12.94, longitude: 77.61, postcode: '560095', precision: 'exact' };
+  const chosen = chooseLocation('560095', street, [olaTop, { ...olaTop, latitude: 1 }, olaThirdPoi]);
+  assert.equal(chosen.source, 'geoapify');
+  assert.equal(chosen.precision, 'street');
+});
+
+test('without a PIN code, Geoapify keeps its place (nothing proves a precise match is in the right town)', () => {
+  const geo = { latitude: 12.9, longitude: 77.6, postcode: null, precision: 'street' };
+  const olaElsewhere = { latitude: 19.1, longitude: 72.8, postcode: null, precision: 'exact' };
+  assert.equal(chooseLocation(null, geo, [olaElsewhere]).source, 'geoapify');
+});
+
+test('parsers read the match\'s name', () => {
+  assert.equal(parseGeoapifyResult({ results: [{ lat: 1, lon: 2, name: 'Forum Mall' }] }).name, 'Forum Mall');
+  const [ola] = parseOlaGeocodeResults({ geocodingResults: [{ name: 'Forum Mall', geometry: { location: { lat: 1, lng: 2 } } }] });
+  assert.equal(ola.name, 'Forum Mall');
 });

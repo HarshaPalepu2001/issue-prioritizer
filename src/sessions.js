@@ -189,23 +189,28 @@ export async function savePoints(session, points, { updatePosition }) {
     )
   ];
 
-  if (updatePosition) {
-    writes.push(
-      kvs.set(
-        `techpos:${session.accountId}`,
-        {
-          latitude: latest.latitude,
-          longitude: latest.longitude,
-          accuracy: latest.accuracy,
-          recordedAt: latest.recordedAt,
-          receivedAt
-        },
-        STATUS_TTL
-      )
-    );
-  }
+  if (updatePosition) writes.push(savePosition(session, latest, receivedAt));
 
   await Promise.all(writes);
+}
+
+/**
+ * Record `point` ({ latitude, longitude, accuracy?, recordedAt? }) as the
+ * technician's live position: the one dispatchers see and measure distances
+ * from. Callers check that the technician is on duty.
+ */
+export async function savePosition(session, point, receivedAt = new Date().toISOString()) {
+  await kvs.set(
+    `techpos:${session.accountId}`,
+    {
+      latitude: point.latitude,
+      longitude: point.longitude,
+      accuracy: point.accuracy ?? null,
+      recordedAt: point.recordedAt || receivedAt,
+      receivedAt
+    },
+    STATUS_TTL
+  );
 }
 
 /** Every value stored under a key prefix, by account id. */

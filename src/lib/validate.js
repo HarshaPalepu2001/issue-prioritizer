@@ -149,3 +149,46 @@ export function buildArrivalText({ arrivedAt, latitude, longitude, accuracy, dis
 
   return lines.join('\n');
 }
+
+// A fix older than this is not saved as the technician's live position.
+const MAX_FIX_AGE_MS = 2 * 60 * 1000;
+// Phones' clocks may run a little ahead of the server's.
+const MAX_CLOCK_SKEW_MS = 60 * 1000;
+
+/**
+ * Where a technician's job distances are measured from, given the fix the
+ * page sent with the job-list request (`{ lat, lon, acc, at }`, all strings
+ * from the query) and the stored live position (`{ latitude, longitude,
+ * recordedAt }` or null).
+ *
+ * The fix is saved as the live position (so the dispatcher measures from the
+ * same point) only when it is valid, has a recording time, is at most two
+ * minutes old and is newer than the stored position. Otherwise distances
+ * are measured from whichever of the two is newer (the stored position when
+ * the fix has no time).
+ * Returns `{ origin, save }`.
+ */
+export function chooseOrigin(query, stored, now = Date.now()) {
+  const given = (value) => value !== undefined && value !== null && String(value).trim() !== '';
+  const checked = given(query?.lat) && given(query?.lon)
+    ? validateLocation({ latitude: query.lat, longitude: query.lon, accuracy: given(query.acc) ? query.acc : null })
+    : { ok: false };
+  const storedOrigin = stored && isValidCoordinate(stored.latitude, stored.longitude) ? stored : null;
+
+  if (!checked.ok) return { origin: storedOrigin, save: false };
+
+  const recordedMs = given(query.at) ? Date.parse(query.at) : NaN;
+  const storedMs = storedOrigin?.recordedAt ? Date.parse(storedOrigin.recordedAt) : NaN;
+  const fresh =
+    Number.isFinite(recordedMs) &&
+    recordedMs <= now + MAX_CLOCK_SKEW_MS &&
+    now - recordedMs <= MAX_FIX_AGE_MS &&
+    !(recordedMs < storedMs);
+
+  if (fresh) {
+    return { origin: { ...checked.value, recordedAt: new Date(recordedMs).toISOString() }, save: true };
+  }
+  // Not saved; still measure from whichever of the two is newer.
+  const fixIsNewer = Number.isFinite(recordedMs) && (!Number.isFinite(storedMs) || recordedMs > storedMs);
+  return { origin: storedOrigin && !fixIsNewer ? storedOrigin : checked.value, save: false };
+}

@@ -51,9 +51,24 @@ function timeAgo(isoTime) {
   return new Date(isoTime).toLocaleDateString();
 }
 
-/** Open a point on OpenStreetMap in a new tab. */
+/**
+ * Open a point on Google Maps in a new tab: the same map, and for customers
+ * the same pin, that the technician's Navigate button goes to.
+ */
 function openMap(latitude, longitude) {
-  router.open(`https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=16/${latitude}/${longitude}`);
+  router.open(`https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`);
+}
+
+// How close a customer's pin is to the door (see src/lib/geocoding.js).
+const PRECISION_TEXT = {
+  exact: 'exact address',
+  street: 'street only, not the building',
+  area: 'area only, not the building'
+};
+
+/** Distance and drive time, worded exactly as in the technician app. */
+function travelText(travel) {
+  return `${travel.distanceKm} km · ≈${Math.max(1, travel.travelMinutes)} min ${travel.byRoad ? 'by road' : '(estimated)'}`;
 }
 
 /** Card with the technician web app's address, for sharing with technicians. */
@@ -214,7 +229,12 @@ function TicketsTable({ tickets }) {
               <td style={styles.td}>{ticket.summary}</td>
               <td style={styles.td}>
                 {ticket.address || 'Address unavailable'}
-                {ticket.formattedAddress && <p style={styles.small}>Matched: {ticket.formattedAddress}</p>}
+                {ticket.latitude != null && ticket.longitude != null && (
+                  <p style={styles.small}>
+                    Pinned at: {ticket.formattedAddress || `${ticket.latitude}, ${ticket.longitude}`} (
+                    {PRECISION_TEXT[ticket.locationPrecision] || PRECISION_TEXT.area})
+                  </p>
+                )}
               </td>
               <td style={styles.td}>{ticket.priority}</td>
               <td style={styles.td}>{ticket.status}</td>
@@ -231,11 +251,7 @@ function TicketsTable({ tickets }) {
               <td style={styles.td}>
                 {ticket.nearestTechnician ? (
                   <>
-                    {ticket.nearestTechnician.displayName} · {ticket.nearestTechnician.distanceKm} km
-                    {/* travelMinutes is only present for a road distance from Ola Maps. */}
-                    {ticket.nearestTechnician.travelMinutes != null
-                      ? ` by road · ≈${Math.max(1, ticket.nearestTechnician.travelMinutes)} min`
-                      : ' (straight line)'}
+                    {ticket.nearestTechnician.displayName} · {travelText(ticket.nearestTechnician)}
                     <p style={styles.small}>seen {timeAgo(ticket.nearestTechnician.receivedAt)}</p>
                   </>
                 ) : (

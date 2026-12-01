@@ -38,6 +38,26 @@ when they press *Refresh*.
 Every change a technician makes in Jira is made with their own Atlassian
 sign-in, so the issue history shows them as the author.
 
+## Customer locations and distances
+
+One pin per request is used everywhere: every distance, the dispatcher's
+*View on map* and the technician's *Navigate* (both open Google Maps at the
+pin's coordinates).
+
+- **Pin.** The *Customer Address* is geocoded in India only. Geoapify is asked
+  first and Ola Maps too unless Geoapify found the exact building. Only
+  matches in the address's 6-digit PIN code are trusted, and the most precise
+  one wins: the building, then the street, then the area. A building match
+  whose house number the customer did not write, or that is a landmark they
+  are only near ("Near Forum Mall"), counts as street level. Both screens
+  show where the pin is and say so when it is only approximate.
+- **Distance.** Ola Maps road distance and drive time, or, when Ola has no
+  answer, a road estimate marked "(estimated)". Both screens use the same
+  calculation, measured from the technician's latest position; the app saves
+  a fresh fix as that position when it loads the job list, so the dispatcher
+  measures from the same point. Drive times include live traffic, so two
+  requests a minute apart can differ by a minute.
+
 ## How it works
 
 | Part | Where | What it does |
@@ -111,8 +131,8 @@ and Node.js.
    ```
 
    (`OLA_MAPS_API_KEY` enables road distances and traffic-aware ETAs via the
-   Ola Maps Distance Matrix API. If omitted, the app falls back to Haversine
-   straight-line estimates.)
+   Ola Maps Distance Matrix API. If omitted, the app falls back to a road
+   estimate: straight-line distance × `roadFactor`, marked "(estimated)".)
 
 7. Share the technician app's address with your technicians. They open it on
    their phone and choose *Sign in with Atlassian*.

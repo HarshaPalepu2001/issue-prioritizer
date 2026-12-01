@@ -36,7 +36,8 @@ const metaKey = (accountId) => `jobsmeta:${accountId}`;
 // every technician's list is rebuilt from Jira once, instead of waiting up
 // to JOB_RESYNC_HOURS for the new fields to appear.
 // 3: rebuilt after geocoding moved to PIN-checked Geoapify + Ola Maps.
-const JOB_SCHEMA = 3;
+// 4: jobs carry locationPrecision.
+const JOB_SCHEMA = 4;
 
 // Fields that matter to the technician. A change in any of them bumps the
 // list version, so the phone reloads its list; edits to anything else (for
@@ -44,7 +45,7 @@ const JOB_SCHEMA = 3;
 const VISIBLE_FIELDS = [
   'summary', 'description', 'address', 'formattedAddress', 'priority',
   'urgency', 'requestType', 'status', 'statusCategory', 'dueDate', 'created',
-  'customer', 'slas', 'latitude', 'longitude', 'locationStatus'
+  'customer', 'slas', 'latitude', 'longitude', 'locationPrecision', 'locationStatus'
 ];
 
 /** True when a ticket belongs on its assignee's job list. */
@@ -72,6 +73,7 @@ function toJob(ticket) {
     slas: ticket.slas || [],
     latitude: ticket.latitude ?? null,
     longitude: ticket.longitude ?? null,
+    locationPrecision: ticket.locationPrecision ?? null,
     locationStatus: ticket.locationStatus
   };
 }

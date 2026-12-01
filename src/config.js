@@ -55,9 +55,9 @@ export const SESSION_TTL_DAYS = 14;
 export const SESSION_RECHECK_MINUTES = 30;
 
 // ── Technician's day ────────────────────────────────────────────────────────
-// Route planning uses Ola Maps road distances and ETAs when OLA_MAPS_API_KEY
-// is configured, falling back to straight-line Haversine distance stretched
-// to approximate roads when unavailable.
+// Every distance in the app (queue page and technician app alike) is an Ola
+// Maps road distance and ETA when OLA_MAPS_API_KEY is configured, or else a
+// road estimate: straight-line distance × roadFactor at averageSpeedKmh.
 export const ROUTE_SETTINGS = {
   averageSpeedKmh: 30,
   roadFactor: 1.3,
@@ -69,7 +69,7 @@ export const ROUTE_SETTINGS = {
 // (standard road ETAs without live traffic, lower Tier 2 cost).
 //   maxMatrixPoints       most jobs per technician given road distances
 //   maxDispatcherTickets  most open tickets given road distances on the
-//                         queue page (newest first; the rest use straight line)
+//                         queue page (newest first; the rest use the road estimate)
 //   techniciansPerTicket  on the queue page, how many of each ticket's
 //                         closest technicians (in a straight line) are
 //                         compared by road to pick the nearest

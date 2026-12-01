@@ -11,7 +11,7 @@ import {
   splitMatrix,
   uniqueValidPoints
 } from '../src/lib/ola-maps.js';
-import { candidatePairs, nearestTechnician } from '../src/lib/distance.js';
+import { candidatePairs, haversineKm, nearestTechnician, roundTravel, travelBetween } from '../src/lib/distance.js';
 import { planRoute, withTravel } from '../src/lib/route.js';
 import { orderJobs } from '../src/lib/job-order.js';
 import { ROUTE_SETTINGS } from '../src/config.js';
@@ -90,9 +90,13 @@ test('planRoute and withTravel use Ola Maps matrix when present and fall back pe
   assert.deepEqual(route.map((j) => j.key), ['B', 'A']);
   assert.equal(route[0].distanceKm, 6.4);
   assert.equal(route[0].travelMinutes, 14);
+  assert.equal(route[0].byRoad, true);
   assert.equal(route[0].etaMinutes, 14);
-  assert.equal(route[1].distanceKm, 5.5);
-  assert.equal(route[1].travelMinutes, 18);
+  // Distance and drive time are always from the technician, the same numbers
+  // the dispatcher sees; only the arrival time follows the route (B → A).
+  assert.equal(route[1].distanceKm, 3.2);
+  assert.equal(route[1].travelMinutes, 35);
+  assert.equal(route[1].byRoad, true);
   assert.equal(route[1].etaMinutes, 14 + ROUTE_SETTINGS.onSiteMinutes + 18);
 
   // Partial matrix: missing legs fall back cleanly to Haversine.
@@ -100,7 +104,10 @@ test('planRoute and withTravel use Ola Maps matrix when present and fall back pe
   const ordered = orderJobs([stopA, stopB], depot, 'priority', ROUTE_SETTINGS, new Date('2026-11-30T08:00:00Z'), partialMatrix);
   assert.equal(ordered[0].distanceKm, 2.5);
   assert.equal(ordered[0].travelMinutes, 10);
-  assert.ok(typeof ordered[1].distanceKm === 'number' && ordered[1].distanceKm > 0);
+  assert.equal(ordered[0].byRoad, true);
+  // No road leg: a road estimate (straight line × roadFactor), marked as such.
+  assert.equal(ordered[1].byRoad, false);
+  assert.equal(ordered[1].distanceKm, Math.round(haversineKm(depot, stopB) * ROUTE_SETTINGS.roadFactor * 10) / 10);
 
   const direct = withTravel([stopA], depot, ROUTE_SETTINGS, partialMatrix);
   assert.equal(direct[0].distanceKm, 2.5);
@@ -193,11 +200,17 @@ test('nearestTechnician never compares road distance with straight-line distance
   const nearest = nearestTechnician(depot, [tech1, tech2], matrix);
   assert.equal(nearest.displayName, 'Road leg');
   assert.equal(nearest.travelMinutes, 20);
+  assert.equal(nearest.byRoad, true);
 
-  // With no road legs at all, straight-line distance is used for everyone.
+  // With no road legs at all, the same road estimate as the technician app
+  // is used for everyone.
   const fallback = nearestTechnician(depot, [tech1, tech2], new Map());
   assert.equal(fallback.displayName, 'No road leg');
-  assert.equal(fallback.travelMinutes, undefined);
+  assert.equal(fallback.byRoad, false);
+  assert.deepEqual(
+    { distanceKm: fallback.distanceKm, travelMinutes: fallback.travelMinutes },
+    roundTravel(travelBetween(tech1, depot, ROUTE_SETTINGS))
+  );
 });
 
 test('points outside India are never sent to Ola Maps', () => {
@@ -210,4 +223,19 @@ test('points outside India are never sent to Ola Maps', () => {
   const groups = groupPairsByOrigin([{ from: depot, to: arkansas }, { from: depot, to: stopA }]);
   assert.equal(groups.length, 1);
   assert.deepEqual(groups[0].destinations, [{ latitude: stopA.latitude, longitude: stopA.longitude }]);
+});
+
+test('queue page and technician app give the same distance for the same pair', () => {
+  const tech = { accountId: '1', displayName: 'Tech', ...depot };
+  const job = { ...stopA };
+  const now = new Date('2026-11-30T08:00:00Z');
+
+  for (const matrix of [null, new Map([[pairKey(tech, job), { distanceKm: 4.04, travelMinutes: 12.6 }]])]) {
+    const dispatcher = nearestTechnician(job, [tech], matrix, ROUTE_SETTINGS);
+    const [app] = orderJobs([job], tech, 'route', ROUTE_SETTINGS, now, matrix);
+    assert.deepEqual(
+      { distanceKm: app.distanceKm, travelMinutes: app.travelMinutes, byRoad: app.byRoad },
+      { distanceKm: dispatcher.distanceKm, travelMinutes: dispatcher.travelMinutes, byRoad: dispatcher.byRoad }
+    );
+  }
 });

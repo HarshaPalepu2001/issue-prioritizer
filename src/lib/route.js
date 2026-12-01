@@ -14,7 +14,7 @@
 //   - the due date (overdue, due today)
 //   - the SLA clock (breached, or less than SLA_SOON_MS left)
 
-import { haversineKm, isValidCoordinate } from './distance.js';
+import { isValidCoordinate, roundTravel, travelBetween } from './distance.js';
 import { pairKey } from './ola-maps.js';
 import { priorityRank, urgencyRank } from './ranking.js';
 import { earliestSlaDue } from './sla.js';
@@ -55,28 +55,14 @@ export function urgencyWeight(job, now = new Date()) {
 }
 
 /**
- * Driving distance (km) and duration (minutes) between two points.
- * Uses the Ola Maps travel matrix when available for that pair; otherwise
- * falls back to straight-line Haversine distance stretched by `roadFactor`.
+ * Driving distance (km) and duration (minutes) between two points: Ola Maps'
+ * road leg when available, else the road estimate (see travelBetween).
  */
 export function legTravel(from, to, settings, travelMatrix = null) {
-  const matrixLeg = travelMatrix?.get(pairKey(from, to)) ?? null;
-  if (matrixLeg) {
-    return {
-      distanceKm: matrixLeg.distanceKm,
-      travelMinutes: matrixLeg.travelMinutes
-    };
-  }
-
-  const straightKm = haversineKm(from, to);
-  const roadKm = straightKm * settings.roadFactor;
-  return {
-    distanceKm: straightKm,
-    travelMinutes: (roadKm / settings.averageSpeedKmh) * 60
-  };
+  return travelBetween(from, to, settings, travelMatrix);
 }
 
-/** Driving minutes between two points (Ola Maps when available, else Haversine). */
+/** Driving minutes between two points (Ola Maps when available, else the road estimate). */
 export function travelMinutes(from, to, settings, travelMatrix = null) {
   return legTravel(from, to, settings, travelMatrix).travelMinutes;
 }
@@ -85,15 +71,17 @@ function hasCoordinates(point) {
   return Boolean(point) && isValidCoordinate(point.latitude, point.longitude);
 }
 
-const NO_TRAVEL = { distanceKm: null, travelMinutes: null, etaMinutes: null };
+const NO_TRAVEL = { distanceKm: null, travelMinutes: null, byRoad: null, etaMinutes: null };
 
 /**
  * Add drive and arrival estimates to jobs that are already in the order they
- * will be visited, starting at `origin` (may be null).
+ * will be visited, starting at `origin` (the technician; may be null).
  *
- * Each job gets `order` (1-based), and, when it can be worked out,
- * `distanceKm` (from the previous stop), `travelMinutes` and `etaMinutes`
- * (minutes from now until arrival, including time on site at earlier stops).
+ * Each job gets `order` (1-based), and, when it can be worked out:
+ *   `distanceKm`, `travelMinutes`, `byRoad`  from the technician to the job,
+ *       exactly as the dispatcher's queue page shows it (travelBetween)
+ *   `etaMinutes`  minutes from now until arrival when the jobs are done in
+ *       this order: each leg from the previous stop, plus time on site
  * A job without coordinates gets no estimate and is left out of the drive
  * chain: the next stop is measured from the last stop we could place.
  */
@@ -106,13 +94,13 @@ export function withTravel(orderedJobs, origin, settings, travelMatrix = null) {
       return { ...job, ...NO_TRAVEL, order: index + 1 };
     }
 
-    const leg = legTravel(position, job, settings, travelMatrix);
-    clock += leg.travelMinutes;
+    clock += legTravel(position, job, settings, travelMatrix).travelMinutes;
+    const fromTechnician = travelBetween(origin, job, settings, travelMatrix);
 
     const planned = {
       ...job,
-      distanceKm: Math.round(leg.distanceKm * 10) / 10,
-      travelMinutes: Math.round(leg.travelMinutes),
+      ...roundTravel(fromTechnician),
+      byRoad: fromTechnician.byRoad,
       etaMinutes: Math.round(clock),
       order: index + 1
     };

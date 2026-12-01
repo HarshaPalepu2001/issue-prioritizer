@@ -5,13 +5,18 @@
 // Storage key: `geo:<issueKey>` →
 //   { address, status: 'geocoded' | 'uncertain' | 'no_match', geocoderVersion,
 //     updatedAt, and for 'geocoded': source, latitude, longitude,
-//     formattedAddress, postcode, confidence; for 'uncertain': pinCode,
+//     formattedAddress, postcode, confidence, precision; for 'uncertain': pinCode,
 //     guessAddress, guessPostcode }
 //
 // Each address is checked against its PIN code (lib/geocoding.js). Geoapify
-// is asked first; Ola Maps only when Geoapify's match is in another PIN
-// code. A match only in another PIN code is saved as 'uncertain' and its
-// coordinates are not used.
+// is asked first; Ola Maps too unless Geoapify found the exact building in
+// the right PIN code. The most precise match in the PIN code wins. A match
+// only in another PIN code is saved as 'uncertain' and its coordinates are
+// not used.
+//
+// The saved point is the customer's location everywhere: distances on the
+// queue page and in the technician app, the dispatcher's map link and the
+// technician's Navigate button.
 // The saved `address` is compared with the ticket's current address, so an
 // edited address is geocoded again automatically.
 //
@@ -24,6 +29,8 @@ import { kvs } from '@forge/kvs';
 import { GEOCODING_BATCH_SIZE, GEOCODING_COUNTRY } from './config.js';
 import { geocodeWithOla } from './ola-maps.js';
 import {
+  checkHouseNumber,
+  checkLandmark,
   chooseLocation,
   extractPinCode,
   geoapifyIsConfirmed,
@@ -35,8 +42,12 @@ export const WAITING = 'Waiting for geocoding';
 // Version of the geocoding rules. Cached results saved under older rules are
 // ignored, so those addresses are looked up again. Bump this whenever the
 // search changes. 2: search limited to GEOCODING_COUNTRY. 3: match checked
-// against the address's PIN code, with Ola Maps as a second opinion.
-const GEOCODER_VERSION = 3;
+// against the address's PIN code, with Ola Maps as a second opinion. 4: the
+// most precise match (building over street over area) in the PIN code wins.
+// 5: a building match with a house number the customer did not write is
+// street level only. 6: only Ola's top result; landmarks ("Near X") and
+// prefixed house numbers ("No.12", "Door No:45") handled.
+const GEOCODER_VERSION = 6;
 
 /** Ask Geoapify for an address. Returns its best match (parseGeoapifyResult) or null. */
 async function geocodeWithGeoapify(address) {
@@ -69,19 +80,23 @@ async function geocodeWithGeoapify(address) {
 
 /**
  * Find one address, checked against its PIN code (see lib/geocoding.js):
- * Geoapify first, and Ola Maps as a second opinion only when Geoapify's match
- * is in a different PIN code (or has none). Returns the record to save:
- * status 'geocoded', 'uncertain' or 'no_match'.
+ * Geoapify first, and Ola Maps too unless Geoapify's match is the exact
+ * place in the right PIN code. Returns the record to save: status
+ * 'geocoded', 'uncertain' or 'no_match'.
  */
 async function geocodeAddress(address) {
   const pinCode = extractPinCode(address);
-  const geoapify = await geocodeWithGeoapify(address);
+  // A "building" match with a house number the customer did not write is
+  // the wrong building: it counts as street level only.
+  const check = (match) => checkLandmark(address, checkHouseNumber(address, match));
+  const geoapify = check(await geocodeWithGeoapify(address));
 
   if (geoapifyIsConfirmed(pinCode, geoapify)) {
     return chooseLocation(pinCode, geoapify);
   }
 
-  return chooseLocation(pinCode, geoapify, await geocodeWithOla(address));
+  const ola = (await geocodeWithOla(address)).map(check);
+  return chooseLocation(pinCode, geoapify, ola);
 }
 
 /** Copy a saved geocoding record onto a ticket. */
@@ -108,6 +123,8 @@ function applySaved(ticket, saved) {
     latitude: locationStatus === 'Geocoded' ? saved.latitude : null,
     longitude: locationStatus === 'Geocoded' ? saved.longitude : null,
     formattedAddress: locationStatus === 'Geocoded' ? saved.formattedAddress : null,
+    // 'exact', 'street' or 'area': how close the point is to the door.
+    locationPrecision: locationStatus === 'Geocoded' ? saved.precision || 'area' : null,
     locationStatus
   };
 }
@@ -162,7 +179,8 @@ export async function geocodePending(locatedTickets, batchSize = GEOCODING_BATCH
               latitude: found.latitude,
               longitude: found.longitude,
               formattedAddress: found.formattedAddress,
-              confidence: found.confidence
+              confidence: found.confidence,
+              precision: found.precision
             }
           : { issueKey: ticket.key, success: false, message: updated.locationStatus }
       );
