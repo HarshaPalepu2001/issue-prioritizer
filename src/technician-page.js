@@ -187,7 +187,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var ORDER_HINTS = {
     route: 'By address only: the least total driving for the whole day.',
     sla: 'The request whose SLA runs out first comes first. Equal ones: oldest request first.',
-    priority: 'Highest priority first. Equal ones: oldest request first.',
+    priority: 'Highest priority first. Equal ones: the SLA that runs out first.',
     urgency: 'Most urgent first, as set on the request. Equal ones: oldest request first.',
     due: 'Earliest due date first. Requests with no due date come last.'
   };

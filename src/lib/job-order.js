@@ -10,7 +10,8 @@
 //   due       Due date: overdue first, no due date last
 //
 // Each order uses its own measure only; the technician picks the one they
-// want from the dropdown. When two jobs are equal on it, the older request
+// want from the dropdown. The one exception: equal priority goes to the SLA
+// that runs out first. When two jobs are still equal, the older request
 // comes first (then the issue key), so the list never jumps around. Drive
 // and arrival estimates are then worked out along the chosen order.
 
@@ -56,10 +57,10 @@ const MEASURES = {
   key: () => (a, b) => String(a.key).localeCompare(String(b.key), undefined, { numeric: true })
 };
 
-// The order's own measure, then only the neutral tie-breakers.
+// The order's own measure, then the tie-breakers.
 const SORT_CHAINS = {
   sla: ['sla', 'created', 'key'],
-  priority: ['priority', 'created', 'key'],
+  priority: ['priority', 'sla', 'created', 'key'],
   urgency: ['urgency', 'created', 'key'],
   due: ['due', 'created', 'key']
 };

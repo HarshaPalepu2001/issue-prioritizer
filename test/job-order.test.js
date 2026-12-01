@@ -35,14 +35,26 @@ test('orderJobs sorts by the chosen measure', () => {
   assert.deepEqual(keys(orderJobs(jobs, depot, 'due', ROUTE_SETTINGS, now)), ['C', 'A', 'B']);
 });
 
-test('each order uses only its own measure; exact ties go to the oldest request', () => {
-  // Same priority: the SLA, urgency and due date do not break the tie.
+test('equal priority goes to the SLA that runs out first, then the oldest request', () => {
   const same = [
     { key: 'NEW', priority: 'High', created: '2026-11-27T09:00:00Z', slas: [] },
     { key: 'OLD', priority: 'High', created: '2026-11-27T07:00:00Z', slas: [] },
-    { key: 'SLA', priority: 'High', urgency: 'Critical', dueDate: '2026-11-26', created: '2026-11-27T09:30:00Z', slas: dueIn(1) }
+    { key: 'LATER', priority: 'High', created: '2026-11-27T06:00:00Z', slas: dueIn(5) },
+    { key: 'SOON', priority: 'High', created: '2026-11-27T09:30:00Z', slas: dueIn(1) },
+    { key: 'TOP', priority: 'Highest', created: '2026-11-27T09:45:00Z', slas: dueIn(9) }
   ];
-  assert.deepEqual(keys(orderJobs(same, null, 'priority', ROUTE_SETTINGS, now)), ['OLD', 'NEW', 'SLA']);
+  // Priority first; among the High ones, SLA time left; no SLA last, oldest first.
+  assert.deepEqual(keys(orderJobs(same, null, 'priority', ROUTE_SETTINGS, now)), ['TOP', 'SOON', 'LATER', 'OLD', 'NEW']);
+
+  // Urgency and due date still play no part.
+  const noise = [
+    { key: 'A', priority: 'High', urgency: 'Low', created: '2026-11-27T07:00:00Z', slas: dueIn(1) },
+    { key: 'B', priority: 'High', urgency: 'Critical', dueDate: '2026-11-26', created: '2026-11-27T06:00:00Z', slas: dueIn(2) }
+  ];
+  assert.deepEqual(keys(orderJobs(noise, null, 'priority', ROUTE_SETTINGS, now)), ['A', 'B']);
+});
+
+test('other orders use only their own measure; exact ties go to the oldest request', () => {
 
   // Same SLA time: priority does not break the tie.
   const sameSla = [
