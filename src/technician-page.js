@@ -185,7 +185,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // What each work order means, shown under the picker.
   var ORDER_HINTS = {
-    route: 'Balances drive time against priority, urgency, due date and SLA.',
+    route: 'Emergencies first, then the shortest drive that still keeps every SLA it can.',
     sla: 'The request whose SLA runs out first comes first.',
     priority: 'Highest priority first. Ties go to the SLA that runs out first.',
     urgency: 'Most urgent first, as set on the request. Ties go to priority.',

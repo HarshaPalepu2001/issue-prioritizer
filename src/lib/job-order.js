@@ -2,7 +2,8 @@
 // work today?"), and the sorting behind each. Pure functions, no Forge
 // imports, so they can be unit tested.
 //
-//   route     Best route: travel time balanced against urgency (lib/route.js)
+//   route     Best route: emergencies first, then the least driving that keeps
+//             every SLA it can, planned for the whole day (lib/route.js)
 //   sla       SLA time left: the request whose SLA runs out first comes first
 //   priority  Jira priority: Emergency, Highest, High, ...
 //   urgency   The JSM Urgency field: Critical, High, Medium, Low
