@@ -21,6 +21,8 @@ test('matchRoute recognises sign-in and API routes', () => {
   assert.equal(matchRoute('GET', '/auth/callback').name, 'authCallback');
   assert.equal(matchRoute('GET', '/api/me').name, 'me');
   assert.equal(matchRoute('POST', '/api/signout').name, 'signOut');
+  assert.equal(matchRoute('POST', '/api/preferences').name, 'savePreferences');
+  assert.equal(matchRoute('GET', '/api/preferences').name, 'methodNotAllowed');
   assert.equal(matchRoute('POST', '/api/day/start').name, 'startDay');
   assert.equal(matchRoute('POST', '/api/day/end').name, 'endDay');
   assert.equal(matchRoute('POST', '/api/location').name, 'saveLocation');

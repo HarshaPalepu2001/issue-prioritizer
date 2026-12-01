@@ -120,6 +120,7 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/auth\/callback$/, name: 'authCallback' },
   { method: 'GET', pattern: /^\/api\/me$/, name: 'me' },
   { method: 'POST', pattern: /^\/api\/signout$/, name: 'signOut' },
+  { method: 'POST', pattern: /^\/api\/preferences$/, name: 'savePreferences' },
   { method: 'POST', pattern: /^\/api\/day\/start$/, name: 'startDay' },
   { method: 'POST', pattern: /^\/api\/day\/end$/, name: 'endDay' },
   { method: 'POST', pattern: /^\/api\/location$/, name: 'saveLocation' },

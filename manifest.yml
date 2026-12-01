@@ -57,6 +57,9 @@ permissions:
         # Geocoding: customer addresses are sent to Geoapify.
         - address: https://api.geoapify.com
           inScopeEUD: true
+        # Routing: road distances and ETAs are fetched from Ola Maps.
+        - address: https://api.olamaps.io
+          inScopeEUD: true
         # Sign in with Atlassian, and Jira calls made as the technician.
         - address: https://auth.atlassian.com
           inScopeEUD: true

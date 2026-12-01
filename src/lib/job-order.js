@@ -1,0 +1,86 @@
+// The orders a technician can choose for their job list ("how do I want to
+// work today?"), and the sorting behind each. Pure functions, no Forge
+// imports, so they can be unit tested.
+//
+//   route     Best route: travel time balanced against urgency (lib/route.js)
+//   sla       SLA time left: the request whose SLA runs out first comes first
+//   priority  Jira priority: Emergency, Highest, High, ...
+//   urgency   The JSM Urgency field: Critical, High, Medium, Low
+//   due       Due date: overdue first, no due date last
+//
+// Every order except "route" is a plain sort; ties are broken by the other
+// measures in a sensible sequence and finally by the oldest request first.
+// Drive and arrival estimates are then worked out along the chosen order, so
+// the technician still sees how long each leg takes.
+
+import { planRoute, withTravel } from './route.js';
+import { priorityRank, urgencyRank } from './ranking.js';
+import { earliestSlaDue } from './sla.js';
+
+/** Every order, with the label the technician page shows for it. */
+export const JOB_ORDERS = [
+  { value: 'route', label: 'Best route' },
+  { value: 'sla', label: 'SLA time left' },
+  { value: 'priority', label: 'Priority' },
+  { value: 'urgency', label: 'Urgency' },
+  { value: 'due', label: 'Due date' }
+];
+
+export const DEFAULT_JOB_ORDER = 'route';
+
+const ORDER_VALUES = new Set(JOB_ORDERS.map((order) => order.value));
+
+/** True when `value` is one of JOB_ORDERS. */
+export function isJobOrder(value) {
+  return typeof value === 'string' && ORDER_VALUES.has(value);
+}
+
+/** Compare two numbers or strings, with null/undefined always last. */
+function nullsLast(a, b) {
+  const aMissing = a === null || a === undefined;
+  const bMissing = b === null || b === undefined;
+  if (aMissing || bMissing) return aMissing - bMissing;
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
+// One comparator per measure. `now` is passed in so SLA times are compared
+// at a single moment.
+const MEASURES = {
+  sla: (now) => (a, b) => nullsLast(earliestSlaDue(a.slas, now), earliestSlaDue(b.slas, now)),
+  priority: () => (a, b) => priorityRank(a.priority) - priorityRank(b.priority),
+  urgency: () => (a, b) => urgencyRank(a.urgency) - urgencyRank(b.urgency),
+  due: () => (a, b) => nullsLast(a.dueDate || null, b.dueDate || null),
+  created: () => (a, b) => nullsLast(a.created || null, b.created || null)
+};
+
+// The main measure first, then the tie-breakers.
+const SORT_CHAINS = {
+  sla: ['sla', 'priority', 'urgency', 'due', 'created'],
+  priority: ['priority', 'sla', 'urgency', 'due', 'created'],
+  urgency: ['urgency', 'priority', 'sla', 'due', 'created'],
+  due: ['due', 'sla', 'priority', 'urgency', 'created']
+};
+
+/**
+ * Order a technician's jobs. `order` is one of JOB_ORDERS (anything else
+ * means "route"). Returns a new array; each job gets `order` (1-based) and
+ * the drive estimates described in lib/route.js.
+ */
+export function orderJobs(jobs, origin, order, settings, now = new Date(), travelMatrix = null) {
+  if (!isJobOrder(order) || order === 'route') {
+    return planRoute(jobs, origin, settings, now, travelMatrix);
+  }
+
+  const comparators = SORT_CHAINS[order].map((measure) => MEASURES[measure](now.getTime()));
+
+  const sorted = [...jobs].sort((a, b) => {
+    for (const compare of comparators) {
+      const result = compare(a, b);
+      if (result !== 0) return result;
+    }
+    return 0;
+  });
+
+  return withTravel(sorted, origin, settings, travelMatrix);
+}

@@ -1,6 +1,8 @@
 // Distance helpers used to put the nearest tickets (or technicians) first.
 // Pure functions with no Forge imports, so they can be unit tested with Node.
 
+import { pairKey } from './ola-maps.js';
+
 const EARTH_RADIUS_KM = 6371;
 
 /** True when the value is a usable latitude/longitude pair. */
@@ -77,26 +79,67 @@ export function sortByDistance(tickets, origin) {
 }
 
 /**
- * Find the closest technician to a point. `technicians` is a list of
- * `{ accountId, displayName, latitude, longitude, ... }`. Returns
- * `{ ...technician, distanceKm }` or null if nobody has a usable location.
+ * The technicians worth asking Ola Maps about for each point: the `perPoint`
+ * closest in a straight line. Returns `{ from: technician, to: point }` pairs.
+ * Road distance rarely makes a technician who is far away in a straight line
+ * the nearest by road, so this keeps Ola Maps requests small without changing
+ * the answer in practice.
  */
-export function nearestTechnician(point, technicians) {
+export function candidatePairs(points, technicians, perPoint) {
+  const located = technicians.filter((tech) => isValidCoordinate(tech.latitude, tech.longitude));
+  const pairs = [];
+
+  for (const point of points) {
+    if (!point || !isValidCoordinate(point.latitude, point.longitude)) continue;
+
+    const closest = located
+      .map((tech) => ({ tech, km: haversineKm(tech, point) }))
+      .sort((a, b) => a.km - b.km)
+      .slice(0, perPoint);
+
+    for (const { tech } of closest) pairs.push({ from: tech, to: point });
+  }
+
+  return pairs;
+}
+
+/**
+ * Find the closest technician to a point. `technicians` is a list of
+ * `{ accountId, displayName, latitude, longitude, ... }`.
+ *
+ * When `travelMatrix` (from Ola Maps) has a road leg from at least one
+ * technician to `point`, only technicians with a road leg are compared, by
+ * road distance, and the result includes `travelMinutes`. Road and
+ * straight-line distances are never compared with each other, because a
+ * straight line is always shorter and would win unfairly. Without any road
+ * leg, the straight-line (Haversine) distance is used for everyone.
+ *
+ * Returns `{ ...technician, distanceKm, travelMinutes? }`, or null if nobody
+ * has a usable location.
+ */
+export function nearestTechnician(point, technicians, travelMatrix = null) {
   if (!point || !isValidCoordinate(point.latitude, point.longitude)) {
     return null;
   }
 
+  const candidates = technicians
+    .filter((tech) => isValidCoordinate(tech.latitude, tech.longitude))
+    .map((tech) => ({ tech, roadLeg: travelMatrix?.get(pairKey(tech, point)) ?? null }));
+
+  const byRoad = candidates.filter((candidate) => candidate.roadLeg);
+  const pool = byRoad.length > 0 ? byRoad : candidates;
+
   let best = null;
 
-  for (const technician of technicians) {
-    if (!isValidCoordinate(technician.latitude, technician.longitude)) {
-      continue;
-    }
-
-    const distanceKm = haversineKm(point, technician);
+  for (const { tech, roadLeg } of pool) {
+    const distanceKm = roadLeg ? roadLeg.distanceKm : haversineKm(point, tech);
 
     if (!best || distanceKm < best.distanceKm) {
-      best = { ...technician, distanceKm };
+      best = {
+        ...tech,
+        distanceKm,
+        ...(roadLeg ? { travelMinutes: Math.round(roadLeg.travelMinutes) } : {})
+      };
     }
   }
 

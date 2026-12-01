@@ -13,6 +13,28 @@ project (`DIST` by default).
   times, check in on site, add notes, update the request status and complete
   jobs.
 
+Each job card shows what the visit needs: priority, urgency, the SLA that
+runs out first (with a live countdown), the customer, the address and when
+the request was raised. *Details* opens the full request: what the customer
+reported, their email, every SLA, and links to navigate or open Jira.
+
+Technicians choose their **work order**, and it is saved to their account:
+
+| Order | Jobs come in this order |
+| --- | --- |
+| Best route (default) | Drive time balanced against priority, urgency, due date and SLA |
+| SLA time left | The SLA that runs out first (breached first, paused clocks by time left) |
+| Priority | Emergency, Highest, High, … ; ties go to the SLA |
+| Urgency | Critical, High, Medium, Low, not set |
+| Due date | Overdue first, no due date last |
+
+The first job in the chosen order is what the dispatcher sees as the
+technician's next job. Reassigning a request, or changing its address,
+priority, urgency, status or SLA, updates the technician's list: the phone
+learns about it with its next location upload (within 2 minutes while
+moving, 10 while standing still), when the page comes back on screen, or
+when they press *Refresh*.
+
 Every change a technician makes in Jira is made with their own Atlassian
 sign-in, so the issue history shows them as the author.
 
@@ -25,7 +47,8 @@ sign-in, so the issue history shows them as the author.
 | Sign in with Atlassian | `src/atlassian-auth.js`, `src/user-jira.js` | OAuth 2.0 (3LO); Jira writes are made with the technician's token |
 | Job cache | `src/jobs.js` | Kept current by Jira issue events, so the app never polls Jira |
 | Sessions and locations | `src/sessions.js` | Forge KVS: sessions, on-duty status, location trail for audit |
-| Helpers | `src/lib/*` | Distance, route planning, validation, routing; covered by unit tests |
+| Preferences | `src/preferences.js` | Each technician's chosen work order |
+| Helpers | `src/lib/*` | Distance, route planning, work orders, SLA parsing, validation, routing; covered by unit tests |
 
 Load is kept low by design:
 
@@ -53,8 +76,11 @@ and Node.js.
    cd static/hello-world && npm install && npm run build && cd ../..
    ```
 
-2. Check the site settings in `src/config.js` (project key and the customer
-   address custom field).
+2. Check the site settings in `src/config.js`: the project key and the field
+   ids for *Customer Address*, *Urgency* and the SLA fields. Field ids are in
+   the project's *Space settings → Fields* page. The address field must be on
+   the request type's form (and should be required), so customers enter where
+   the visit happens.
 
 3. Deploy and install:
 
@@ -73,15 +99,20 @@ and Node.js.
    - Authorization → callback URL: the one shown on the queue page.
    - Distribution → enable sharing, so other people can sign in.
 
-6. Store the credentials and the geocoding key as Forge variables, then
-   deploy again:
+6. Store the credentials, geocoding key, and Ola Maps routing key as Forge
+   variables, then deploy again:
 
    ```bash
    forge variables set -e development ATLASSIAN_CLIENT_ID <client id>
    forge variables set -e development --encrypt ATLASSIAN_CLIENT_SECRET <client secret>
    forge variables set -e development --encrypt GEOAPIFY_API_KEY <geoapify key>
+   forge variables set -e development --encrypt OLA_MAPS_API_KEY <ola maps key>
    forge deploy --non-interactive -e development
    ```
+
+   (`OLA_MAPS_API_KEY` enables road distances and traffic-aware ETAs via the
+   Ola Maps Distance Matrix API. If omitted, the app falls back to Haversine
+   straight-line estimates.)
 
 7. Share the technician app's address with your technicians. They open it on
    their phone and choose *Sign in with Atlassian*.

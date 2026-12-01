@@ -232,6 +232,10 @@ function TicketsTable({ tickets }) {
                 {ticket.nearestTechnician ? (
                   <>
                     {ticket.nearestTechnician.displayName} · {ticket.nearestTechnician.distanceKm} km
+                    {/* travelMinutes is only present for a road distance from Ola Maps. */}
+                    {ticket.nearestTechnician.travelMinutes != null
+                      ? ` by road · ≈${Math.max(1, ticket.nearestTechnician.travelMinutes)} min`
+                      : ' (straight line)'}
                     <p style={styles.small}>seen {timeAgo(ticket.nearestTechnician.receivedAt)}</p>
                   </>
                 ) : (

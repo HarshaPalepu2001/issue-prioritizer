@@ -17,12 +17,14 @@
 //   GET  /                            the page
 //   GET  /auth/start?n=<nonce>        go to Atlassian sign-in
 //   GET  /auth/callback               back from Atlassian sign-in
-//   GET  /api/me                      who am I, am I on duty
+//   GET  /api/me                      who am I, am I on duty, my settings
 //   POST /api/signout                 sign this device out
+//   POST /api/preferences             { jobOrder }  how I want my jobs ordered
 //   POST /api/day/start               { points? }   start sharing location
 //   POST /api/day/end                 { points? }   stop sharing location
 //   POST /api/location                { points, jobsVersion } → { jobsChanged }
-//   GET  /api/jobs?lat=..&lon=..      my open jobs, in route order
+//   GET  /api/jobs?lat=..&lon=..&order=..
+//                                     my open jobs, in my chosen order
 //   GET  /api/jobs/:key/transitions   statuses I can move the job to
 //   POST /api/jobs/:key/transition    { transitionId, comment?, visibleToCustomer? }
 //   POST /api/jobs/:key/comment       { text, visibleToCustomer? }
@@ -38,6 +40,7 @@ import {
 } from './atlassian-auth.js';
 import { addComment, getTransitions, transitionIssue } from './user-jira.js';
 import { getCachedJob, getJobsVersion, isAssignedTo, listJobs, refreshJob } from './jobs.js';
+import { getPreferences, saveJobOrder } from './preferences.js';
 import {
   deleteSession,
   getSession,
@@ -49,7 +52,7 @@ import {
   updateTechnicianStatus
 } from './sessions.js';
 import { haversineKm, isValidCoordinate } from './lib/distance.js';
-import { planRoute } from './lib/route.js';
+import { isJobOrder, JOB_ORDERS, orderJobs } from './lib/job-order.js';
 import { sessionNeedsRecheck, sessionPastGrace } from './lib/oauth.js';
 import {
   errorResponse,
@@ -70,6 +73,7 @@ import {
   validateTransition
 } from './lib/validate.js';
 import { MAX_POINTS_PER_UPLOAD, ROUTE_SETTINGS, SESSION_RECHECK_MINUTES } from './config.js';
+import { fetchRouteMatrix } from './ola-maps.js';
 import { TECHNICIAN_PAGE_HTML } from './technician-page.js';
 
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,100}$/;
@@ -189,6 +193,8 @@ async function handleApi(match, request) {
         await deleteSession(token);
         await forgetUserTokens(session.accountId);
         return jsonResponse(200, { signedOut: true });
+      case 'savePreferences':
+        return await handleSavePreferences(session, request);
       case 'startDay':
         return await handleDay(session, request, true);
       case 'endDay':
@@ -232,9 +238,10 @@ async function handleApi(match, request) {
 }
 
 async function handleMe(session) {
-  const [status, jobsVersion] = await Promise.all([
+  const [status, jobsVersion, preferences] = await Promise.all([
     getTechnicianStatus(session.accountId),
-    getJobsVersion(session.accountId)
+    getJobsVersion(session.accountId),
+    getPreferences(session.accountId)
   ]);
 
   return jsonResponse(200, {
@@ -243,8 +250,22 @@ async function handleMe(session) {
     sessionExpiresAt: new Date(session.expiresAt).toISOString(),
     onDuty: status?.onDuty === true,
     dayStartedAt: status?.dayStartedAt || null,
-    jobsVersion
+    jobsVersion,
+    // How this technician orders their jobs, and the choices the page offers.
+    jobOrder: preferences.jobOrder,
+    jobOrders: JOB_ORDERS
   });
+}
+
+async function handleSavePreferences(session, request) {
+  const body = parseJsonBody(request);
+  if (!body.ok) return errorResponse(400, 'Send a JSON body.');
+
+  if (!isJobOrder(body.data.jobOrder)) {
+    return errorResponse(400, 'jobOrder must be one of: ' + JOB_ORDERS.map((order) => order.value).join(', ') + '.');
+  }
+
+  return jsonResponse(200, await saveJobOrder(session.accountId, body.data.jobOrder));
 }
 
 /** Optional `points` in a body: validated list, or [] when absent. */
@@ -315,17 +336,27 @@ async function handleListJobs(session, request) {
     longitude: Number(getQueryParam(request, 'lon'))
   };
 
-  const status = await getTechnicianStatus(session.accountId);
+  const [status, preferences] = await Promise.all([
+    getTechnicianStatus(session.accountId),
+    getPreferences(session.accountId)
+  ]);
 
   if (!isValidCoordinate(origin.latitude, origin.longitude)) {
     origin = status && isValidCoordinate(status.latitude, status.longitude) ? status : null;
   }
 
+  // The page sends the order it is showing, so a change of order takes
+  // effect at once even if saving the preference is still on its way.
+  const requested = getQueryParam(request, 'order');
+  const order = isJobOrder(requested) ? requested : preferences.jobOrder;
+
   const { version, jobs } = await listJobs(session.accountId);
-  const route = planRoute(jobs, origin, ROUTE_SETTINGS);
+  const travelMatrix = origin ? await fetchRouteMatrix(origin, jobs) : null;
+  const route = orderJobs(jobs, origin, order, ROUTE_SETTINGS, new Date(), travelMatrix);
   const plannedAt = new Date().toISOString();
 
-  // Let the dispatcher see what this technician is heading to next.
+  // Let the dispatcher see what this technician is heading to next: the
+  // first job in the order the technician chose.
   if (status?.onDuty) {
     const next = route[0];
     await updateTechnicianStatus(session, {
@@ -337,6 +368,8 @@ async function handleListJobs(session, request) {
   return jsonResponse(200, {
     version,
     plannedAt,
+    order,
+    distanceSource: travelMatrix ? 'ola_maps' : 'haversine',
     origin: origin ? { latitude: origin.latitude, longitude: origin.longitude } : null,
     jobs: route
   });

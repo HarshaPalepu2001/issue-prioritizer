@@ -84,6 +84,22 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   label.check { display: flex; gap: 8px; align-items: center; font-size: 14px; margin: 6px 0 12px; }
   .hidden { display: none !important; }
   .muted-list { color: var(--subtle); font-size: 13px; text-align: center; padding: 18px; }
+  .pill.warn { background: var(--warn-bg); color: #7F5F01; }
+  .orderbar { margin: 0 0 4px; flex-wrap: nowrap; }
+  .orderbar label { white-space: nowrap; }
+  .orderbar select { width: auto; flex: 1; min-width: 0; margin: 0; }
+  .order-hint { margin: 0 0 10px; }
+  .sla { margin-top: 6px; font-size: 13px; font-weight: 600; }
+  .sla.ok { color: var(--ok); }
+  .sla.warn { color: #A54800; }
+  .sla.bad { color: var(--danger); }
+  .sla.paused { color: var(--subtle); }
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 10px 0 0; font-size: 14px; }
+  .facts dt { color: var(--subtle); }
+  .facts dd { margin: 0; overflow-wrap: anywhere; }
+  .sheet-body h3 { font-size: 14px; margin: 16px 0 4px; }
+  .desc { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 6px;
+          padding: 10px; font-size: 14px; margin: 0; }
 </style>
 </head>
 <body>
@@ -128,6 +144,13 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       <span class="spacer"></span>
       <button id="refresh" type="button">Refresh</button>
     </div>
+    <div class="row orderbar">
+      <label for="order" class="meta">Work order</label>
+      <select id="order" aria-describedby="orderHint">
+        <option value="route">Best route</option>
+      </select>
+    </div>
+    <p id="orderHint" class="meta order-hint"></p>
     <div id="jobs"><div class="muted-list">Loading your jobs…</div></div>
   </section>
 </main>
@@ -156,6 +179,18 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var MAX_BATCH = 60;                  // points per upload (server limit)
   var MAX_PENDING = 500;               // points kept while offline
   var STALE_AFTER_MS = 10 * 60000;     // refresh jobs after this long hidden
+  var RECHECK_AFTER_MS = 30000;        // ...or just check for changes after this long
+  var SLA_SOON_MS = 2 * 3600000;       // an SLA with less than this left shows amber
+  var RERENDER_MS = 60000;             // keep SLA countdowns current
+
+  // What each work order means, shown under the picker.
+  var ORDER_HINTS = {
+    route: 'Balances drive time against priority, urgency, due date and SLA.',
+    sla: 'The request whose SLA runs out first comes first.',
+    priority: 'Highest priority first. Ties go to the SLA that runs out first.',
+    urgency: 'Most urgent first, as set on the request. Ties go to priority.',
+    due: 'Earliest due date first. Requests with no due date come last.'
+  };
 
   var STORE = {
     session: 'fs_session', nonce: 'fs_nonce', pending: 'fs_pending_points',
@@ -166,6 +201,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   var state = {
     token: null, me: null, onDuty: false, jobs: [], version: null, plannedAt: null,
+    order: 'route', orders: [],
     watchId: null, lastFix: null, lastKept: null, moving: false,
     pending: [], lastSentAt: 0, sending: false, offline: false,
     wakeLock: null, nearCounts: {}, activeKey: null, hiddenAt: 0, sheetOpen: false
@@ -200,6 +236,21 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   function timeText(date) {
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function dateTimeText(iso) {
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) return '';
+    return date.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
+  // "45m", "2h 10m", "3d 4h"
+  function durationText(ms) {
+    var minutes = Math.round(Math.abs(ms) / 60000);
+    if (minutes < 60) return minutes + 'm';
+    var hours = Math.floor(minutes / 60);
+    if (hours < 24) return hours + 'h ' + (minutes % 60) + 'm';
+    return Math.floor(hours / 24) + 'd ' + (hours % 24) + 'h';
   }
 
   function randomId() {
@@ -337,6 +388,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     api('GET', '/api/me').then(function (me) {
       state.me = me;
       state.version = me.jobsVersion;
+      state.orders = me.jobOrders || [];
+      state.order = me.jobOrder || 'route';
+      renderOrderPicker();
       $('who').textContent = me.displayName;
       show($('signedIn'), true);
       show($('signOut'), true);
@@ -535,30 +589,70 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       });
   }
 
+  // ── Work order (how the technician wants their jobs ordered) ──────────
+  function renderOrderPicker() {
+    var select = $('order');
+    if (state.orders.length) {
+      clear(select);
+      state.orders.forEach(function (order) {
+        select.appendChild(el('option', { value: order.value, textContent: order.label }));
+      });
+    }
+    select.value = state.order;
+    $('orderHint').textContent = ORDER_HINTS[state.order] || '';
+  }
+
+  function changeOrder() {
+    var value = $('order').value;
+    if (value === state.order) return;
+    state.order = value;
+    renderOrderPicker();
+
+    // Saved to the technician's account, so it follows them to any device.
+    // The list reloads straight away with the new order either way.
+    api('POST', '/api/preferences', { jobOrder: value }).catch(function (error) {
+      banner('error', 'Could not save your work order: ' + error.message);
+    });
+    loadJobs();
+  }
+
   // ── Jobs ──────────────────────────────────────────────────────────────
+  function addressOf(job) { return job.formattedAddress || job.address || ''; }
+  function keysText(jobs) { return jobs.map(function (job) { return job.key; }).join(', '); }
+
   function loadJobs(changedByDispatcher) {
-    var query = '';
+    var params = ['order=' + encodeURIComponent(state.order)];
     if (state.lastFix) {
-      query = '?lat=' + encodeURIComponent(state.lastFix.latitude) + '&lon=' + encodeURIComponent(state.lastFix.longitude);
+      params.push('lat=' + encodeURIComponent(state.lastFix.latitude), 'lon=' + encodeURIComponent(state.lastFix.longitude));
     }
 
+    // Remember what the list looked like, to say what the dispatcher changed.
     var before = {};
-    state.jobs.forEach(function (job) { before[job.key] = true; });
+    state.jobs.forEach(function (job) { before[job.key] = job; });
 
-    return api('GET', '/api/jobs' + query).then(function (data) {
+    return api('GET', '/api/jobs?' + params.join('&')).then(function (data) {
       var hadJobs = state.jobs.length > 0 || changedByDispatcher;
+      var after = {};
       state.jobs = data.jobs || [];
+      state.jobs.forEach(function (job) { after[job.key] = job; });
       state.version = data.version;
       state.plannedAt = data.plannedAt;
 
-      if (state.activeKey && !state.jobs.some(function (job) { return job.key === state.activeKey; })) {
+      if (state.activeKey && !after[state.activeKey]) {
         setActive(null);
       }
 
       var added = state.jobs.filter(function (job) { return !before[job.key]; });
-      if (hadJobs && added.length) {
-        banner('warn', (added.length === 1 ? 'New job assigned: ' : 'New jobs assigned: ') +
-          added.map(function (job) { return job.key; }).join(', ') + '. Your route has been updated.');
+      var removed = Object.keys(before).filter(function (key) { return !after[key]; }).map(function (key) { return before[key]; });
+      var moved = state.jobs.filter(function (job) { return before[job.key] && addressOf(before[job.key]) !== addressOf(job); });
+
+      var news = [];
+      if (hadJobs && added.length) news.push((added.length === 1 ? 'New job assigned: ' : 'New jobs assigned: ') + keysText(added));
+      if (changedByDispatcher && removed.length) news.push('No longer assigned to you: ' + keysText(removed));
+      if (moved.length) news.push('Address changed: ' + keysText(moved));
+
+      if (news.length) {
+        banner('warn', news.join('. ') + '. Your list has been updated.');
       } else if (changedByDispatcher) {
         banner('', 'Your job list was updated.', 5000);
       }
@@ -569,14 +663,82 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     });
   }
 
+  // Cheap check (no Jira call) for changes made while the page was hidden.
+  function checkForChanges() {
+    api('GET', '/api/me').then(function (me) {
+      if (me.jobsVersion !== null && me.jobsVersion !== state.version) loadJobs(true);
+    }).catch(function () { /* the next upload or Refresh will catch up */ });
+  }
+
   function setActive(key) {
     state.activeKey = key;
     write(localStorage, STORE.active, key);
   }
 
   function priorityPill(priority) {
-    var urgent = priority === 'Highest' || priority === 'High' || priority === 'Critical' || priority === 'Blocker';
+    var urgent = /^(emergency|highest|high|critical|blocker)$/i.test(priority || '');
     return el('span', { className: 'pill' + (urgent ? ' urgent' : ''), textContent: priority });
+  }
+
+  function urgencyPill(urgency) {
+    if (!urgency) return null;
+    var level = /^(critical|urgent|emergency)$/i.test(urgency) ? ' urgent' : (/^high$/i.test(urgency) ? ' warn' : '');
+    return el('span', { className: 'pill' + level, textContent: 'Urgency: ' + urgency });
+  }
+
+  // ── SLAs (see lib/sla.js for the shape) ───────────────────────────────
+  // When the SLA clock runs out, in ms. A paused clock counts from now.
+  function slaDueMs(sla) {
+    if (sla.state === 'paused') return typeof sla.remainingMs === 'number' ? Date.now() + sla.remainingMs : null;
+    if (sla.state === 'running' || sla.state === 'breached') {
+      var due = Date.parse(sla.dueAt);
+      return isNaN(due) ? null : due;
+    }
+    return null;
+  }
+
+  // The SLA that runs out first, among those still counting.
+  function soonestSla(job) {
+    var best = null;
+    var bestDue = null;
+    (job.slas || []).forEach(function (sla) {
+      var due = slaDueMs(sla);
+      if (due !== null && (bestDue === null || due < bestDue)) { best = sla; bestDue = due; }
+    });
+    return best;
+  }
+
+  function slaText(sla) {
+    if (sla.state === 'met') return sla.name + ': met';
+    if (sla.state === 'missed') return sla.name + ': missed';
+    var due = slaDueMs(sla);
+    if (due === null) return sla.name + ': running';
+    var left = due - Date.now();
+    if (sla.state === 'paused') return sla.name + ': paused, ' + durationText(left) + ' left';
+    if (left <= 0) return sla.name + ': breached ' + durationText(left) + ' ago';
+    return sla.name + ': ' + durationText(left) + ' left';
+  }
+
+  function slaClass(sla) {
+    if (sla.state === 'paused') return 'paused';
+    if (sla.state === 'missed') return 'bad';
+    var due = slaDueMs(sla);
+    if (due === null) return 'ok';
+    var left = due - Date.now();
+    return left <= 0 ? 'bad' : (left <= SLA_SOON_MS ? 'warn' : 'ok');
+  }
+
+  function slaLine(job) {
+    var sla = soonestSla(job);
+    return sla ? el('div', { className: 'sla ' + slaClass(sla), textContent: 'SLA · ' + slaText(sla) }) : null;
+  }
+
+  // A line above the list; what each order means is shown under the picker.
+  function orderHintText() {
+    if (state.order === 'route') {
+      return state.onDuty ? '' : 'Most urgent first. Start your day to plan the route from where you are.';
+    }
+    return state.onDuty ? 'Drive times follow this order.' : '';
   }
 
   function etaText(job) {
@@ -608,11 +770,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       return;
     }
 
-    if (!state.onDuty) {
-      list.appendChild(el('div', { className: 'muted-list', textContent: 'Most urgent first. Start your day to plan the route.' }));
-    }
+    var hint = orderHintText();
+    if (hint) list.appendChild(el('div', { className: 'muted-list', textContent: hint }));
 
-    // The job being worked on stays at the top.
+    // The job being worked on stays at the top; the rest keep the order the
+    // server worked out for the technician's chosen work order.
     var jobs = state.jobs.slice().sort(function (a, b) {
       return (b.key === state.activeKey) - (a.key === state.activeKey);
     });
@@ -637,23 +799,75 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
             el('button', { type: 'button', textContent: 'Update status', onclick: function () { openStatusSheet(job, false); } })
           ];
 
+      var when = [];
+      if (job.dueDate) when.push('Due ' + job.dueDate);
+      if (job.created) when.push('Raised ' + dateTimeText(job.created));
+
       list.appendChild(el('div', { className: 'card' + (active ? ' active' : '') }, [
         el('div', { className: 'row' }, [
-          state.onDuty && !active ? el('span', { className: 'order', textContent: String(stop) }) : null,
+          !active ? el('span', { className: 'order', textContent: String(stop) }) : null,
           el('span', { className: 'key', textContent: job.key }),
           priorityPill(job.priority),
+          urgencyPill(job.urgency),
           el('span', { className: 'pill' + (active ? ' ok' : ''), textContent: active ? 'On site' : job.status }),
           el('span', { className: 'spacer' }),
+          el('button', { type: 'button', className: 'link', textContent: 'Details', onclick: function () { openDetailsSheet(job); } }),
           jira ? el('a', { className: 'meta', href: jira, target: '_blank', rel: 'noopener noreferrer', textContent: 'Jira' }) : null
         ]),
         el('h2', { textContent: job.summary }),
-        el('div', { textContent: job.formattedAddress || job.address }),
-        job.dueDate ? el('div', { className: 'meta', textContent: 'Due ' + job.dueDate }) : null,
+        el('div', { textContent: addressOf(job) }),
+        job.customer ? el('div', { className: 'meta', textContent: 'Customer: ' + job.customer.displayName }) : null,
+        slaLine(job),
+        when.length ? el('div', { className: 'meta', textContent: when.join(' · ') }) : null,
         !hasCoordinates(job) ? el('div', { className: 'meta', textContent: 'Location: ' + job.locationStatus }) : null,
         eta ? el('div', { className: 'eta', textContent: eta }) : null,
         el('div', { className: 'row actions' }, actions)
       ]));
     });
+  }
+
+  // ── Job details ───────────────────────────────────────────────────────
+  // Everything the technician needs before and during the visit, in one place.
+  function openDetailsSheet(job) {
+    var facts = el('dl', { className: 'facts' });
+
+    function fact(label, value) {
+      if (value === null || value === undefined || value === '') return;
+      facts.appendChild(el('dt', { textContent: label }));
+      facts.appendChild(el('dd', {}, [value]));
+    }
+
+    var customer = job.customer || {};
+    var email = customer.email && /^[^\s@<>"]+@[^\s@<>"]+$/.test(customer.email) ? customer.email : null;
+
+    fact('Customer', customer.displayName);
+    fact('Email', email ? el('a', { href: 'mailto:' + email, textContent: email }) : null);
+    fact('Address', addressOf(job));
+    if (job.formattedAddress && job.address && job.formattedAddress !== job.address) fact('As entered', job.address);
+    fact('Priority', job.priority);
+    fact('Urgency', job.urgency || 'Not set');
+    fact('Status', job.status);
+    fact('Request type', job.requestType);
+    fact('Raised', job.created ? dateTimeText(job.created) : null);
+    fact('Due', job.dueDate);
+    (job.slas || []).forEach(function (sla) {
+      fact('SLA', el('span', { className: 'sla ' + slaClass(sla), textContent: slaText(sla) }));
+    });
+    if (!(job.slas || []).length) fact('SLA', 'No SLA on this request');
+
+    var jira = jiraUrl(job);
+    var close = el('button', { type: 'button', textContent: 'Close', onclick: closeSheet });
+
+    openSheet(job.key + ' details', job.summary, [
+      facts,
+      el('h3', { textContent: 'What the customer reported' }),
+      el('p', { className: 'desc', textContent: job.description || 'No description was given.' }),
+      el('div', { className: 'row actions' }, [
+        el('a', { className: 'button primary', href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer', textContent: 'Navigate' }),
+        jira ? el('a', { className: 'button', href: jira, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open in Jira' }) : null,
+        close
+      ])
+    ]);
   }
 
   // ── Arrival ───────────────────────────────────────────────────────────
@@ -841,6 +1055,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   $('signIn').addEventListener('click', startSignIn);
   $('signOut').addEventListener('click', signOut);
   $('refresh').addEventListener('click', function () { loadJobs(); });
+  $('order').addEventListener('change', changeOrder);
   $('dutyButton').addEventListener('click', function () {
     if (state.onDuty) {
       var button = $('dutyButton');
@@ -861,7 +1076,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       if (state.onDuty) sendPoints(true);
     } else {
       keepScreenOn();
-      if (state.token && state.hiddenAt && Date.now() - state.hiddenAt > STALE_AFTER_MS) loadJobs();
+      if (!state.token || !state.me || !state.hiddenAt) return;
+      // Back on screen: reload if away a while, otherwise just ask whether
+      // the dispatcher changed anything (one cheap call, no Jira search).
+      var away = Date.now() - state.hiddenAt;
+      if (away > STALE_AFTER_MS) loadJobs(true);
+      else if (away > RECHECK_AFTER_MS) checkForChanges();
     }
   });
 
@@ -869,6 +1089,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     sendIfDue();
     if (state.onDuty) renderDuty();
   }, 15000);
+
+  // Keep SLA countdowns and the "breached" colour current. Rendering is
+  // local only; it makes no network calls.
+  setInterval(function () {
+    if (state.token && state.jobs.length && !document.hidden) renderJobs();
+  }, RERENDER_MS);
 
   start();
 })();

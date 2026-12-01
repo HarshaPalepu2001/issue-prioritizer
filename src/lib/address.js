@@ -14,7 +14,14 @@ export function extractAddressText(value) {
   if (!value) return '';
 
   if (typeof value === 'string') {
-    return value.trim();
+    // A multi-line address ("Paragraph" field) becomes one line, with the
+    // line breaks turned into commas: "12 MG Road, Bengaluru 560001".
+    return value
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/,+$/, ''))
+      .filter(Boolean)
+      .join(', ')
+      .replace(/\s{2,}/g, ' ');
   }
 
   if (typeof value === 'object') {

@@ -16,7 +16,7 @@
 // Storage keys:
 //   job:<accountId>:<issueKey>  → job (see toJob)
 //   jobowner:<issueKey>         → accountId of the technician it is assigned to
-//   jobsmeta:<accountId>        → { version, syncedAt }
+//   jobsmeta:<accountId>        → { version, syncedAt, schema }
 
 import { kvs, WhereConditions } from '@forge/kvs';
 import { getOpenJobsFor, getProjectIssue } from './jira.js';
@@ -32,11 +32,19 @@ const jobKey = (accountId, issueKey) => `job:${accountId}:${issueKey}`;
 const ownerKey = (issueKey) => `jobowner:${issueKey}`;
 const metaKey = (accountId) => `jobsmeta:${accountId}`;
 
+// Version of the cached job shape. When toJob() gains fields, bump this so
+// every technician's list is rebuilt from Jira once, instead of waiting up
+// to JOB_RESYNC_HOURS for the new fields to appear.
+// 3: rebuilt after geocoding moved to PIN-checked Geoapify + Ola Maps.
+const JOB_SCHEMA = 3;
+
 // Fields that matter to the technician. A change in any of them bumps the
-// list version; other edits (e.g. the description) do not disturb the phone.
+// list version, so the phone reloads its list; edits to anything else (for
+// example an internal label) do not disturb the technician.
 const VISIBLE_FIELDS = [
-  'summary', 'address', 'formattedAddress', 'priority', 'status',
-  'statusCategory', 'dueDate', 'latitude', 'longitude', 'locationStatus'
+  'summary', 'description', 'address', 'formattedAddress', 'priority',
+  'urgency', 'requestType', 'status', 'statusCategory', 'dueDate', 'created',
+  'customer', 'slas', 'latitude', 'longitude', 'locationStatus'
 ];
 
 /** True when a ticket belongs on its assignee's job list. */
@@ -49,20 +57,30 @@ function toJob(ticket) {
   return {
     key: ticket.key,
     summary: ticket.summary,
+    description: ticket.description || '',
     address: ticket.address,
     formattedAddress: ticket.formattedAddress || null,
     priority: ticket.priority,
+    urgency: ticket.urgency ?? null,
+    requestType: ticket.requestType ?? null,
     status: ticket.status,
     statusCategory: ticket.statusCategory,
     dueDate: ticket.dueDate,
+    created: ticket.created ?? null,
+    customer: ticket.customer ?? null,
+    // See lib/sla.js: absolute due times, so they stay right in the cache.
+    slas: ticket.slas || [],
     latitude: ticket.latitude ?? null,
     longitude: ticket.longitude ?? null,
     locationStatus: ticket.locationStatus
   };
 }
 
+// Customer and SLAs are small objects, so fields are compared as JSON.
+const sameValue = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
 function jobChanged(before, after) {
-  return !before || !after || VISIBLE_FIELDS.some((field) => before[field] !== after[field]);
+  return !before || !after || VISIBLE_FIELDS.some((field) => !sameValue(before[field], after[field]));
 }
 
 async function bumpVersion(accountId, extra = {}) {
@@ -124,7 +142,8 @@ async function syncJobs(accountId) {
   const updated = {
     ...meta,
     version: changed || !meta.version ? Date.now() : meta.version,
-    syncedAt: Date.now()
+    syncedAt: Date.now(),
+    schema: JOB_SCHEMA
   };
 
   await kvs.set(metaKey(accountId), updated);
@@ -133,12 +152,17 @@ async function syncJobs(accountId) {
 
 /**
  * A technician's open jobs and the list version. Rebuilds the list from
- * Jira only when it has never been built or is older than JOB_RESYNC_HOURS.
+ * Jira only when it has never been built, is older than JOB_RESYNC_HOURS,
+ * or was built by an older version of this app (JOB_SCHEMA).
  */
 export async function listJobs(accountId) {
   let meta = await kvs.get(metaKey(accountId));
 
-  if (!meta?.syncedAt || Date.now() - meta.syncedAt > JOB_RESYNC_HOURS * 3600000) {
+  if (
+    !meta?.syncedAt ||
+    meta.schema !== JOB_SCHEMA ||
+    Date.now() - meta.syncedAt > JOB_RESYNC_HOURS * 3600000
+  ) {
     meta = await syncJobs(accountId);
   }
 

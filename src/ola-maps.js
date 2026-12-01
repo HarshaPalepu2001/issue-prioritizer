@@ -1,0 +1,171 @@
+// Forge backend client for Ola Maps: the Distance Matrix API (road distances
+// and drive times) and the Forward Geocode API (second opinion on addresses).
+//
+// Calculates real road distances and (optionally traffic-aware) driving times
+// between coordinates. When OLA_MAPS_API_KEY is not configured or Ola Maps
+// returns an error, every helper returns `null` so the app falls back cleanly
+// to the local Haversine estimate without blocking technicians or dispatchers.
+//
+// Ola Maps accepts at most 50 origin–destination pairs per request, so larger
+// matrices are split (see splitMatrix in lib/ola-maps.js) and the answers
+// merged. If some of the requests fail, the pairs that did come back are still
+// used; the rest fall back to Haversine leg by leg.
+
+import crypto from 'node:crypto';
+import api from '@forge/api';
+import { OLA_MAPS_SETTINGS } from './config.js';
+import {
+  buildDistanceMatrixUrl,
+  groupPairsByOrigin,
+  parseDistanceMatrixResponse,
+  splitMatrix,
+  uniqueValidPoints
+} from './lib/ola-maps.js';
+import { parseOlaGeocodeResults } from './lib/geocoding.js';
+
+const OLA_GEOCODE_URL = 'https://api.olamaps.io/places/v1/geocode';
+
+// How many requests to Ola Maps run at the same time. Small, to stay clear of
+// Ola's per-minute rate limit.
+const PARALLEL_REQUESTS = 3;
+
+/**
+ * Send one Distance Matrix request (at most 50 pairs). Returns a Map of the
+ * legs Ola Maps answered (see parseDistanceMatrixResponse), or null on error.
+ */
+async function requestMatrix({ origins, destinations }, apiKey, basic) {
+  const url = buildDistanceMatrixUrl({ origins, destinations, apiKey, basic });
+
+  try {
+    const response = await api.fetch(url, {
+      method: 'GET',
+      headers: {
+        'X-Request-Id': crypto.randomUUID()
+      }
+    });
+
+    if (!response.ok) {
+      console.error(`Ola Maps Distance Matrix returned ${response.status}: ${await response.text()}`);
+      return null;
+    }
+
+    return parseDistanceMatrixResponse(await response.json(), origins, destinations);
+  } catch (error) {
+    // Log only the message: the request URL carries the API key.
+    console.error('Ola Maps Distance Matrix request failed:', error?.message || error);
+    return null;
+  }
+}
+
+/**
+ * Send a list of `{ origins, destinations }` requests, PARALLEL_REQUESTS at
+ * a time, and merge every leg that came back into one Map. Returns null when
+ * the API key is missing or no leg came back at all.
+ */
+async function runRequests(requests, basic = OLA_MAPS_SETTINGS.useBasicMatrix) {
+  const apiKey = process.env.OLA_MAPS_API_KEY;
+  if (!apiKey || requests.length === 0) {
+    return null;
+  }
+
+  const merged = new Map();
+
+  for (let i = 0; i < requests.length; i += PARALLEL_REQUESTS) {
+    const batch = requests.slice(i, i + PARALLEL_REQUESTS);
+    const results = await Promise.all(batch.map((request) => requestMatrix(request, apiKey, basic)));
+
+    for (const legs of results) {
+      if (!legs) continue;
+      for (const [key, leg] of legs) merged.set(key, leg);
+    }
+  }
+
+  return merged.size > 0 ? merged : null;
+}
+
+/**
+ * Road distance and drive time for every origin × destination pair.
+ * Returns a Map keyed by `pairKey(from, to)` → `{ distanceKm, travelMinutes }`,
+ * or `null` if the API key is missing, there are no valid pairs, or every
+ * request failed.
+ */
+export async function fetchDistanceMatrix(origins, destinations, options = {}) {
+  const maxOrigins = options.maxOrigins ?? OLA_MAPS_SETTINGS.maxMatrixPoints;
+  const maxDestinations = options.maxDestinations ?? OLA_MAPS_SETTINGS.maxMatrixPoints;
+  const validOrigins = uniqueValidPoints(origins, maxOrigins);
+  const validDestinations = uniqueValidPoints(destinations, maxDestinations);
+
+  return runRequests(splitMatrix(validOrigins, validDestinations), options.basic);
+}
+
+/**
+ * Road distance and drive time for a list of `{ from, to }` pairs, when only
+ * some combinations matter (for example each ticket's few nearest
+ * technicians). Pairs are grouped by starting point so each request has one
+ * origin and up to 50 destinations. Returns the same Map as
+ * fetchDistanceMatrix, or null.
+ */
+export async function fetchPairs(pairs, options = {}) {
+  const requests = groupPairsByOrigin(pairs).flatMap(({ origin, destinations }) =>
+    splitMatrix([origin], destinations)
+  );
+
+  return runRequests(requests, options.basic);
+}
+
+/**
+ * Fetch the travel matrix needed to plan a technician's route from `origin`
+ * across `jobs`. Origins include the technician's current position plus each
+ * located job so multi-stop legs (origin → job1 → job2 → …) all have road
+ * distances and ETAs.
+ */
+export async function fetchRouteMatrix(origin, jobs) {
+  if (!origin || !Array.isArray(jobs) || jobs.length === 0) {
+    return null;
+  }
+
+  const destinations = uniqueValidPoints(jobs, OLA_MAPS_SETTINGS.maxMatrixPoints);
+  if (destinations.length === 0) {
+    return null;
+  }
+
+  const origins = uniqueValidPoints([origin, ...destinations], OLA_MAPS_SETTINGS.maxMatrixPoints + 1);
+  return fetchDistanceMatrix(origins, destinations, {
+    maxOrigins: OLA_MAPS_SETTINGS.maxMatrixPoints + 1,
+    maxDestinations: OLA_MAPS_SETTINGS.maxMatrixPoints
+  });
+}
+
+/**
+ * Ask Ola Maps' Forward Geocode API (`/places/v1/geocode`) for an address.
+ * Returns its matches (see parseOlaGeocodeResults), or an empty list when
+ * the API key is missing, nothing matched, or the call failed. Used to
+ * double-check an address that Geoapify placed in the wrong PIN code.
+ */
+export async function geocodeWithOla(address) {
+  const apiKey = process.env.OLA_MAPS_API_KEY;
+  if (!apiKey || !address) return [];
+
+  const url = new URL(OLA_GEOCODE_URL);
+  url.searchParams.set('address', address);
+  url.searchParams.set('language', 'English');
+  url.searchParams.set('api_key', apiKey);
+
+  try {
+    const response = await api.fetch(url.toString(), {
+      method: 'GET',
+      headers: { 'X-Request-Id': crypto.randomUUID() }
+    });
+
+    if (!response.ok) {
+      console.error(`Ola Maps Geocode returned ${response.status}: ${await response.text()}`);
+      return [];
+    }
+
+    return parseOlaGeocodeResults(await response.json());
+  } catch (error) {
+    // Log only the message: the request URL carries the API key.
+    console.error('Ola Maps Geocode request failed:', error?.message || error);
+    return [];
+  }
+}

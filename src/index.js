@@ -14,27 +14,33 @@
 //     change from the web app is written as the technician.
 
 import Resolver from '@forge/resolver';
-import { PROJECT_KEY } from './config.js';
+import { OLA_MAPS_SETTINGS, PROJECT_KEY } from './config.js';
 import { getTickets } from './jira.js';
 import { attachLocations, geocodePending, WAITING } from './geo.js';
+import { fetchPairs } from './ola-maps.js';
 import { listTechnicianLocations } from './sessions.js';
 import { getAppUrl } from './atlassian-auth.js';
 import { handleIssueEvent } from './jobs.js';
-import { nearestTechnician } from './lib/distance.js';
+import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
 import { handleTechnicianRequest } from './technician-app.js';
 import { forDispatcher } from './lib/technician-status.js';
 
 const resolver = new Resolver();
 
 /** Add the nearest technician (if any) to each ticket, for dispatchers. */
-function withNearestTechnician(tickets, technicians) {
+function withNearestTechnician(tickets, technicians, travelMatrix = null) {
   return tickets.map((ticket) => {
-    const nearest = ticket.isResolved ? null : nearestTechnician(ticket, technicians);
+    const nearest = ticket.isResolved ? null : nearestTechnician(ticket, technicians, travelMatrix);
 
     return {
       ...ticket,
       nearestTechnician: nearest
-        ? { displayName: nearest.displayName, distanceKm: nearest.distanceKm, receivedAt: nearest.receivedAt }
+        ? {
+            displayName: nearest.displayName,
+            distanceKm: nearest.distanceKm,
+            ...(nearest.travelMinutes !== undefined ? { travelMinutes: nearest.travelMinutes } : {}),
+            receivedAt: nearest.receivedAt
+          }
         : null
     };
   });
@@ -48,13 +54,26 @@ resolver.define('getProjectTickets', async () => {
       listTechnicianLocations()
     ]);
 
+    // Only technicians currently on duty can be sent to a ticket.
+    const onDuty = technicians.filter((tech) => tech.onDuty);
+    // Road distances from Ola Maps: for each open ticket with a location
+    // (newest first, up to maxDispatcherTickets), ask only about its few
+    // closest technicians in a straight line. Without an Ola Maps key, or if
+    // Ola Maps fails, travelMatrix is null and straight-line distance is used.
+    const locatedOpen = tickets
+      .filter((ticket) => !ticket.isResolved && isValidCoordinate(ticket.latitude, ticket.longitude))
+      .slice(0, OLA_MAPS_SETTINGS.maxDispatcherTickets);
+    const travelMatrix = await fetchPairs(
+      candidatePairs(locatedOpen, onDuty, OLA_MAPS_SETTINGS.techniciansPerTicket)
+    );
+
     return {
       success: true,
       project: PROJECT_KEY,
       count: tickets.length,
+      distanceSource: travelMatrix ? 'ola_maps' : 'haversine',
       pendingGeocoding: tickets.filter((t) => t.address && t.locationStatus === WAITING).length,
-      // Only technicians currently on duty can be sent to a ticket.
-      tickets: withNearestTechnician(tickets, technicians.filter((tech) => tech.onDuty))
+      tickets: withNearestTechnician(tickets, onDuty, travelMatrix)
     };
   } catch (error) {
     console.error('Error retrieving Jira tickets:', error, error.details || '');

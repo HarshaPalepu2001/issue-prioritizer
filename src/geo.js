@@ -3,8 +3,15 @@
 // only looked up once.
 //
 // Storage key: `geo:<issueKey>` →
-//   { address, status: 'geocoded' | 'no_match', latitude, longitude,
-//     formattedAddress, confidence, updatedAt }
+//   { address, status: 'geocoded' | 'uncertain' | 'no_match', geocoderVersion,
+//     updatedAt, and for 'geocoded': source, latitude, longitude,
+//     formattedAddress, postcode, confidence; for 'uncertain': pinCode,
+//     guessAddress, guessPostcode }
+//
+// Each address is checked against its PIN code (lib/geocoding.js). Geoapify
+// is asked first; Ola Maps only when Geoapify's match is in another PIN
+// code. A match only in another PIN code is saved as 'uncertain' and its
+// coordinates are not used.
 // The saved `address` is compared with the ticket's current address, so an
 // edited address is geocoded again automatically.
 //
@@ -14,12 +21,25 @@
 
 import api from '@forge/api';
 import { kvs } from '@forge/kvs';
-import { GEOCODING_BATCH_SIZE } from './config.js';
+import { GEOCODING_BATCH_SIZE, GEOCODING_COUNTRY } from './config.js';
+import { geocodeWithOla } from './ola-maps.js';
+import {
+  chooseLocation,
+  extractPinCode,
+  geoapifyIsConfirmed,
+  parseGeoapifyResult
+} from './lib/geocoding.js';
 
 export const WAITING = 'Waiting for geocoding';
 
-/** Ask Geoapify for the coordinates of one address. Null when not found. */
-async function geocodeAddress(address) {
+// Version of the geocoding rules. Cached results saved under older rules are
+// ignored, so those addresses are looked up again. Bump this whenever the
+// search changes. 2: search limited to GEOCODING_COUNTRY. 3: match checked
+// against the address's PIN code, with Ola Maps as a second opinion.
+const GEOCODER_VERSION = 3;
+
+/** Ask Geoapify for an address. Returns its best match (parseGeoapifyResult) or null. */
+async function geocodeWithGeoapify(address) {
   // The key is a Forge environment variable:
   //   forge variables set --encrypt GEOAPIFY_API_KEY <key>
   const apiKey = process.env.GEOAPIFY_API_KEY;
@@ -33,6 +53,9 @@ async function geocodeAddress(address) {
   url.searchParams.set('format', 'json');
   url.searchParams.set('limit', '1');
   url.searchParams.set('lang', 'en');
+  if (GEOCODING_COUNTRY) {
+    url.searchParams.set('filter', `countrycode:${GEOCODING_COUNTRY}`);
+  }
   url.searchParams.set('apiKey', apiKey);
 
   const response = await api.fetch(url.toString());
@@ -41,19 +64,24 @@ async function geocodeAddress(address) {
     throw new Error(`Geoapify returned ${response.status}: ${await response.text()}`);
   }
 
-  const data = await response.json();
-  const result = data.results?.[0];
+  return parseGeoapifyResult(await response.json(), address);
+}
 
-  if (!result || !Number.isFinite(Number(result.lat)) || !Number.isFinite(Number(result.lon))) {
-    return null;
+/**
+ * Find one address, checked against its PIN code (see lib/geocoding.js):
+ * Geoapify first, and Ola Maps as a second opinion only when Geoapify's match
+ * is in a different PIN code (or has none). Returns the record to save:
+ * status 'geocoded', 'uncertain' or 'no_match'.
+ */
+async function geocodeAddress(address) {
+  const pinCode = extractPinCode(address);
+  const geoapify = await geocodeWithGeoapify(address);
+
+  if (geoapifyIsConfirmed(pinCode, geoapify)) {
+    return chooseLocation(pinCode, geoapify);
   }
 
-  return {
-    latitude: Number(result.lat),
-    longitude: Number(result.lon),
-    formattedAddress: result.formatted || address,
-    confidence: result.rank?.confidence ?? null
-  };
+  return chooseLocation(pinCode, geoapify, await geocodeWithOla(address));
 }
 
 /** Copy a saved geocoding record onto a ticket. */
@@ -64,6 +92,13 @@ function applySaved(ticket, saved) {
     locationStatus = 'No address';
   } else if (saved?.status === 'no_match') {
     locationStatus = 'Address not found';
+  } else if (saved?.status === 'uncertain') {
+    // Found, but only in another PIN code: probably the wrong place, so its
+    // coordinates are not used. Say where it landed so someone can fix the
+    // address.
+    locationStatus = saved.guessPostcode
+      ? `Location uncertain: best match is in PIN ${saved.guessPostcode}, not ${saved.pinCode}`
+      : `Location uncertain: no match in PIN ${saved.pinCode}`;
   } else if (Number.isFinite(saved?.latitude) && Number.isFinite(saved?.longitude)) {
     locationStatus = 'Geocoded';
   }
@@ -86,8 +121,10 @@ export async function attachLocations(tickets) {
     tickets.map(async (ticket) => {
       const saved = ticket.address ? await kvs.get(`geo:${ticket.key}`) : null;
 
-      // Ignore a cached result for an address that has since been edited.
-      return applySaved(ticket, saved && saved.address === ticket.address ? saved : null);
+      // Ignore a cached result for an address that has since been edited, or
+      // one saved under older geocoding rules (see GEOCODER_VERSION).
+      const current = saved && saved.address === ticket.address && saved.geocoderVersion === GEOCODER_VERSION;
+      return applySaved(ticket, current ? saved : null);
     })
   );
 }
@@ -109,18 +146,25 @@ export async function geocodePending(locatedTickets, batchSize = GEOCODING_BATCH
   // One at a time, to respect Geoapify's rate limit.
   for (const ticket of batch) {
     try {
-      const location = await geocodeAddress(ticket.address);
-      const record = location
-        ? { address: ticket.address, status: 'geocoded', ...location }
-        : { address: ticket.address, status: 'no_match' };
+      const found = await geocodeAddress(ticket.address);
+      const record = { address: ticket.address, geocoderVersion: GEOCODER_VERSION, ...found };
 
       await kvs.set(`geo:${ticket.key}`, { ...record, updatedAt: new Date().toISOString() });
-      updatedByKey.set(ticket.key, applySaved(ticket, record));
+      const updated = applySaved(ticket, record);
+      updatedByKey.set(ticket.key, updated);
 
       results.push(
-        location
-          ? { issueKey: ticket.key, success: true, ...location }
-          : { issueKey: ticket.key, success: false, message: 'No matching address found.' }
+        found.status === 'geocoded'
+          ? {
+              issueKey: ticket.key,
+              success: true,
+              source: found.source,
+              latitude: found.latitude,
+              longitude: found.longitude,
+              formattedAddress: found.formattedAddress,
+              confidence: found.confidence
+            }
+          : { issueKey: ticket.key, success: false, message: updated.locationStatus }
       );
     } catch (error) {
       console.error(`Geocoding failed for ${ticket.key}:`, error);
