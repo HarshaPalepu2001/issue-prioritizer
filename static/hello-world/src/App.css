@@ -1,0 +1,125 @@
+/* Queue page styles: Atlassian Design System colours (light), matching the
+   technician app (src/technician-page.js) so both read as one product. */
+
+:root {
+  --text: #172B4D; --text-subtle: #44546F; --text-subtlest: #626F86;
+  --surface: #FFFFFF; --surface-sunken: #F7F8F9; --border: #DCDFE4; --border-strong: #B7B9BE;
+  --brand: #0C66E4; --brand-hover: #0055CC; --brand-pressed: #09326C; --selected: #E9F2FF;
+  --success: #22A06B; --success-text: #216E4E; --success-bg: #DCFFF1; --success-loz: #BAF3DB;
+  --danger: #C9372C; --danger-text: #AE2E24; --danger-bg: #FFECEB;
+  --warning: #E2B203; --warning-text: #A54800; --warning-bg: #FFF7D6;
+  --neutral: #DCDFE4; --neutral-hover: #091E420F; --neutral-pressed: #091E4224;
+  --focus: #388BFF;
+}
+
+.page { padding: 24px 32px 48px; color: var(--text); max-width: 1400px; }
+.page ::selection { background: #CCE0FF; }
+.page :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+.num { font-variant-numeric: tabular-nums; }
+.subtle { color: var(--text-subtle); }
+.subtlest { color: var(--text-subtlest); }
+.small { font-size: 12px; }
+.warn-text { color: var(--warning-text); }
+
+.page h1 { font-size: 24px; line-height: 28px; font-weight: 653; margin: 0; }
+/* `section h2` outranks the css-reset's `h2:first-child { margin-top: 0 }`. */
+.page section h2 { font-size: 16px; line-height: 20px; font-weight: 653; margin: 32px 0 12px; }
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.page-head p { margin: 4px 0 0; font-size: 14px; }
+.head-actions { display: flex; align-items: center; gap: 12px; }
+
+/* Buttons (ADS default, primary, link) */
+.btn { font: inherit; font-size: 14px; font-weight: 500; height: 32px; padding: 0 12px; border-radius: 3px; border: 0;
+       background: var(--neutral-hover); color: var(--text); cursor: pointer; white-space: nowrap; transition: background-color .15s; }
+.btn:hover { background: var(--neutral-pressed); }
+.btn.primary { background: var(--brand); color: #fff; }
+.btn.primary:hover { background: var(--brand-hover); }
+.btn.primary:active { background: var(--brand-pressed); }
+.btn:disabled { opacity: .55; cursor: default; }
+.link, .issue-link { font: inherit; background: none; border: 0; padding: 0; color: var(--brand); cursor: pointer; }
+.link:hover, .issue-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.issue-link { font-weight: 500; }
+
+/* Lozenges */
+.loz { display: inline-block; font-size: 11px; font-weight: 700; line-height: 16px; text-transform: uppercase;
+       padding: 0 4px; border-radius: 3px; background: var(--neutral); color: var(--text-subtle); white-space: nowrap; }
+.loz.ok { background: var(--success-loz); color: var(--success-text); }
+.loz.blue { background: #CCE0FF; color: #0055CC; }
+
+/* Avatars */
+.avatar { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #fff;
+          font-size: 10px; font-weight: 700; flex: none; letter-spacing: .02em; }
+.person { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Section messages: a tinted panel, no side bar */
+.flag { margin: 16px 0 0; padding: 12px 16px; border-radius: 3px; font-size: 14px; background: var(--selected); }
+.flag strong { display: block; margin-bottom: 2px; }
+.flag.error { background: var(--danger-bg); }
+.flag.warn { background: var(--warning-bg); }
+
+/* The day bar: Jira's child-issue progress bar, as on the technician's phone */
+.bar { height: 8px; margin-top: 6px; border-radius: 4px; background: var(--neutral); overflow: hidden; }
+.bar .fill { display: block; height: 100%; border-radius: 4px; background: var(--success); transition: width .6s cubic-bezier(0.16, 1, 0.3, 1); }
+
+/* Technicians' days */
+.days { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; }
+.day-row { display: grid; grid-template-columns: minmax(180px, 1.1fr) minmax(200px, 1.2fr) minmax(240px, 2fr) minmax(150px, auto);
+           gap: 24px; align-items: center; padding: 14px 16px; border-top: 1px solid var(--border); font-size: 14px; }
+.day-row:first-child { border-top: 0; }
+.day-row.off { background: var(--surface-sunken); }
+.who { display: flex; align-items: center; gap: 10px; }
+.who .avatar { width: 32px; height: 32px; font-size: 12px; }
+.who .name { font-weight: 600; margin-bottom: 2px; }
+.count { font-size: 13px; color: var(--text-subtlest); }
+.count b { font-size: 18px; color: var(--text); font-weight: 700; margin-right: 2px; }
+.doing { line-height: 20px; }
+.where { text-align: right; }
+.where .small { margin-top: 4px; }
+
+/* Requests */
+.tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--border); margin-bottom: 0; }
+.tab { font: inherit; font-size: 14px; font-weight: 500; background: none; border: 0; padding: 8px 10px; margin-bottom: -2px;
+       color: var(--text-subtle); cursor: pointer; border-bottom: 2px solid transparent; }
+.tab:hover { color: var(--text); }
+.tab.selected { color: var(--brand); border-bottom-color: var(--brand); }
+.tab-count { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 8px; font-size: 12px;
+             line-height: 16px; background: var(--neutral); color: var(--text); text-align: center; }
+.tab.selected .tab-count { background: var(--selected); color: var(--brand); }
+
+.table-wrap { overflow-x: auto; }
+.table { width: 100%; min-width: 1000px; border-collapse: collapse; font-size: 14px; }
+.table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--text-subtlest); padding: 8px; border-bottom: 2px solid var(--border); white-space: nowrap; }
+.table td { padding: 10px 8px; border-bottom: 1px solid var(--border); vertical-align: top; line-height: 20px; }
+.table tbody tr:hover { background: var(--surface-sunken); }
+.table .request { min-width: 240px; max-width: 340px; }
+.table .summary { font-weight: 500; }
+.table .address { min-width: 220px; max-width: 320px; }
+.sla { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sla.warn { color: var(--warning-text); font-weight: 600; }
+.sla.bad { color: var(--danger-text); font-weight: 600; }
+
+.empty-state { padding: 24px 16px; border: 1px dashed var(--border-strong); border-radius: 6px; font-size: 14px; color: var(--text-subtle); }
+.empty-state strong { color: var(--text); }
+.empty-state p { margin: 4px 0 0; }
+
+/* Technician app panel */
+.panel { margin-top: 40px; padding: 16px 20px; border: 1px solid var(--border); border-radius: 6px; max-width: 760px; }
+.page .panel h2 { margin-top: 0; }
+.panel p { font-size: 14px; margin: 0 0 12px; max-width: 70ch; }
+.url { font-size: 13px; background: var(--surface-sunken); border: 1px solid var(--border); padding: 8px 10px; border-radius: 3px; overflow-wrap: anywhere; }
+.actions { display: flex; gap: 8px; margin: 12px 0; }
+.panel code { font-size: 12px; overflow-wrap: anywhere; }
+
+/* Loading */
+.skeleton { display: grid; gap: 12px; margin-top: 32px; }
+.skeleton span { height: 56px; border-radius: 6px; background: var(--surface-sunken); }
+
+@media (max-width: 900px) {
+  .page { padding: 16px; }
+  .day-row { grid-template-columns: 1fr 1fr; }
+  .where { text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .btn { transition: none; }
+  .bar .fill { transition: none; }
+}

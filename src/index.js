@@ -3,6 +3,8 @@
 //   handler        resolvers for the JSM queue page (dispatcher view)
 //   technicianApp  web trigger: the technician web app and its API
 //   issueEvents    Jira issue events that keep technicians' job lists current
+//   validateVisit  workflow validator "Field Trip visit check" for field
+//                  visit spaces (src/field-visit-config.js)
 //
 // Architecture:
 //   - Technician web app (phone browser): the technician's whole working
@@ -14,10 +16,11 @@
 //     change from the web app is written as the technician.
 
 import Resolver from '@forge/resolver';
-import { OLA_MAPS_SETTINGS, PROJECT_KEY, ROUTE_SETTINGS } from './config.js';
+import { OLA_MAPS_SETTINGS, ROUTE_SETTINGS } from './config.js';
 import { getTickets } from './jira.js';
 import { attachLocations, geocodePending, WAITING } from './geo.js';
 import { fetchPairs } from './ola-maps.js';
+import { learnTraffic } from './traffic.js';
 import { listTechnicianLocations } from './sessions.js';
 import { getAppUrl } from './atlassian-auth.js';
 import { handleIssueEvent } from './jobs.js';
@@ -49,11 +52,20 @@ function withNearestTechnician(tickets, technicians, travelMatrix = null) {
   });
 }
 
+/**
+ * The space whose queue page is open (the queue page shows in every service
+ * space). DIST when the context has no project, as before.
+ */
+function queueProjectKey(req) {
+  return req?.context?.extension?.project?.key || 'DIST';
+}
+
 // Tickets for the queue page, with cached coordinates and nearest technician.
-resolver.define('getProjectTickets', async () => {
+resolver.define('getProjectTickets', async (req) => {
   try {
+    const projectKey = queueProjectKey(req);
     const [tickets, technicians] = await Promise.all([
-      getTickets().then(attachLocations),
+      getTickets({ projectKey }).then(attachLocations),
       listTechnicianLocations()
     ]);
 
@@ -70,10 +82,13 @@ resolver.define('getProjectTickets', async () => {
     const travelMatrix = await fetchPairs(
       candidatePairs(locatedOpen, onDuty, OLA_MAPS_SETTINGS.techniciansPerTicket)
     );
+    // These drive times are also a sample of the city's traffic at this
+    // hour, for planning technicians' days (src/traffic.js).
+    await learnTraffic(travelMatrix);
 
     return {
       success: true,
-      project: PROJECT_KEY,
+      project: projectKey,
       count: tickets.length,
       distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
       pendingGeocoding: tickets.filter((t) => t.address && t.locationStatus === WAITING).length,
@@ -86,9 +101,9 @@ resolver.define('getProjectTickets', async () => {
 });
 
 // Geocode up to GEOCODING_BATCH_SIZE new or changed addresses.
-resolver.define('geocodePendingTickets', async () => {
+resolver.define('geocodePendingTickets', async (req) => {
   try {
-    const located = await attachLocations(await getTickets());
+    const located = await attachLocations(await getTickets({ projectKey: queueProjectKey(req) }));
     const { processed, remaining, results } = await geocodePending(located);
     return { success: true, processed, remaining, results };
   } catch (error) {
@@ -126,5 +141,10 @@ export const handler = resolver.getDefinitions();
 // Web trigger: the technician web app and its API.
 export const technicianApp = handleTechnicianRequest;
 
-// Trigger: Jira issue created / updated / assigned / deleted in PROJECT_KEY.
+// Trigger: Jira issue created / updated / assigned / deleted in a
+// configured space (src/spaces.js).
 export const issueEvents = handleIssueEvent;
+
+// Workflow validator: one validator for every checked transition of a field
+// visit space (Start trip, End trip, Complete visit, Close).
+export { validateVisit } from './workflow-validator.js';

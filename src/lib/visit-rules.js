@@ -1,0 +1,306 @@
+// The rules of a field visit, one function per stage. Shared by:
+//   - the workflow validator, which enforces them on the transition, and
+//   - the Start/End trip web trigger, which runs the same checks before it
+//     writes anything, so it can refuse early and record the refusal.
+// One set of rules, so the two can never disagree.
+//
+// Each stage function takes a "visit" snapshot and returns a list of
+// failures; an empty list means the transition may go ahead.
+//   visit    { issueKey, executorId, appAccountId, now, fields, capture,
+//              forms, settings, space }  (built by lib/workflow-validator.js)
+//   failure  { check, message }
+//            check    short code for logs, the Visit panel and audit flags
+//            message  one sentence for the technician's phone
+// The first failure's message is shown; every check code is logged.
+//
+// Cost: O(1) per stage, except Complete visit, which is O(attachments).
+// No Forge imports, so every rule is unit tested with plain Node.
+
+import { haversineKm, isValidCoordinate } from './distance.js';
+import { formatCoordinates, parseCoordinates } from './coordinates.js';
+
+// A capture time this far in the future is still accepted (clock skew
+// between Forge instances); anything later is not trusted.
+const CLOCK_SKEW_SECONDS = 5;
+
+// The web trigger writes Arrival Distance rounded to whole metres.
+const ARRIVAL_FIELD_TOLERANCE_M = 1;
+
+// ---------------------------------------------------------------------------
+// Readers for Jira field values
+// ---------------------------------------------------------------------------
+
+/** accountId of a user field value ({ accountId }), or null. */
+export function accountIdOf(user) {
+  return user && typeof user.accountId === 'string' ? user.accountId : null;
+}
+
+/** A Jira date-time ("2026-12-03T23:55:00.000+0530") as epoch ms, or null. */
+export function timeOf(value) {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Straight-line metres between two { latitude, longitude } points. */
+export function metresBetween(from, to) {
+  return haversineKm(from, to) * 1000;
+}
+
+/** Form names compared without case or extra spaces. */
+function sameName(a, b) {
+  const tidy = (text) => String(text || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return tidy(a) === tidy(b);
+}
+
+function isOption(value, option) {
+  return Boolean(value) && (value.id === option.id || value.value === option.value);
+}
+
+// ---------------------------------------------------------------------------
+// Shared: the capture record behind Start trip and End trip
+// ---------------------------------------------------------------------------
+
+/**
+ * Proves a Start/End trip transition came from the capture page: run by
+ * this app, backed by a fresh, unused capture record for this issue, this
+ * action and the current assignee.
+ *
+ * This is the tamper guard. Writing the trip fields through the REST API
+ * (as happened on FV-1) is no longer enough, because only the web trigger
+ * writes capture records and only the app account may run these
+ * transitions; the 82 apps in the add-ons role can't either.
+ */
+export function checkCapture(visit, action) {
+  const label = action === 'start' ? 'Start trip' : 'End trip';
+  const { capture, settings } = visit;
+  const assigneeId = accountIdOf(visit.fields.assignee);
+
+  if (settings.requireAppExecutor && visit.executorId !== visit.appAccountId) {
+    return [{ check: 'not-from-page', message: `${label} must be done from the ${label} page, not from the ticket.` }];
+  }
+  if (!capture) {
+    return [{ check: 'no-capture', message: `${label} must be done from the ${label} page so your location is recorded.` }];
+  }
+  if (capture.issueKey !== visit.issueKey || capture.action !== action) {
+    return [{ check: 'capture-mismatch', message: `${label} must be done from the ${label} page for this ticket.` }];
+  }
+  if (capture.consumedAt) {
+    return [{ check: 'capture-used', message: `That ${label} link was already used; tap ${label} again.` }];
+  }
+  const ageSeconds = (visit.now - capture.capturedAt) / 1000;
+  if (!Number.isFinite(ageSeconds) || ageSeconds < -CLOCK_SKEW_SECONDS || ageSeconds > settings.captureMaxAgeSeconds) {
+    return [{ check: 'capture-stale', message: `Your location reading is too old; tap ${label} again.` }];
+  }
+  // Also catches "Technician changed mid-visit": the reading belongs to
+  // whoever tapped, and the ticket now belongs to someone else.
+  if (!assigneeId || capture.accountId !== assigneeId) {
+    return [{ check: 'not-assignee', message: `Only the assigned technician can do ${label}.` }];
+  }
+  if (!isValidCoordinate(capture.latitude, capture.longitude) || !Number.isFinite(capture.accuracy) || capture.accuracy < 0) {
+    return [{ check: 'capture-invalid', message: `${label} could not read your location; turn location on and try again.` }];
+  }
+  return [];
+}
+
+// ---------------------------------------------------------------------------
+// Stage rules
+// ---------------------------------------------------------------------------
+
+/** Start trip: genuinely on route. */
+export function checkStartTrip(visit) {
+  const captureFailures = checkCapture(visit, 'start');
+  if (captureFailures.length) return captureFailures;
+
+  const { capture, fields, settings, space } = visit;
+  const site = parseCoordinates(fields[space.fields.siteCoordinates]);
+  if (!site) {
+    return [{ check: 'no-site', message: 'Customer location is not set; ask the dispatcher.' }];
+  }
+
+  const failures = [];
+
+  if (capture.accuracy > settings.startMaxAccuracyM) {
+    failures.push({
+      check: 'weak-gps',
+      message: `Start trip needs your location to within ±${settings.startMaxAccuracyM} m (yours was ±${Math.round(capture.accuracy)} m); wait a few seconds and try again.`,
+    });
+  }
+
+  // Off by default (0): only a space that sets a minimum refuses a start
+  // near the site.
+  const fromSite = metresBetween(capture, site);
+  if (settings.startMinDistanceFromSiteM > 0 && fromSite <= settings.startMinDistanceFromSiteM) {
+    failures.push({
+      check: 'at-site',
+      message: `Start trip must be done away from the customer site; you are already ${Math.round(fromSite)} m from it.`,
+    });
+  }
+
+  // A route of 0 km is a real answer: the trip started at the customer.
+  const route = capture.route;
+  if (!route || !(route.distanceKm >= 0) || !(route.durationMin >= 0)) {
+    failures.push({
+      check: 'no-route',
+      message: 'Start trip needs a driving route to the customer, and none was found from where you are.',
+    });
+  }
+
+  // The ticket must hold exactly what the page captured.
+  if (
+    fields[space.fields.tripStartCoordinates] !== formatCoordinates(capture) ||
+    accountIdOf(fields[space.fields.fieldTechnician]) !== capture.accountId ||
+    timeOf(fields[space.fields.tripStartedAt]) === null
+  ) {
+    failures.push({
+      check: 'fields-mismatch',
+      message: 'Trip data on the ticket does not match the Start trip page reading, so Start trip was refused.',
+    });
+  }
+
+  return failures;
+}
+
+/** End trip: within the arrival radius of the customer. */
+export function checkEndTrip(visit) {
+  const captureFailures = checkCapture(visit, 'end');
+  if (captureFailures.length) return captureFailures;
+
+  const { capture, fields, settings, space } = visit;
+  const site = parseCoordinates(fields[space.fields.siteCoordinates]);
+  if (!site) {
+    return [{ check: 'no-site', message: 'Customer location is not set; ask the dispatcher.' }];
+  }
+
+  const failures = [];
+
+  // A fuzzy reading can't prove the radius rule either way, so it comes first.
+  if (capture.accuracy > settings.endMaxAccuracyM) {
+    failures.push({
+      check: 'weak-gps',
+      message: `Your location is only accurate to ±${Math.round(capture.accuracy)} m; it must be ±${settings.endMaxAccuracyM} m or better to end the trip.`,
+    });
+  }
+
+  // Recomputed from the capture, never taken from the field.
+  const away = metresBetween(capture, site);
+  if (away > settings.arrivalRadiusM) {
+    failures.push({
+      check: 'too-far',
+      message: `You must be within ${settings.arrivalRadiusM} m of the customer address to end the trip. You are ${Math.round(away)} m away.`,
+    });
+  }
+
+  const arrivalField = Number(fields[space.fields.arrivalDistance]);
+  if (
+    fields[space.fields.tripEndCoordinates] !== formatCoordinates(capture) ||
+    fields[space.fields.arrivalDistance] == null ||
+    !Number.isFinite(arrivalField) ||
+    Math.abs(arrivalField - away) > ARRIVAL_FIELD_TOLERANCE_M ||
+    timeOf(fields[space.fields.tripEndedAt]) === null
+  ) {
+    failures.push({
+      check: 'fields-mismatch',
+      message: 'Trip data on the ticket does not match the End trip page reading, so End trip was refused.',
+    });
+  }
+
+  return failures;
+}
+
+/**
+ * Where a visit's proof stands, for Complete visit. Shared by the rule
+ * below and the technician web app (which shows it before the technician
+ * taps Complete), so both count the same way.
+ *   { arrivedAt, photoCount, photosNeeded, checklistName, checklist }
+ *   checklist  the checklist form on the issue ({ id, name, submitted }),
+ *              or null when it is not attached
+ * O(attachments + forms).
+ */
+export function proofStatus(visit) {
+  const { fields, forms, settings, space } = visit;
+  const assigneeId = accountIdOf(fields.assignee);
+  const arrivedAt = timeOf(fields[space.fields.tripEndedAt]);
+
+  // Images the assignee uploaded after arriving.
+  let photoCount = 0;
+  if (arrivedAt !== null) {
+    for (const file of fields.attachment || []) {
+      if (
+        typeof file?.mimeType === 'string' &&
+        file.mimeType.toLowerCase().startsWith('image/') &&
+        accountIdOf(file.author) === assigneeId &&
+        timeOf(file.created) > arrivedAt
+      ) {
+        photoCount += 1;
+      }
+    }
+  }
+
+  const checklist = (forms || []).find((form) => sameName(form?.name, space.checklistForm)) ?? null;
+  return { arrivedAt, photoCount, photosNeeded: settings.minOnSitePhotos, checklistName: space.checklistForm, checklist };
+}
+
+/** Complete visit: proof complete (on-site photos + submitted checklist). */
+export function checkCompleteVisit(visit) {
+  const { space } = visit;
+  const { arrivedAt, photoCount, photosNeeded, checklist } = proofStatus(visit);
+
+  if (arrivedAt === null) {
+    return [{ check: 'no-arrival', message: 'End trip was never recorded for this visit, so it cannot be completed yet.' }];
+  }
+
+  const photosMissing = photoCount < photosNeeded;
+  const checklistMissing = !checklist;
+  const checklistOpen = Boolean(checklist) && checklist.submitted !== true;
+
+  if (!photosMissing && !checklistMissing && !checklistOpen) return [];
+
+  // One sentence that names exactly what is missing.
+  const parts = [];
+  if (photosMissing) parts.push(`upload at least ${photosNeeded} photos taken on site (${photoCount} so far)`);
+  if (checklistMissing) parts.push(`attach and submit the ${space.checklistForm}`);
+  if (checklistOpen) parts.push(`submit the ${space.checklistForm}`);
+  const sentence = `${parts.join(' and ')} before completing the visit.`;
+
+  const checks = [];
+  if (photosMissing) checks.push('photos');
+  if (checklistMissing) checks.push('checklist-missing');
+  if (checklistOpen) checks.push('checklist-not-submitted');
+
+  return [{ check: checks.join(','), message: sentence.charAt(0).toUpperCase() + sentence.slice(1) }];
+}
+
+/** Log feedback and close: rating when reached, optional independence. */
+export function checkClose(visit) {
+  const { fields, settings, space } = visit;
+  const failures = [];
+
+  if (isOption(fields[space.fields.feedbackCallOutcome], space.reachedOption) && !fields[space.fields.customerRating]) {
+    failures.push({ check: 'rating-missing', message: 'Record the customer rating when the customer was reached.' });
+  }
+
+  if (settings.requireIndependentFeedback) {
+    const technicians = [
+      accountIdOf(fields.assignee),
+      accountIdOf(fields[space.fields.fieldTechnician]),
+      accountIdOf(fields[space.fields.completedBy]),
+    ];
+    if (visit.executorId && technicians.includes(visit.executorId)) {
+      failures.push({
+        check: 'not-independent',
+        message: 'Customer feedback must be logged by someone other than the technician who did the visit.',
+      });
+    }
+  }
+
+  return failures;
+}
+
+/** Stage name → its rules. */
+export const STAGE_RULES = {
+  start: checkStartTrip,
+  end: checkEndTrip,
+  complete: checkCompleteVisit,
+  close: checkClose,
+};

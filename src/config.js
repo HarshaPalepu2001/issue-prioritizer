@@ -1,26 +1,5 @@
-// Site-specific settings for this app. Change these if the JSM project or the
-// "Customer Address" custom field change.
-
-// The Jira Service Management project whose requests technicians work on.
-export const PROJECT_KEY = 'DIST';
-
-// Field ids are site-specific. Find them in the project's
-// Space settings → Fields page (the "Field ID" column).
-
-// The custom field that holds the customer's address: "Customer Address"
-// (Paragraph, plain text), on the DIST request form and required there.
-export const ADDRESS_FIELD_ID = 'customfield_13631';
-
-// The JSM "Urgency" field (single select: Critical / High / Medium / Low).
-// Set to null if the project does not use it.
-export const URGENCY_FIELD_ID = 'customfield_10070';
-
-// The project's SLA fields, soonest-to-matter first. `name` is only a
-// fallback label; Jira sends each SLA's own name with its value.
-export const SLA_FIELDS = [
-  { id: 'customfield_10657', name: 'Time to done' },
-  { id: 'customfield_10040', name: 'Time to first response' }
-];
+// App-wide settings. The JSM spaces the app works with (project, address,
+// urgency, SLA and visit field ids) are in src/spaces.js.
 
 // The longest description kept for a job, in characters. Technicians can
 // open the request in Jira for the full text.
@@ -62,6 +41,36 @@ export const ROUTE_SETTINGS = {
   averageSpeedKmh: 30,
   roadFactor: 1.3,
   onSiteMinutes: 45
+};
+
+// Time-of-day traffic (lib/traffic.js, src/traffic.js). Ola Maps only gives
+// drive times for traffic as it is right now, so the app learns how traffic
+// changes through the day from the drive times Ola has already given it,
+// and times each leg of a planned day for the hour it will be driven.
+//   timeZone                   where the technicians work: hours and
+//                              weekdays are counted in this time zone
+//   minLegKm                   shorter legs are mostly parking and signals,
+//                              so they are not used to learn traffic
+//   minSampleKm                least road distance in one sample
+//   minSpeedKmh, maxSpeedKmh   legs outside these speeds are treated as bad
+//                              data and not used
+//   minMinutesBetweenSamples   at most one sample per hour slot this often,
+//                              so many refreshes in a row count as one
+//   maxSamplesPerSlot          the running average per hour slot counts at
+//                              most this many samples, so traffic of months
+//                              ago fades out as new samples come in
+//   priorWeight                how many samples the starting rush-hour
+//                              curve is worth; learned samples outweigh it
+//                              once a slot has more than this many
+export const TRAFFIC_SETTINGS = {
+  timeZone: 'Asia/Kolkata',
+  minLegKm: 0.5,
+  minSampleKm: 3,
+  minSpeedKmh: 2,
+  maxSpeedKmh: 100,
+  minMinutesBetweenSamples: 10,
+  maxSamplesPerSlot: 60,
+  priorWeight: 6
 };
 
 // Ola Maps Distance Matrix settings.

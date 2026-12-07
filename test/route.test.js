@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planRoute } from '../src/lib/route.js';
+import { planRoute, withTravel } from '../src/lib/route.js';
 import { travelBetween } from '../src/lib/distance.js';
 import { ROUTE_SETTINGS } from '../src/config.js';
 
@@ -118,4 +118,69 @@ test('large days are still planned, with every job once, no worse than nearest-f
     greedy.push(at);
   }
   assert.ok(driveMinutes(route, technician) <= driveMinutes(greedy, technician) + 1e-9);
+});
+
+// ── Time-of-day traffic ─────────────────────────────────────────────────────
+// `traffic(minutesFromNow)` says how much slower (or faster) driving is then
+// than now; lib/traffic.js builds it from what Ola Maps has shown over time.
+
+test('each leg is timed for when it will be driven; the first leg stays as it is now', () => {
+  const calm = planRoute([near, mid, far], depot, ROUTE_SETTINGS, now);
+  // Twice as slow from an hour from now on.
+  const rush = (minutes) => (minutes >= 60 ? 2 : 1);
+  const busy = planRoute([near, mid, far], depot, ROUTE_SETTINGS, now, null, rush);
+
+  assert.deepEqual(busy.map((job) => job.key), calm.map((job) => job.key));
+  assert.equal(busy[0].etaMinutes, calm[0].etaMinutes);
+  // The second leg leaves after 45 minutes on site, before the rush: same.
+  assert.equal(busy[1].etaMinutes, calm[1].etaMinutes);
+  // The third leaves in the rush and takes twice as long.
+  const calmLeg = calm[2].etaMinutes - calm[1].etaMinutes - ROUTE_SETTINGS.onSiteMinutes;
+  const busyLeg = busy[2].etaMinutes - busy[1].etaMinutes - ROUTE_SETTINGS.onSiteMinutes;
+  assert.ok(Math.abs(busyLeg - 2 * calmLeg) <= 1, `${busyLeg} vs ${calmLeg}`);
+  // "From you" on each card is still the drive right now.
+  assert.deepEqual(busy.map((job) => job.travelMinutes), calm.map((job) => job.travelMinutes));
+});
+
+test('a leg that runs into the rush is timed by the traffic halfway along it', () => {
+  // A one-hour drive leaving 30 minutes before traffic doubles.
+  const longLeg = { key: 'LONG', latitude: depot.latitude + (ROUTE_SETTINGS.averageSpeedKmh / ROUTE_SETTINGS.roadFactor) / 111.2, longitude: depot.longitude };
+  const base = travelBetween(depot, longLeg, ROUTE_SETTINGS).travelMinutes;
+  const rush = (minutes) => (minutes >= base / 2 ? 2 : 1);
+  const [job] = planRoute([longLeg], depot, ROUTE_SETTINGS, now, null, rush);
+  assert.equal(job.etaMinutes, Math.round(base * 2));
+});
+
+test('best route picks the order that finishes the day earliest with time-of-day traffic', () => {
+  // Three stops west of the technician: Near (2 km), Further on (2 km past
+  // Near) and Up north (3 km north of Near). From an hour from now driving
+  // is twice as slow. In light traffic Near, Further on, Up north is the
+  // least driving; with the rush coming, the longest drive (to Up north) is
+  // better done first, before the rush.
+  const home = { latitude: 12.97, longitude: 77.6 };
+  const near = { key: 'NEAR', latitude: 12.97, longitude: 77.58 };
+  const north = { key: 'NORTH', latitude: 13.0, longitude: 77.58 };
+  const further = { key: 'FURTHER', latitude: 12.97, longitude: 77.56 };
+  const rush = (minutes) => (minutes >= 60 ? 2 : 1);
+
+  assert.deepEqual(planRoute([near, north, further], home, ROUTE_SETTINGS, now).map((j) => j.key), ['NEAR', 'FURTHER', 'NORTH']);
+  const planned = planRoute([near, north, further], home, ROUTE_SETTINGS, now, null, rush);
+  assert.deepEqual(planned.map((j) => j.key), ['NORTH', 'NEAR', 'FURTHER']);
+
+  // And it does finish earlier than the light-traffic order would in the rush.
+  const other = withTravel([near, further, north], home, ROUTE_SETTINGS, null, rush);
+  assert.ok(planned[2].etaMinutes < other[2].etaMinutes, `${planned[2].etaMinutes} vs ${other[2].etaMinutes}`);
+});
+
+test('time-of-day planning is exact: no order finishes earlier', () => {
+  const spots = [
+    [12.99, 77.55], [12.91, 77.68], [13.05, 77.58], [12.95, 77.62], [13.01, 77.70], [12.88, 77.59]
+  ].map(([latitude, longitude], i) => ({ key: `J${i}`, latitude, longitude }));
+  // Busier from 2 hours from now, busier still from 4 hours.
+  const traffic = (minutes) => (minutes < 120 ? 1 : minutes < 240 ? 1.5 : 1.8);
+
+  const route = planRoute(spots, technician, ROUTE_SETTINGS, now, null, traffic);
+  const finish = (order) => withTravel(order, technician, ROUTE_SETTINGS, null, traffic).at(-1).etaMinutes;
+  const best = Math.min(...permutations(spots).map(finish));
+  assert.equal(route.at(-1).etaMinutes, best);
 });

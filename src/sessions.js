@@ -16,7 +16,9 @@
 //                                  live position, written only by uploads
 //                                  and arrivals, removed at end of day
 //   techloc:<accountId>        → { accountId, displayName, nextJob,
-//                                    currentJob, openJobs }  job progress
+//                                    currentJob, openJobs, doneToday }
+//                                  job progress; doneToday is
+//                                  [{ key, summary, doneAt }]
 //   trail:<accountId>:<time>:<random> → { points: [...] }  one uploaded
 //                                  batch, kept TRAIL_RETENTION_DAYS for audit
 //
@@ -32,8 +34,11 @@
 import { randomUUID } from 'node:crypto';
 import { kvs, WhereConditions } from '@forge/kvs';
 import { createToken, hashToken } from './lib/tokens.js';
-import { SESSION_TTL_DAYS, TRAIL_RETENTION_DAYS } from './config.js';
-import { combineStatus } from './lib/technician-status.js';
+import { SESSION_TTL_DAYS, TRAFFIC_SETTINGS, TRAIL_RETENTION_DAYS } from './config.js';
+import { addDone, combineStatus } from './lib/technician-status.js';
+
+// "Today" for jobs done today is the day where the technicians work.
+const TIME_ZONE = TRAFFIC_SETTINGS.timeZone;
 
 // Status records not updated for this long are removed automatically.
 const STATUS_TTL_DAYS = 30;
@@ -123,7 +128,8 @@ export async function getTechnicianStatus(accountId) {
     displayName: duty?.displayName || jobs?.displayName || null,
     duty,
     position,
-    jobs
+    jobs,
+    timeZone: TIME_ZONE
   });
 }
 
@@ -161,6 +167,7 @@ export async function updateTechnicianStatus(session, changes) {
     nextJob: current.nextJob ?? null,
     currentJob: current.currentJob ?? null,
     openJobs: current.openJobs ?? null,
+    doneToday: current.doneToday ?? [],
     ...changes,
     accountId: session.accountId,
     displayName: session.displayName
@@ -168,6 +175,13 @@ export async function updateTechnicianStatus(session, changes) {
 
   await kvs.set(`techloc:${session.accountId}`, record, STATUS_TTL);
   return record;
+}
+
+/** Remember that the technician closed `job` ({ key, summary }) just now. */
+export async function recordJobDone(session, job) {
+  const current = (await kvs.get(`techloc:${session.accountId}`)) || {};
+  const doneToday = addDone(current.doneToday, { ...job, doneAt: new Date().toISOString() }, TIME_ZONE);
+  return updateTechnicianStatus(session, { doneToday });
 }
 
 /**
@@ -248,7 +262,8 @@ export async function listTechnicianLocations() {
         displayName: duties.get(accountId)?.displayName || jobs.get(accountId)?.displayName || null,
         duty: duties.get(accountId),
         position: positions.get(accountId),
-        jobs: jobs.get(accountId)
+        jobs: jobs.get(accountId),
+        timeZone: TIME_ZONE
       })
     )
     .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));

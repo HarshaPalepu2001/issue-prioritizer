@@ -1,0 +1,424 @@
+// Start trip / End trip, recorded from the technician web app.
+//
+// The technician taps Start trip or End trip; the page reads the phone's GPS
+// once and posts it. This flow then:
+//   1. reads the visit fresh from Jira (never the cache): right space, right
+//      status, and the signed-in technician is the assignee;
+//   2. runs the same rules the workflow validator will run
+//      (lib/visit-rules.js); Start trip also asks the route service for the
+//      driving route. A refusal writes nothing to the visit; it is added to
+//      the visit's refusal list (issue property) and the phone is told why;
+//   3. takes a short lock on the visit, so a double tap or two phones can't
+//      record two trips;
+//   4. saves the capture record, writes the trip fields, and runs the
+//      transition as the app. The validator checks it all again;
+//   5. if the transition fails, puts the fields back as they were, unless
+//      the visit did move (the reply was lost on the way back);
+//   6. on success, deletes the capture record, keeps the raw reading as an
+//      issue property (forensics) and refreshes the technician's job list.
+//
+// Cost per tap: 1 issue read, 1 settings read, the lock, then on success
+// 1 field write + 1 transition (+1 route call for Start trip). Nothing
+// grows per tap except the refusal list, which is capped.
+//
+// Everything that talks to Forge is passed in as `deps` (src/visit-jira.js),
+// so the flow is unit tested with fakes. No coordinates are ever logged.
+
+import { visitSpaceFor, VISIT_SPACES } from '../field-visit-config.js';
+import { effectiveSettings } from './workflow-validator.js';
+import { STAGE_RULES } from './visit-rules.js';
+import { formatCoordinates, parseCoordinates } from './coordinates.js';
+import { haversineKm } from './distance.js';
+import { precisionAtLeast } from '../spaces.js';
+
+export const TRIP_LABELS = { start: 'Start trip', end: 'End trip' };
+
+// Most recent refusals kept per visit (issue property fieldtrip.refusals).
+export const MAX_REFUSALS = 20;
+
+// Any route passes the rules' "a route exists" check; used to run every
+// other Start trip rule before paying for a route call.
+const ANY_ROUTE = { distanceKm: 1, durationMin: 1 };
+
+// ---------------------------------------------------------------------------
+// Values written to Jira
+// ---------------------------------------------------------------------------
+
+/** Epoch ms as a Jira date-time, in UTC: "2026-12-04T05:12:00.000+0000". */
+export function jiraDateTime(ms) {
+  return new Date(ms).toISOString().replace('Z', '+0000');
+}
+
+/** A Google Maps link that drops a pin on a point. */
+export function mapUrl(point) {
+  return `https://www.google.com/maps?q=${point.latitude.toFixed(6)},${point.longitude.toFixed(6)}`;
+}
+
+/** Whole minutes from one time to another, never negative; null if unknown. */
+function minutesBetween(fromMs, toMs) {
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return null;
+  return Math.max(0, Math.round((toMs - fromMs) / 60000));
+}
+
+const round = (value, decimals) => Math.round(value * 10 ** decimals) / 10 ** decimals;
+
+/** The capture record (see captureKey in field-visit-config.js). */
+export function buildCapture({ action, issueKey, accountId, now, reading, route = null }) {
+  return {
+    action,
+    issueKey,
+    accountId,
+    capturedAt: now,
+    latitude: reading.latitude,
+    longitude: reading.longitude,
+    accuracy: reading.accuracy,
+    route: route ? { distanceKm: route.distanceKm, durationMin: route.durationMin } : null
+  };
+}
+
+/**
+ * The fields a trip writes, keyed by field id, in the form Jira accepts.
+ * Times are server time (the capture time), never the phone's clock.
+ */
+export function tripFields(space, capture, issueFields) {
+  const f = space.fields;
+  const at = jiraDateTime(capture.capturedAt);
+
+  if (capture.action === 'start') {
+    return {
+      [f.tripStartedAt]: at,
+      [f.tripStartCoordinates]: formatCoordinates(capture),
+      [f.tripStartMap]: mapUrl(capture),
+      [f.fieldTechnician]: { accountId: capture.accountId },
+      [f.dispatchLag]: minutesBetween(Date.parse(issueFields.created), capture.capturedAt),
+      [f.travelDistance]: capture.route ? round(capture.route.distanceKm, 2) : null,
+      [f.expectedTravelTime]: capture.route ? Math.round(capture.route.durationMin) : null
+    };
+  }
+
+  const site = parseCoordinates(issueFields[f.siteCoordinates]);
+  return {
+    [f.tripEndedAt]: at,
+    [f.tripEndCoordinates]: formatCoordinates(capture),
+    [f.tripEndGpsAccuracy]: round(capture.accuracy, 1),
+    [f.tripEndMap]: mapUrl(capture),
+    [f.arrivalDistance]: site ? Math.round(haversineKm(capture, site) * 1000) : null,
+    [f.travelTime]: minutesBetween(Date.parse(issueFields[f.tripStartedAt]), capture.capturedAt)
+  };
+}
+
+/** A field's current value in the form Jira accepts back (for a rollback). */
+function writableValue(value) {
+  if (value == null) return null;
+  if (typeof value === 'object' && typeof value.accountId === 'string') return { accountId: value.accountId };
+  return value;
+}
+
+/** What to write to undo `writes`: each field's value before the trip. */
+export function previousValues(writes, issueFields) {
+  const previous = {};
+  for (const id of Object.keys(writes)) previous[id] = writableValue(issueFields[id]);
+  return previous;
+}
+
+/** The driving route between two points from a distance matrix answer. */
+export function routeFrom(leg) {
+  if (!leg || !Number.isFinite(leg.distanceKm) || !Number.isFinite(leg.travelMinutes)) return null;
+  return { distanceKm: leg.distanceKm, durationMin: leg.travelMinutes };
+}
+
+// ---------------------------------------------------------------------------
+// Refusals and forensics (issue properties)
+// ---------------------------------------------------------------------------
+
+/**
+ * One refusal for the visit's refusal list: when, which trip, who, which
+ * checks failed, and how far from the site. Never the coordinates.
+ */
+export function refusalEntry({ action, accountId, now, failures, capture, site }) {
+  return {
+    at: new Date(now).toISOString(),
+    action,
+    accountId,
+    checks: failures.map((failure) => failure.check),
+    distanceFromSiteM: site ? Math.round(haversineKm(capture, site) * 1000) : null,
+    accuracyM: Number.isFinite(capture.accuracy) ? Math.round(capture.accuracy) : null
+  };
+}
+
+/** The refusal list with one more entry, newest last, capped. */
+export function appendRefusal(list, entry, max = MAX_REFUSALS) {
+  const entries = Array.isArray(list?.entries) ? list.entries : [];
+  return {
+    count: (Number.isFinite(list?.count) ? list.count : entries.length) + 1,
+    entries: [...entries, entry].slice(-max)
+  };
+}
+
+/**
+ * The raw reading kept on the visit for forensics
+ * (issue property fieldtrip.capture.start|end).
+ */
+export function forensicRecord(capture, device = {}) {
+  const number = (value) => (Number.isFinite(value) ? value : null);
+  return {
+    source: 'web',
+    action: capture.action,
+    accountId: capture.accountId,
+    capturedAt: new Date(capture.capturedAt).toISOString(),
+    latitude: capture.latitude,
+    longitude: capture.longitude,
+    accuracy: capture.accuracy,
+    altitude: number(device.altitude),
+    altitudeAccuracy: number(device.altitudeAccuracy),
+    heading: number(device.heading),
+    speed: number(device.speed),
+    // The phone's own clock, for comparison with server time.
+    deviceTime: Number.isFinite(device.deviceTime) ? new Date(device.deviceTime).toISOString() : null,
+    userAgent: typeof device.userAgent === 'string' ? device.userAgent.slice(0, 300) : null,
+    route: capture.route
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Jobs and site location
+// ---------------------------------------------------------------------------
+
+/**
+ * The trip a technician can record next on a visit, or null: what the
+ * phone needs to show the right button and read GPS well enough.
+ */
+export function tripFor(ticket, spaces = VISIT_SPACES) {
+  const space = visitSpaceFor(ticket?.projectId, spaces);
+  if (!space?.trips) return null;
+
+  const settings = effectiveSettings(space.settings);
+  if (space.trips.start?.fromStatus === ticket.statusId) {
+    return { action: 'start', maxAccuracyM: settings.startMaxAccuracyM };
+  }
+  if (space.trips.end?.fromStatus === ticket.statusId) {
+    return { action: 'end', maxAccuracyM: settings.endMaxAccuracyM, arrivalRadiusM: settings.arrivalRadiusM };
+  }
+  return null;
+}
+
+/**
+ * Whether to write Site Coordinates, and what. The field is the point the
+ * 50 m rule measures to, so only a geocode at least as precise as the
+ * space's minSitePrecision (the building, by default) is written.
+ *
+ *   geocode  { latitude, longitude, precision } of the ticket's address, or
+ *            null when it was not found or is uncertain
+ *   current  the field's text now
+ *   marker   { address, coordinates } the app wrote last time, or null
+ *
+ * A value the app did not write (a person set the pin) is never touched.
+ * The app's own value is replaced or cleared when the address changed, so
+ * a visit never measures arrival against an old address.
+ *
+ * Returns null (no change) or { value: text | null, marker: … | null }.
+ */
+export function siteCoordinatesUpdate({ address, geocode, current, marker, minPrecision }) {
+  const found =
+    geocode && precisionAtLeast(geocode.precision, minPrecision) ? formatCoordinates(geocode) : null;
+
+  if (!current) {
+    return found ? { value: found, marker: { address, coordinates: found } } : null;
+  }
+
+  const appOwned = marker && marker.coordinates === current;
+  if (!appOwned || marker.address === address) return null;
+
+  return { value: found, marker: found ? { address, coordinates: found } : null };
+}
+
+// ---------------------------------------------------------------------------
+// The flow
+// ---------------------------------------------------------------------------
+
+const reply = (status, body) => ({ status, body });
+
+/**
+ * Builds captureTrip({ accountId, issueKey, action, reading, device }) →
+ * { status, body }: 200 when the trip was recorded, otherwise an HTTP
+ * status and { error } the phone shows as is.
+ *
+ * deps: getIssue(key) → issue | null, getSettings(projectId),
+ *       getRoute(from, to) → { distanceKm, durationMin } | null (throws when
+ *       the route service can't answer), lock(key) → boolean, unlock(key),
+ *       saveCapture(key, action, record), deleteCapture(key, action),
+ *       updateFields(key, fields), transition(key, transitionId),
+ *       recordRefusal(key, entry), saveForensics(key, action, record),
+ *       afterTrip(key), now(), log
+ */
+export function createTripCapture(deps) {
+  const log = deps.log ?? console;
+
+  async function refuse(context, failures) {
+    const { issueKey, action, accountId, capture, site } = context;
+    const entry = refusalEntry({ action, accountId, now: capture.capturedAt, failures, capture, site });
+    log.warn('Trip refused', { issueKey, action, checks: entry.checks });
+
+    try {
+      await deps.recordRefusal(issueKey, entry);
+    } catch (error) {
+      log.error('Recording a trip refusal failed', { issueKey, action, error: error?.message });
+    }
+
+    return reply(409, {
+      error: failures[0].message,
+      refused: true,
+      checks: entry.checks,
+      distanceFromSiteM: entry.distanceFromSiteM
+    });
+  }
+
+  /** The rules as the validator will run them: by the app, fields written. */
+  function check(space, settings, issue, capture, writes) {
+    return STAGE_RULES[capture.action]({
+      issueKey: capture.issueKey,
+      executorId: 'app',
+      appAccountId: 'app',
+      now: capture.capturedAt,
+      fields: { ...issue.fields, ...writes },
+      capture,
+      settings,
+      space
+    });
+  }
+
+  /** True when the visit has moved to the trip's target status. */
+  async function landed(issueKey, trip) {
+    try {
+      const again = await deps.getIssue(issueKey);
+      return String(again?.fields?.status?.id) === trip.toStatus;
+    } catch {
+      return false;
+    }
+  }
+
+  async function record(context) {
+    const { issueKey, action, space, trip, settings, issue } = context;
+    let capture = context.capture;
+
+    // Every rule except "a route exists" first, so a refused tap costs no
+    // route call.
+    const preview = action === 'start' ? { ...capture, route: ANY_ROUTE } : capture;
+    const early = check(space, settings, issue, preview, tripFields(space, preview, issue.fields));
+    if (early.length) return refuse(context, early);
+
+    if (action === 'start') {
+      let route;
+      try {
+        route = await deps.getRoute(capture, context.site);
+      } catch (error) {
+        log.error('Route service failed', { issueKey, error: error?.message });
+        return reply(503, { error: 'The route service is not answering; try Start trip again in a minute.' });
+      }
+      capture = { ...capture, route: route ?? null };
+      context.capture = capture;
+    }
+
+    const writes = tripFields(space, capture, issue.fields);
+    const failures = check(space, settings, issue, capture, writes);
+    if (failures.length) return refuse(context, failures);
+
+    // Commit. The validator reads the capture record during the transition.
+    const previous = previousValues(writes, issue.fields);
+    let written = false;
+
+    try {
+      await deps.saveCapture(issueKey, action, capture);
+      await deps.updateFields(issueKey, writes);
+      written = true;
+      await deps.transition(issueKey, trip.transitionId);
+    } catch (error) {
+      if (!(await landed(issueKey, trip))) {
+        log.error('Recording the trip failed', { issueKey, action, status: error?.status, error: error?.message });
+
+        if (written) {
+          try {
+            await deps.updateFields(issueKey, previous);
+          } catch (rollbackError) {
+            // Module 4 flags "Trip data edited outside app" on such a visit.
+            log.error('Rolling back trip fields failed', { issueKey, action, error: rollbackError?.message });
+          }
+        }
+        await deps.deleteCapture(issueKey, action).catch(() => {});
+
+        return error?.userMessage
+          ? reply(409, { error: error.userMessage, refused: true })
+          : reply(502, { error: `Jira could not record ${TRIP_LABELS[action]}; nothing was saved. Try again.` });
+      }
+      // The transition went through; only its reply was lost.
+    }
+
+    const after = await Promise.allSettled([
+      deps.deleteCapture(issueKey, action),
+      deps.saveForensics(issueKey, action, forensicRecord(capture, context.device)),
+      deps.afterTrip(issueKey)
+    ]);
+    for (const result of after) {
+      if (result.status === 'rejected') {
+        log.error('Tidying up after a trip failed', { issueKey, action, error: result.reason?.message });
+      }
+    }
+
+    const f = space.fields;
+    return reply(200, {
+      recorded: true,
+      action,
+      issueKey,
+      recordedAt: new Date(capture.capturedAt).toISOString(),
+      route: capture.route,
+      arrivalDistanceM: action === 'end' ? writes[f.arrivalDistance] : null,
+      site: context.site
+    });
+  }
+
+  return async function captureTrip({ accountId, issueKey, action, reading, device = {} }) {
+    const label = TRIP_LABELS[action];
+    if (!label) return reply(404, { error: 'Not found.' });
+
+    if (!Number.isFinite(reading?.accuracy)) {
+      return reply(400, { error: 'Your phone did not say how accurate its location is; try again outdoors.' });
+    }
+
+    const issue = await deps.getIssue(issueKey);
+    if (!issue) return reply(404, { error: 'Jira could not find that visit.' });
+
+    const space = visitSpaceFor(issue.fields?.project?.id);
+    const trip = space?.trips?.[action];
+    if (!trip) return reply(409, { error: `This job has no ${label} step.` });
+
+    if (issue.fields.assignee?.accountId !== accountId) {
+      return reply(403, { error: `Only the assigned technician can do ${label}. Refresh your jobs.` });
+    }
+
+    const statusId = String(issue.fields.status?.id);
+    if (statusId === trip.toStatus) {
+      return reply(409, { error: `${label} is already recorded for this visit.`, alreadyDone: true });
+    }
+    if (statusId !== trip.fromStatus) {
+      return reply(409, {
+        error: `This visit is "${issue.fields.status?.name || 'in another status'}", so ${label} is not possible now. Refresh your jobs.`
+      });
+    }
+
+    const settings = effectiveSettings(space.settings, await deps.getSettings(space.id));
+
+    if (!(await deps.lock(issueKey))) {
+      return reply(409, { error: `${label} is already being recorded for this visit; wait a moment.` });
+    }
+
+    try {
+      const capture = buildCapture({ action, issueKey, accountId, now: deps.now(), reading });
+      const site = parseCoordinates(issue.fields[space.fields.siteCoordinates]);
+      return await record({ issueKey, action, accountId, space, trip, settings, issue, capture, site, device });
+    } finally {
+      await Promise.resolve(deps.unlock(issueKey)).catch((error) =>
+        log.error('Releasing the trip lock failed', { issueKey, error: error?.message })
+      );
+    }
+  };
+}

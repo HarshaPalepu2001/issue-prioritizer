@@ -1,0 +1,510 @@
+// Start/End trip from the technician web app (lib/trip-capture.js).
+//
+// The flow runs against a fake Jira whose transition calls the REAL
+// workflow validator, reading the fields and capture record the flow just
+// wrote. So these tests prove the web app and the validator agree: a trip
+// the app records always passes, and anything else is refused.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  appendRefusal,
+  createTripCapture,
+  forensicRecord,
+  jiraDateTime,
+  mapUrl,
+  MAX_REFUSALS,
+  previousValues,
+  routeFrom,
+  siteCoordinatesUpdate,
+  tripFields,
+  tripFor
+} from '../src/lib/trip-capture.js';
+import { createWorkflowValidator } from '../src/lib/workflow-validator.js';
+import { captureKey } from '../src/field-visit-config.js';
+import { formatCoordinates } from '../src/lib/coordinates.js';
+import { F, FAR_AWAY, FV, FV_PROJECT, ISSUE_KEY, NEAR_SITE, NOW, SITE, STATUS, TECH } from './visit-fixtures.js';
+
+const iso = (ms) => new Date(ms).toISOString();
+const CREATED = NOW - 45 * 60_000;
+const ROUTE = { distanceKm: 6.137, durationMin: 18.4 };
+const quiet = { info() {}, warn() {}, error() {} };
+
+// A point about 200 m north of the site: outside 50 m, a normal "not there yet".
+const OUTSIDE = { latitude: SITE.latitude + 0.0018, longitude: SITE.longitude };
+
+/**
+ * A fake Jira + storage for one visit. `transition` runs the real
+ * validator as the app; `fail` makes a named dependency throw.
+ */
+function world({ status = STATUS.ASSIGNED, fields = {}, route = ROUTE, fail = {}, settings = null, lockTaken = false } = {}) {
+  const issue = {
+    key: ISSUE_KEY,
+    fields: {
+      project: FV_PROJECT,
+      status: { id: status, name: 'Assigned' },
+      assignee: { accountId: TECH },
+      created: iso(CREATED),
+      [F.siteCoordinates]: formatCoordinates(SITE),
+      ...fields
+    }
+  };
+  const kvs = new Map();
+  const properties = new Map();
+  const calls = [];
+  const logs = [];
+  const locks = new Set(lockTaken ? [ISSUE_KEY] : []);
+  const log = {
+    info: (...args) => logs.push(args),
+    warn: (...args) => logs.push(args),
+    error: (...args) => logs.push(args)
+  };
+  const maybeFail = (name) => {
+    calls.push(name);
+    if (fail[name]) throw Object.assign(new Error(`${name} failed`), fail[name] === true ? {} : fail[name]);
+  };
+  const clone = () => structuredClone(issue);
+
+  const validate = createWorkflowValidator({
+    getIssue: async () => clone(),
+    getCapture: async (key, action) => kvs.get(captureKey(key, action)) ?? null,
+    getSettings: async () => settings,
+    getAppAccountId: async () => 'app',
+    getForms: async () => [],
+    now: () => NOW,
+    log: quiet
+  });
+
+  const deps = {
+    getIssue: async () => {
+      maybeFail('getIssue');
+      return clone();
+    },
+    getSettings: async () => settings,
+    getRoute: async () => {
+      maybeFail('getRoute');
+      return route;
+    },
+    lock: async (key) => {
+      if (locks.has(key)) return false;
+      locks.add(key);
+      return true;
+    },
+    unlock: async (key) => {
+      locks.delete(key);
+    },
+    saveCapture: async (key, action, record) => {
+      maybeFail('saveCapture');
+      kvs.set(captureKey(key, action), record);
+    },
+    deleteCapture: async (key, action) => {
+      kvs.delete(captureKey(key, action));
+    },
+    updateFields: async (key, writes) => {
+      maybeFail(calls.includes('updateFields') ? 'rollback' : 'updateFields');
+      Object.assign(issue.fields, structuredClone(writes));
+    },
+    transition: async (key, transitionId) => {
+      maybeFail('transition');
+      const trip = Object.values(FV.trips).find((t) => t.transitionId === transitionId);
+      const result = await validate({
+        issue: { key },
+        user: { accountId: 'app' },
+        transition: { from: { id: issue.fields.status.id }, to: { id: trip.toStatus } }
+      });
+      if (!result.result) throw Object.assign(new Error('400'), { status: 400, userMessage: result.errorMessage });
+      issue.fields.status = { id: trip.toStatus, name: 'Moved' };
+      if (fail.lostReply) throw new Error('socket hang up');
+    },
+    recordRefusal: async (key, entry) => {
+      maybeFail('recordRefusal');
+      properties.set('fieldtrip.refusals', appendRefusal(properties.get('fieldtrip.refusals'), entry));
+    },
+    saveForensics: async (key, action, record) => {
+      maybeFail('saveForensics');
+      properties.set(`fieldtrip.capture.${action}`, record);
+    },
+    afterTrip: async () => {
+      maybeFail('afterTrip');
+    },
+    now: () => NOW,
+    log
+  };
+
+  return { issue, kvs, properties, calls, logs, locks, captureTrip: createTripCapture(deps) };
+}
+
+const reading = (point, accuracy = 15) => ({ ...point, accuracy });
+
+function startTrip(w, point = FAR_AWAY, accuracy = 15) {
+  return w.captureTrip({ accountId: TECH, issueKey: ISSUE_KEY, action: 'start', reading: reading(point, accuracy), device: { deviceTime: NOW - 900, userAgent: 'Phone' } });
+}
+
+function enRoute(fields = {}, options = {}) {
+  return world({
+    status: STATUS.EN_ROUTE,
+    fields: { [F.tripStartedAt]: iso(NOW - 20 * 60_000), [F.fieldTechnician]: { accountId: TECH }, ...fields },
+    ...options
+  });
+}
+
+function endTrip(w, point = NEAR_SITE, accuracy = 10) {
+  return w.captureTrip({ accountId: TECH, issueKey: ISSUE_KEY, action: 'end', reading: reading(point, accuracy) });
+}
+
+// ---------------------------------------------------------------------------
+// The happy paths, through the real validator
+// ---------------------------------------------------------------------------
+
+test('Start trip writes every start field, passes the validator and moves to En Route', async () => {
+  const w = world();
+  const result = await startTrip(w);
+
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(w.issue.fields.status.id, STATUS.EN_ROUTE);
+  const f = w.issue.fields;
+  assert.equal(f[F.tripStartedAt], '2026-12-04T10:00:00.000+0000');
+  assert.equal(f[F.tripStartCoordinates], formatCoordinates(FAR_AWAY));
+  assert.equal(f[F.tripStartMap], mapUrl(FAR_AWAY));
+  assert.deepEqual(f[F.fieldTechnician], { accountId: TECH });
+  assert.equal(f[F.dispatchLag], 45);
+  assert.equal(f[F.travelDistance], 6.14);
+  assert.equal(f[F.expectedTravelTime], 18);
+  assert.deepEqual(result.body.route, { distanceKm: ROUTE.distanceKm, durationMin: ROUTE.durationMin });
+  assert.deepEqual(result.body.site, SITE);
+});
+
+test('after a trip: capture record deleted, lock released, forensics kept', async () => {
+  const w = world();
+  await startTrip(w);
+
+  assert.equal(w.kvs.size, 0);
+  assert.equal(w.locks.size, 0);
+  const forensic = w.properties.get('fieldtrip.capture.start');
+  assert.equal(forensic.source, 'web');
+  assert.equal(forensic.accountId, TECH);
+  assert.equal(forensic.latitude, FAR_AWAY.latitude);
+  assert.equal(forensic.deviceTime, iso(NOW - 900));
+  assert.equal(forensic.userAgent, 'Phone');
+  assert.ok(w.calls.includes('afterTrip'));
+});
+
+test('End trip within 50 m writes the end fields and moves to In Progress', async () => {
+  const w = enRoute();
+  const result = await endTrip(w);
+
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(w.issue.fields.status.id, STATUS.IN_PROGRESS);
+  const f = w.issue.fields;
+  assert.equal(f[F.tripEndCoordinates], formatCoordinates(NEAR_SITE));
+  assert.equal(f[F.tripEndGpsAccuracy], 10);
+  assert.equal(f[F.arrivalDistance], result.body.arrivalDistanceM);
+  assert.ok(f[F.arrivalDistance] >= 25 && f[F.arrivalDistance] <= 35);
+  assert.equal(f[F.travelTime], 20);
+  assert.equal(f[F.tripEndMap], mapUrl(NEAR_SITE));
+});
+
+// ---------------------------------------------------------------------------
+// Refusals: nothing written, refusal recorded
+// ---------------------------------------------------------------------------
+
+test('End trip beyond 50 m is refused, writes nothing and says how far', async () => {
+  const w = enRoute();
+  const before = structuredClone(w.issue.fields);
+  const result = await endTrip(w, OUTSIDE);
+
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /within 50 m .* You are 20\d m away/);
+  assert.deepEqual(result.body.checks, ['too-far']);
+  assert.deepEqual(w.issue.fields, before);
+  assert.ok(!w.calls.includes('updateFields') && !w.calls.includes('transition'));
+  const refusals = w.properties.get('fieldtrip.refusals');
+  assert.equal(refusals.count, 1);
+  assert.equal(refusals.entries[0].action, 'end');
+  assert.ok(refusals.entries[0].distanceFromSiteM > 190);
+});
+
+test('End trip just inside and just outside the radius', async () => {
+  // 0.00044° of latitude ≈ 48.9 m; 0.00046° ≈ 51.2 m.
+  const inside = await endTrip(enRoute(), { latitude: SITE.latitude + 0.00044, longitude: SITE.longitude });
+  const outside = await endTrip(enRoute(), { latitude: SITE.latitude + 0.00046, longitude: SITE.longitude });
+  assert.equal(inside.status, 200);
+  assert.equal(outside.status, 409);
+});
+
+test('a weak GPS reading is refused at both trips', async () => {
+  const start = await startTrip(world(), FAR_AWAY, 150);
+  const end = await endTrip(enRoute(), NEAR_SITE, 60);
+  assert.deepEqual(start.body.checks, ['weak-gps']);
+  assert.deepEqual(end.body.checks, ['weak-gps']);
+});
+
+test('Start trip at the customer site is recorded by default, even with a 0 km route', async () => {
+  const w = world({ route: { distanceKm: 0, durationMin: 0 } });
+  const result = await startTrip(w, NEAR_SITE);
+  assert.equal(result.status, 200);
+  assert.equal(w.issue.fields.status.id, STATUS.EN_ROUTE);
+  assert.equal(w.issue.fields[F.travelDistance], 0);
+  assert.equal(w.issue.fields[F.expectedTravelTime], 0);
+});
+
+test('with a space minimum, Start trip at the site is refused without a route call', async () => {
+  const w = world({ settings: { startMinDistanceFromSiteM: 50 } });
+  const result = await startTrip(w, NEAR_SITE);
+  assert.deepEqual(result.body.checks, ['at-site']);
+  assert.ok(!w.calls.includes('getRoute'));
+});
+
+test('Start trip with no driving route is refused', async () => {
+  const w = world({ route: null });
+  const result = await startTrip(w);
+  assert.equal(result.status, 409);
+  assert.deepEqual(result.body.checks, ['no-route']);
+  assert.equal(w.issue.fields.status.id, STATUS.ASSIGNED);
+});
+
+test('a route service outage is "try again", not a refusal', async () => {
+  const w = world({ fail: { getRoute: true } });
+  const result = await startTrip(w);
+  assert.equal(result.status, 503);
+  assert.equal(w.properties.get('fieldtrip.refusals'), undefined);
+  assert.equal(w.locks.size, 0);
+});
+
+test('no Site Coordinates: both trips refused with "ask the dispatcher"', async () => {
+  const start = await startTrip(world({ fields: { [F.siteCoordinates]: null } }));
+  assert.deepEqual(start.body.checks, ['no-site']);
+  assert.match(start.body.error, /dispatcher/);
+});
+
+test('ops thresholds saved for the space apply to the web app too', async () => {
+  const w = world({ status: STATUS.EN_ROUTE, settings: { arrivalRadiusM: 20 }, fields: { [F.tripStartedAt]: iso(NOW - 60_000) } });
+  const result = await endTrip(w);
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /within 20 m/);
+});
+
+test('a failed refusal record still refuses, and is logged', async () => {
+  const w = enRoute({}, { fail: { recordRefusal: true } });
+  const result = await endTrip(w, OUTSIDE);
+  assert.equal(result.status, 409);
+  assert.ok(w.logs.some(([message]) => /Recording a trip refusal failed/.test(message)));
+});
+
+// ---------------------------------------------------------------------------
+// Who, when and what state
+// ---------------------------------------------------------------------------
+
+test('only the assignee can record a trip', async () => {
+  const w = world();
+  const result = await w.captureTrip({ accountId: 'someone-else', issueKey: ISSUE_KEY, action: 'start', reading: reading(FAR_AWAY) });
+  assert.equal(result.status, 403);
+  assert.ok(!w.calls.includes('updateFields'));
+});
+
+test('wrong status: refused, and a trip already done says so', async () => {
+  const early = await world({ status: STATUS.OPEN }).captureTrip({ accountId: TECH, issueKey: ISSUE_KEY, action: 'start', reading: reading(FAR_AWAY) });
+  assert.equal(early.status, 409);
+  assert.match(early.body.error, /not possible now/);
+
+  const done = await startTrip(world({ status: STATUS.EN_ROUTE }));
+  assert.equal(done.status, 409);
+  assert.equal(done.body.alreadyDone, true);
+
+  const endTooSoon = await endTrip(world({ status: STATUS.ASSIGNED }));
+  assert.equal(endTooSoon.status, 409);
+});
+
+test('a job outside a field visit space has no trips', async () => {
+  const w = world({ fields: { project: { id: '11920', key: 'DIST' } } });
+  const result = await startTrip(w);
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /no Start trip step/);
+});
+
+test('missing visit, unknown action and missing accuracy', async () => {
+  const w = world();
+  assert.equal((await w.captureTrip({ accountId: TECH, issueKey: ISSUE_KEY, action: 'teleport', reading: reading(FAR_AWAY) })).status, 404);
+  assert.equal((await w.captureTrip({ accountId: TECH, issueKey: ISSUE_KEY, action: 'start', reading: { ...FAR_AWAY, accuracy: null } })).status, 400);
+});
+
+test('a second tap while one is in progress is turned away', async () => {
+  const w = world({ lockTaken: true });
+  const result = await startTrip(w);
+  assert.equal(result.status, 409);
+  assert.match(result.body.error, /already being recorded/);
+  assert.ok(!w.calls.includes('updateFields'));
+  assert.equal(w.locks.size, 1, 'the other tap still holds its lock');
+});
+
+test('two taps at once: exactly one trip is recorded', async () => {
+  const w = world();
+  const results = await Promise.all([startTrip(w), startTrip(w), startTrip(w)]);
+  const statuses = results.map((r) => r.status).sort();
+  assert.deepEqual(statuses, [200, 409, 409]);
+  assert.equal(w.calls.filter((c) => c === 'transition').length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// Failures while committing
+// ---------------------------------------------------------------------------
+
+test('transition refused by Jira: fields rolled back, capture deleted, Jira message shown', async () => {
+  // A capture-mismatch the pre-check can't see: the validator reads a
+  // different capture than the one the flow wrote.
+  const w = world({ fail: { transition: { status: 400, userMessage: 'Trip Start Coordinates is required.' } } });
+  const before = structuredClone(w.issue.fields);
+  const result = await startTrip(w);
+
+  assert.equal(result.status, 409);
+  assert.equal(result.body.error, 'Trip Start Coordinates is required.');
+  // Every field the trip wrote is back to what it was (empty → null).
+  for (const [id, value] of Object.entries(w.issue.fields)) assert.deepEqual(value, before[id] ?? null, id);
+  assert.equal(w.issue.fields.status.id, STATUS.ASSIGNED);
+  assert.equal(w.kvs.size, 0);
+  assert.equal(w.locks.size, 0);
+});
+
+test('field write fails: nothing to roll back, try again', async () => {
+  const w = world({ fail: { updateFields: true } });
+  const result = await startTrip(w);
+  assert.equal(result.status, 502);
+  assert.ok(!w.calls.includes('rollback'));
+  assert.equal(w.kvs.size, 0);
+});
+
+test('a failed rollback is logged and still answers', async () => {
+  const w = world({ fail: { transition: { status: 500 }, rollback: true } });
+  const result = await startTrip(w);
+  assert.equal(result.status, 502);
+  assert.ok(w.logs.some(([message]) => /Rolling back/.test(message)));
+});
+
+test('transition went through but the reply was lost: treated as recorded', async () => {
+  const w = world({ fail: { lostReply: true } });
+  const result = await startTrip(w);
+  assert.equal(result.status, 200);
+  assert.equal(w.issue.fields.status.id, STATUS.EN_ROUTE);
+  assert.equal(w.issue.fields[F.tripStartCoordinates], formatCoordinates(FAR_AWAY), 'not rolled back');
+});
+
+test('tidy-up failures after a recorded trip do not undo it', async () => {
+  const w = world({ fail: { saveForensics: true, afterTrip: true } });
+  const result = await startTrip(w);
+  assert.equal(result.status, 200);
+  assert.equal(w.issue.fields.status.id, STATUS.EN_ROUTE);
+});
+
+test('logs never carry coordinates', async () => {
+  const refused = enRoute();
+  await endTrip(refused, OUTSIDE);
+  const broken = world({ fail: { transition: { status: 500 }, rollback: true } });
+  await startTrip(broken);
+  const text = JSON.stringify([...refused.logs, ...broken.logs]);
+  assert.ok(text.length > 50, 'something was logged');
+  assert.ok(!text.includes(String(OUTSIDE.latitude)) && !text.includes(String(SITE.latitude).slice(0, 6)));
+});
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+
+test('jiraDateTime is UTC in the form Jira accepts', () => {
+  assert.equal(jiraDateTime(Date.parse('2026-12-04T05:12:00.000Z')), '2026-12-04T05:12:00.000+0000');
+  assert.equal(Date.parse(jiraDateTime(NOW)), NOW);
+});
+
+test('tripFields: unknown times give null minutes, never negative', () => {
+  const capture = { action: 'start', accountId: TECH, capturedAt: NOW, ...FAR_AWAY, accuracy: 5, route: null };
+  const start = tripFields(FV, capture, { created: 'garbage' });
+  assert.equal(start[F.dispatchLag], null);
+  assert.equal(start[F.travelDistance], null);
+  const future = tripFields(FV, capture, { created: iso(NOW + 60_000) });
+  assert.equal(future[F.dispatchLag], 0);
+  const end = tripFields(FV, { ...capture, action: 'end' }, { [F.siteCoordinates]: null });
+  assert.equal(end[F.arrivalDistance], null);
+  assert.equal(end[F.travelTime], null);
+});
+
+test('previousValues puts back users as { accountId } and empty fields as null', () => {
+  const writes = { a: 1, b: { accountId: 'x' }, c: 'text' };
+  assert.deepEqual(previousValues(writes, { b: { accountId: 'old', displayName: 'Old' }, c: '' }), { a: null, b: { accountId: 'old' }, c: '' });
+});
+
+test('routeFrom accepts only a complete leg', () => {
+  assert.deepEqual(routeFrom({ distanceKm: 2, travelMinutes: 7 }), { distanceKm: 2, durationMin: 7 });
+  assert.equal(routeFrom(undefined), null);
+  assert.equal(routeFrom({ distanceKm: NaN, travelMinutes: 7 }), null);
+});
+
+test('the refusal list keeps the newest entries and the full count', () => {
+  let list = null;
+  for (let i = 0; i < MAX_REFUSALS + 5; i += 1) list = appendRefusal(list, { n: i });
+  assert.equal(list.count, MAX_REFUSALS + 5);
+  assert.equal(list.entries.length, MAX_REFUSALS);
+  assert.equal(list.entries.at(-1).n, MAX_REFUSALS + 4);
+  assert.deepEqual(appendRefusal({ garbage: true }, { n: 1 }), { count: 1, entries: [{ n: 1 }] });
+});
+
+test('forensicRecord keeps only numbers and a short user agent', () => {
+  const record = forensicRecord(
+    { action: 'end', accountId: TECH, capturedAt: NOW, ...NEAR_SITE, accuracy: 9, route: null },
+    { altitude: 'high', speed: 0, userAgent: 'x'.repeat(1000), deviceTime: NaN }
+  );
+  assert.equal(record.altitude, null);
+  assert.equal(record.speed, 0);
+  assert.equal(record.userAgent.length, 300);
+  assert.equal(record.deviceTime, null);
+});
+
+test('tripFor gives the next trip and its GPS threshold', () => {
+  assert.deepEqual(tripFor({ projectId: '11924', statusId: STATUS.ASSIGNED }), { action: 'start', maxAccuracyM: 100 });
+  assert.deepEqual(tripFor({ projectId: '11924', statusId: STATUS.EN_ROUTE }), { action: 'end', maxAccuracyM: 50, arrivalRadiusM: 50 });
+  assert.equal(tripFor({ projectId: '11924', statusId: STATUS.IN_PROGRESS }), null);
+  assert.equal(tripFor({ projectId: '11920', statusId: '10842' }), null);
+  assert.equal(tripFor(null), null);
+});
+
+test('Site Coordinates: written only from a building-level geocode', () => {
+  const base = { address: '12 MG Road', current: null, marker: null, minPrecision: 'exact' };
+  const exact = siteCoordinatesUpdate({ ...base, geocode: { ...SITE, precision: 'exact' } });
+  assert.equal(exact.value, formatCoordinates(SITE));
+  assert.deepEqual(exact.marker, { address: '12 MG Road', coordinates: formatCoordinates(SITE) });
+  assert.equal(siteCoordinatesUpdate({ ...base, geocode: { ...SITE, precision: 'street' } }), null);
+  assert.equal(siteCoordinatesUpdate({ ...base, geocode: null }), null);
+  assert.ok(siteCoordinatesUpdate({ ...base, geocode: { ...SITE, precision: 'street' }, minPrecision: 'street' }));
+});
+
+test('Site Coordinates: a pin a person set is never touched', () => {
+  const human = '12.000000, 77.000000';
+  const update = siteCoordinatesUpdate({
+    address: 'New address', geocode: { ...SITE, precision: 'exact' }, current: human,
+    marker: { address: 'Old', coordinates: formatCoordinates(SITE) }, minPrecision: 'exact'
+  });
+  assert.equal(update, null);
+  assert.equal(siteCoordinatesUpdate({ address: 'A', geocode: { ...SITE, precision: 'exact' }, current: human, marker: null, minPrecision: 'exact' }), null);
+});
+
+test('Site Coordinates: the app replaces or clears its own value when the address changes', () => {
+  const own = formatCoordinates(SITE);
+  const marker = { address: 'Old address', coordinates: own };
+  const same = siteCoordinatesUpdate({ address: 'Old address', geocode: { ...NEAR_SITE, precision: 'exact' }, current: own, marker, minPrecision: 'exact' });
+  assert.equal(same, null, 'same address: keep');
+
+  const moved = siteCoordinatesUpdate({ address: 'New address', geocode: { ...FAR_AWAY, precision: 'exact' }, current: own, marker, minPrecision: 'exact' });
+  assert.equal(moved.value, formatCoordinates(FAR_AWAY));
+
+  const vague = siteCoordinatesUpdate({ address: 'New address', geocode: { ...FAR_AWAY, precision: 'area' }, current: own, marker, minPrecision: 'exact' });
+  assert.deepEqual(vague, { value: null, marker: null }, 'no good point for the new address: cleared, not left stale');
+});
+
+test('load: 1,000 visits through the flow stay fast and leave no storage behind', async () => {
+  const started = performance.now();
+  for (let i = 0; i < 1000; i += 1) {
+    const w = world();
+    const result = await startTrip(w);
+    assert.equal(result.status, 200);
+    assert.equal(w.kvs.size + w.locks.size, 0);
+  }
+  assert.ok(performance.now() - started < 3000);
+});

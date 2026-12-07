@@ -18,7 +18,8 @@ modules:
         type: dynamic
 
   # Keeps each technician's job list current without polling Jira. Only
-  # events for issues in the DIST project invoke the function.
+  # events for issues in a configured space (src/spaces.js) invoke the
+  # function; add a new space's key here too.
   trigger:
     - key: issue-events
       function: issue-events-fn
@@ -28,12 +29,27 @@ modules:
         - avi:jira:assigned:issue
         - avi:jira:deleted:issue
       filter:
-        expression: event.issue.fields.project.key == 'DIST'
+        expression: event.issue.fields.project.key == 'DIST' || event.issue.fields.project.key == 'FV'
         onError: IGNORE_AND_LOG
+
+  # One workflow validator for field visit spaces (src/field-visit-config.js).
+  # A Jira admin adds it to Start trip, End trip, Complete visit and Close;
+  # it picks the space from the issue and the stage from the target status.
+  jira:workflowValidator:
+    - key: field-trip-visit-check
+      name: Field Trip visit check
+      description: >-
+        Start trip: from the Start trip page, good GPS, a driving route. End
+        trip: within the arrival radius of the customer.
+        Complete visit: on-site photos and the submitted checklist. Close:
+        rating when the customer was reached.
+      function: workflow-validator-fn
 
   function:
     - key: resolver
       handler: index.handler
+    - key: workflow-validator-fn
+      handler: index.validateVisit
     - key: technician-app-fn
       handler: index.technicianApp
     - key: issue-events-fn
@@ -46,10 +62,20 @@ resources:
 permissions:
   scopes:
     # Read tickets for the dispatcher view and the technicians' job lists.
-    # Technicians' own changes are written with their Atlassian sign-in, so
-    # the app itself needs no write scope.
     - read:jira-work
-    # Forge KVS: sessions, job lists, locations, geocoding cache.
+    # Field visits: the app writes its own visit fields (trip times,
+    # coordinates, Site Coordinates), runs Start trip / End trip as the app,
+    # and keeps the capture trail as issue properties. Technicians' own
+    # changes are still written with their Atlassian sign-in.
+    - write:jira-work
+    # The app's visit fields are on no edit screen, so people can't edit
+    # them; writing them as the app needs overrideScreenSecurity.
+    - manage:jira-configuration
+    # The workflow validator looks up the app's own account once
+    # (GET /rest/api/3/myself) to tell "run by this app" from "run by a person".
+    - read:jira-user
+    # Forge KVS: sessions, job lists, locations, geocoding cache, visit
+    # capture records and per-space thresholds.
     - storage:app
   external:
     fetch:

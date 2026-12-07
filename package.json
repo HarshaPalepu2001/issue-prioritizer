@@ -5,6 +5,8 @@
   "license": "MIT",
   "private": true,
   "scripts": {
+    "build": "npm --prefix static/hello-world run build",
+    "deploy": "npm run build && forge deploy --non-interactive -e development",
     "test": "node --test \"test/*.test.js\""
   },
   "devDependencies": {

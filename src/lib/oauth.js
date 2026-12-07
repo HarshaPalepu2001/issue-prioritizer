@@ -64,6 +64,20 @@ export function technicianPermissionsUrl(cloudId, projectKey) {
   return `${jiraApiBase(cloudId)}/rest/api/3/mypermissions?${params}`;
 }
 
+/**
+ * Combine the per-space access checks into one answer. Each result is
+ * true (technician there), false (not), or an Error (Atlassian could not
+ * answer). Access to any one space is enough. Without that, a temporary
+ * failure must not sign the person out, so it is re-thrown; only a clear
+ * "no" from every space returns false.
+ */
+export function combineSpaceAccess(results) {
+  if (results.some((result) => result === true)) return true;
+  const failure = results.find((result) => result instanceof Error);
+  if (failure) throw failure;
+  return false;
+}
+
 /** True when a `mypermissions` response grants every technician permission. */
 export function hasTechnicianAccess(permissionsResponse) {
   const granted = permissionsResponse?.permissions || {};

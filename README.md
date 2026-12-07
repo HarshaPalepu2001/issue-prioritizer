@@ -3,26 +3,40 @@
 A Forge app for field service teams working from a Jira Service Management
 project (`DIST` by default).
 
-- **Dispatchers** use the *Distance Prioritizer* queue page in JSM. It lists
-  open requests with their geocoded customer address, the nearest on-duty
-  technician, and every technician's status, current or next job and last
-  known position.
+- **Dispatchers** use the *Distance Prioritizer* queue page in JSM. It shows
+  every technician's day as the same segmented bar the technician sees, with
+  their current or next job and last known position, and lists requests with
+  their status, SLA, geocoded customer address and the nearest on-duty
+  technician.
 - **Technicians** use a standalone web app on their phone, served by a Forge
   web trigger. They sign in with their Atlassian account and do all of their
   work there: start and end the day, follow a planned route with arrival
   times, check in on site, add notes, update the request status and complete
   jobs.
 
-Each job card shows what the visit needs: priority, urgency, the SLA that
-runs out first (with a live countdown), the customer, the address and when
-the request was raised. *Details* opens the full request: what the customer
-reported, their email, every SLA, and links to navigate or open Jira.
+The technician page shows the day as one Jira parent issue, *Today*, with each job as
+a child issue. Its progress bar has one segment per job: green when done,
+blue for the job in hand (striped while on the way), grey still to do, and a
+red or amber notch under a job whose SLA is at risk. "2 of 5 jobs done", the
+next job and when the day should finish sit under the bar. A job whose SLA
+runs out before the planned arrival is flagged red ("before you arrive"), so
+the technician can change the order while there is still time.
+
+The job in hand is the one opened row, with the one filled button that moves
+the day forward (*Navigate*, or *Complete job* once on site); the other jobs
+are one line each. Their right column shows the one value the list is sorted
+by (the arrival time on the best route, the SLA time left, the priority, the
+urgency or the due date), so the order always explains itself. Tapping a
+job's summary opens the full request: what the customer reported, the
+customer, every SLA, and actions to navigate, add a note, update the status
+or open Jira. Jobs closed from the app count as done for the rest of the day
+(India time).
 
 Technicians choose their **work order**, and it is saved to their account:
 
 | Order | Jobs come in this order |
 | --- | --- |
-| Best route (default) | By address only: the least total driving for the whole day, from where the technician is |
+| Best route (default) | By address only: the least total driving for the whole day, from where the technician is, with each drive timed for the traffic at the hour it is driven |
 | SLA time left | The SLA that runs out first (breached first, paused clocks by time left) |
 | Priority | Emergency, Highest, High, … ; equal priority: the SLA that runs out first |
 | Urgency | Critical, High, Medium, Low, not set |
@@ -60,6 +74,17 @@ pin's coordinates).
   a fresh fix as that position when it loads the job list, so the dispatcher
   measures from the same point. Drive times include live traffic, so two
   requests a minute apart can differ by a minute.
+- **Traffic through the day.** Ola Maps only gives drive times for traffic
+  right now, so the app learns how traffic changes by hour. Every Ola
+  answer it already gets (job lists, the queue page) is a sample: minutes
+  per km, filed under its hour and day type (weekday, Saturday, Sunday) in
+  India time. Each later leg of a planned day is then Ola's live time ×
+  (usual pace at the hour it is driven ÷ pace now); the drive about to start
+  is exactly Ola's, and the "from you" on each card is always now. Until an
+  hour has samples, a usual Indian-city rush-hour curve stands in for it;
+  real samples outweigh it after a few days. No extra Ola calls; one shared
+  KVS record (`traffic:profile`). Settings: `TRAFFIC_SETTINGS` in
+  `src/config.js`.
 
 ## How it works
 
@@ -108,9 +133,12 @@ and Node.js.
 3. Deploy and install:
 
    ```bash
-   forge deploy --non-interactive -e development
+   npm run deploy
    forge install --non-interactive --site <your-site>.atlassian.net --product jira -e development
    ```
+
+   `npm run deploy` rebuilds the queue page and deploys to the development
+   environment, including Forge's pre-deployment checks.
 
 4. Open the *Distance Prioritizer* queue page. The *Technician app* card shows
    the app's address and the callback URL needed in the next step.
@@ -130,7 +158,7 @@ and Node.js.
    forge variables set -e development --encrypt ATLASSIAN_CLIENT_SECRET <client secret>
    forge variables set -e development --encrypt GEOAPIFY_API_KEY <geoapify key>
    forge variables set -e development --encrypt OLA_MAPS_API_KEY <ola maps key>
-   forge deploy --non-interactive -e development
+   npm run deploy
    ```
 
    (`OLA_MAPS_API_KEY` enables road distances and traffic-aware ETAs via the

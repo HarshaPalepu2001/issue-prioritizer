@@ -110,6 +110,8 @@ export function parseJsonBody(request, maxBytes = 20000) {
 
 // Jira issue keys look like "DIST-123".
 const ISSUE_KEY = '([A-Z][A-Z0-9_]+-\\d+)';
+// Jira form ids on an issue are UUIDs.
+const FORM_ID = '([A-Za-z0-9-]{1,64})';
 
 // Every route the web app understands. `name` is what the handler switches on.
 // Routes under /auth are part of "Sign in with Atlassian" and need no
@@ -144,12 +146,42 @@ const ROUTES = [
     method: 'POST',
     pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/arrive$`),
     name: 'arriveJob'
+  },
+  {
+    method: 'POST',
+    pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/start-trip$`),
+    name: 'startTrip'
+  },
+  {
+    method: 'POST',
+    pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/end-trip$`),
+    name: 'endTrip'
+  },
+  {
+    method: 'POST',
+    pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/attachments$`),
+    name: 'uploadFile'
+  },
+  {
+    method: 'POST',
+    pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/forms$`),
+    name: 'addForm'
+  },
+  {
+    method: 'GET',
+    pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/forms/${FORM_ID}$`),
+    name: 'getForm'
+  },
+  {
+    method: 'POST',
+    pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/forms/${FORM_ID}$`),
+    name: 'saveForm'
   }
 ];
 
 /**
  * Work out which route a request is for.
- * Returns `{ name, issueKey }`, `{ name: 'methodNotAllowed' }` when the path
+ * Returns `{ name, issueKey, formId }`, `{ name: 'methodNotAllowed' }` when the path
  * exists but with another method, or `{ name: 'notFound' }`.
  */
 export function matchRoute(method, userPath) {
@@ -164,7 +196,7 @@ export function matchRoute(method, userPath) {
     pathMatched = true;
 
     if (route.method === method) {
-      return { name: route.name, issueKey: match[1] || null };
+      return { name: route.name, issueKey: match[1] || null, ...(match[2] ? { formId: match[2] } : {}) };
     }
   }
 

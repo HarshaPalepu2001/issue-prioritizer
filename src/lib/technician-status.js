@@ -25,6 +25,38 @@ export const HIDDEN_POSITION = Object.freeze({
 
 const latestTime = (...times) => times.filter(Boolean).sort().pop() || null;
 
+// ── Jobs done today ─────────────────────────────────────────────────────────
+// Each job a technician closes from the app is remembered as
+// { key, summary, doneAt } so their day can show "2 of 5 done" and fill its
+// progress bar. Only today's entries count, "today" being the calendar day
+// where the technicians work (TRAFFIC_SETTINGS.timeZone), so the list starts
+// empty every morning without a scheduled clean-up.
+
+/** The calendar date ("2026-12-03") of `time` in `timeZone`. */
+export function localDate(time, timeZone) {
+  const date = new Date(time);
+  if (Number.isNaN(date.getTime())) return null;
+  // en-CA formats as YYYY-MM-DD.
+  return date.toLocaleDateString('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+}
+
+/** The entries of `doneList` that were done on the same local day as `now`. */
+export function doneToday(doneList, now, timeZone) {
+  if (!Array.isArray(doneList)) return [];
+  const today = localDate(now, timeZone);
+  return doneList.filter((entry) => entry && entry.key && localDate(entry.doneAt, timeZone) === today);
+}
+
+/**
+ * `doneList` with `entry` ({ key, summary, doneAt }) added: older days are
+ * dropped, and a job closed twice (reopened, then closed again) counts once,
+ * at its latest time.
+ */
+export function addDone(doneList, entry, timeZone) {
+  const kept = doneToday(doneList, entry.doneAt, timeZone).filter((item) => item.key !== entry.key);
+  return [...kept, { key: entry.key, summary: entry.summary || '', doneAt: entry.doneAt }];
+}
+
 /** True when a stored position belongs to the technician's current day on duty. */
 export function isLivePosition(duty, position) {
   return (
@@ -36,7 +68,7 @@ export function isLivePosition(duty, position) {
 }
 
 /** One technician's status from their duty, position and job records. */
-export function combineStatus({ accountId, displayName, duty, position, jobs }) {
+export function combineStatus({ accountId, displayName, duty, position, jobs, now = new Date(), timeZone = 'UTC' }) {
   const onDuty = duty?.onDuty === true;
   const live = isLivePosition(duty, position);
 
@@ -51,6 +83,8 @@ export function combineStatus({ accountId, displayName, duty, position, jobs }) 
     nextJob: onDuty ? jobs?.nextJob || null : null,
     currentJob: onDuty ? jobs?.currentJob || null : null,
     openJobs: jobs?.openJobs ?? null,
+    // Jobs this technician closed today (a count and keys, no places).
+    doneToday: doneToday(jobs?.doneToday, now, timeZone),
     ...(live
       ? {
           latitude: position.latitude,

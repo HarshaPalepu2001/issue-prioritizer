@@ -68,3 +68,26 @@ test('combineStatus ignores duty and position fields in the job record', async (
   assert.equal(onDuty.latitude, null);
   assert.deepEqual(onDuty.nextJob, { key: 'DIST-1' });
 });
+
+test('doneToday keeps only jobs closed on the same local day', async () => {
+  const { doneToday, addDone } = await import('../src/lib/technician-status.js');
+  const tz = 'Asia/Kolkata';
+  // 2026-12-02T19:00Z is 00:30 on 3 Dec in India; 18:00Z is 23:30 on 2 Dec.
+  const list = [
+    { key: 'DIST-1', summary: 'a', doneAt: '2026-12-02T18:00:00.000Z' },
+    { key: 'DIST-2', summary: 'b', doneAt: '2026-12-02T19:00:00.000Z' }
+  ];
+  assert.deepEqual(doneToday(list, new Date('2026-12-03T05:00:00.000Z'), tz).map((e) => e.key), ['DIST-2']);
+  assert.deepEqual(doneToday(null, new Date(), tz), []);
+
+  // Closing again counts once, at the later time; yesterday's entries drop off.
+  const added = addDone(list, { key: 'DIST-2', summary: 'b', doneAt: '2026-12-03T06:00:00.000Z' }, tz);
+  assert.deepEqual(added, [{ key: 'DIST-2', summary: 'b', doneAt: '2026-12-03T06:00:00.000Z' }]);
+});
+
+test('combineStatus reports only today\'s done jobs', async () => {
+  const { combineStatus } = await import('../src/lib/technician-status.js');
+  const jobs = { doneToday: [{ key: 'DIST-9', summary: 'x', doneAt: '2026-12-01T05:00:00.000Z' }] };
+  const status = combineStatus({ accountId: 'a', duty: null, jobs, now: new Date('2026-12-03T05:00:00.000Z'), timeZone: 'Asia/Kolkata' });
+  assert.deepEqual(status.doneToday, []);
+});

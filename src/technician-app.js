@@ -25,10 +25,18 @@
 //   POST /api/location                { points, jobsVersion } → { jobsChanged }
 //   GET  /api/jobs?lat=..&lon=..&order=..
 //                                     my open jobs, in my chosen order
-//   GET  /api/jobs/:key/transitions   statuses I can move the job to
-//   POST /api/jobs/:key/transition    { transitionId, comment?, visibleToCustomer? }
+//   GET  /api/jobs/:key/transitions   statuses I can move the job to, each
+//                                     with its Jira screen (transition-screens.js)
+//   POST /api/jobs/:key/transition    { transitionId, fields?, comment?, visibleToCustomer? }
+//   POST /api/jobs/:key/attachments   { filename, contentType, data (base64) }
+//   POST /api/jobs/:key/forms         { templateId }  attach a form
+//   GET  /api/jobs/:key/forms/:id     the form's questions and answers
+//   POST /api/jobs/:key/forms/:id     { answers, submit? }
 //   POST /api/jobs/:key/comment       { text, visibleToCustomer? }
 //   POST /api/jobs/:key/arrive        { latitude, longitude, accuracy, transitionId? }
+//                                     (plain jobs; field visits use End trip)
+//   POST /api/jobs/:key/start-trip    { latitude, longitude, accuracy, timestamp?, … }
+//   POST /api/jobs/:key/end-trip      same; field visits only (lib/trip-capture.js)
 
 import {
   finishSignIn,
@@ -38,7 +46,19 @@ import {
   startSignIn,
   verifyTechnician
 } from './atlassian-auth.js';
-import { addComment, getTransitions, transitionIssue } from './user-jira.js';
+import {
+  addComment,
+  addIssueForm,
+  getIssueForm,
+  listProjectFormTemplates,
+  saveIssueForm,
+  transitionIssue,
+  uploadAttachment
+} from './user-jira.js';
+import { loadTransitionScreens } from './transition-screens.js';
+import { buildTransitionFields, jiraErrorText } from './lib/transition-screen.js';
+import { buildFormAnswers, describeForm } from './lib/forms.js';
+import { validateUpload } from './lib/validate.js';
 import { getCachedJob, getJobsVersion, isAssignedTo, listJobs, refreshJob } from './jobs.js';
 import { getPreferences, saveJobOrder } from './preferences.js';
 import {
@@ -47,6 +67,7 @@ import {
   getDuty,
   getTechnicianStatus,
   markSessionChecked,
+  recordJobDone,
   savePoints,
   savePosition,
   setDuty,
@@ -58,6 +79,7 @@ import { sessionNeedsRecheck, sessionPastGrace } from './lib/oauth.js';
 import {
   errorResponse,
   getBearerToken,
+  getHeader,
   getQueryParam,
   htmlResponse,
   jsonResponse,
@@ -74,8 +96,13 @@ import {
   validateLocationBatch,
   validateTransition
 } from './lib/validate.js';
-import { MAX_POINTS_PER_UPLOAD, ROUTE_SETTINGS, SESSION_RECHECK_MINUTES } from './config.js';
+import { captureTrip } from './visit-jira.js';
+import { TRIP_LABELS } from './lib/trip-capture.js';
+import { visitSpaceFor } from './field-visit-config.js';
+import { MAX_POINTS_PER_UPLOAD, ROUTE_SETTINGS, SESSION_RECHECK_MINUTES, TRAFFIC_SETTINGS } from './config.js';
 import { fetchRouteMatrix } from './ola-maps.js';
+import { learnTraffic } from './traffic.js';
+import { describeProfile, trafficScale } from './lib/traffic.js';
 import { TECHNICIAN_PAGE_HTML } from './technician-page.js';
 
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,100}$/;
@@ -213,6 +240,18 @@ async function handleApi(match, request) {
         return await handleComment(session, match.issueKey, request);
       case 'arriveJob':
         return await handleArrive(session, match.issueKey, request);
+      case 'startTrip':
+        return await handleTrip(session, match.issueKey, request, 'start');
+      case 'endTrip':
+        return await handleTrip(session, match.issueKey, request, 'end');
+      case 'uploadFile':
+        return await handleUpload(session, match.issueKey, request);
+      case 'addForm':
+        return await handleAddForm(session, match.issueKey, request);
+      case 'getForm':
+        return await handleGetForm(session, match.issueKey, match.formId);
+      case 'saveForm':
+        return await handleSaveForm(session, match.issueKey, match.formId, request);
       default:
         return errorResponse(404, 'Not found.');
     }
@@ -231,8 +270,13 @@ async function handleApi(match, request) {
     if (error.status === 404) {
       return errorResponse(404, 'Jira could not find that ticket.');
     }
-    if (error.status === 400 || error.status === 409) {
-      return errorResponse(409, 'Jira rejected the change. The ticket may have changed; refresh and try again.');
+    if (error.status === 400 || error.status === 409 || error.status === 422) {
+      // Jira's own reason (a validator's message, a required field) is what
+      // the technician needs to read; it never holds secrets.
+      const reason = jiraErrorText(error.details);
+      return errorResponse(409, reason
+        ? `Jira did not accept this: ${reason}`
+        : 'Jira rejected the change. The ticket may have changed; refresh and try again.');
     }
 
     return errorResponse(502, 'Jira could not be reached. Please try again.');
@@ -356,8 +400,16 @@ async function handleListJobs(session, request) {
     save && status?.onDuty ? savePosition(session, origin) : null
   ]);
   const travelMatrix = origin ? await fetchRouteMatrix(origin, jobs) : null;
-  const route = orderJobs(jobs, origin, order, ROUTE_SETTINGS, new Date(), travelMatrix);
-  const plannedAt = new Date().toISOString();
+
+  // Ola's drive times are for traffic right now. Learn from them how
+  // traffic changes through the day, then time each later leg for the hour
+  // it will be driven (lib/traffic.js).
+  const now = new Date();
+  const trafficProfile = await learnTraffic(travelMatrix, now);
+  const traffic = trafficScale(trafficProfile, now, TRAFFIC_SETTINGS);
+
+  const route = orderJobs(jobs, origin, order, ROUTE_SETTINGS, now, travelMatrix, traffic);
+  const plannedAt = now.toISOString();
 
   // Let the dispatcher see what this technician is heading to next: the
   // first job in the order the technician chose.
@@ -374,7 +426,17 @@ async function handleListJobs(session, request) {
     plannedAt,
     order,
     distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
+    // How much time-of-day traffic has been learned so far (hour slots with
+    // samples, and samples in all).
+    traffic: describeProfile(trafficProfile),
     origin: origin ? { latitude: origin.latitude, longitude: origin.longitude } : null,
+    // Minutes planned at each customer, so the page can say when the day
+    // ends (the last arrival plus this).
+    onSiteMinutes: ROUTE_SETTINGS.onSiteMinutes,
+    // Jobs closed today from this app: the filled part of the day's bar.
+    doneToday: status?.doneToday || [],
+    // The job the technician recorded arriving at, if any.
+    currentJob: status?.currentJob || null,
     jobs: route
   });
 }
@@ -385,9 +447,22 @@ async function requireOwnJob(session, issueKey) {
 
 const NOT_YOUR_JOB = 'This job is not on your list any more. Refresh your jobs.';
 
+/**
+ * Transition ids that only the trip capture may run on this job (Start trip
+ * and End trip of a field visit). Empty for a plain job.
+ */
+function tripTransitionIds(job) {
+  const trips = visitSpaceFor(job?.projectId)?.trips || {};
+  return new Set(Object.values(trips).map((trip) => String(trip.transitionId)));
+}
+
 async function handleListTransitions(session, issueKey) {
-  if (!(await requireOwnJob(session, issueKey))) return errorResponse(404, NOT_YOUR_JOB);
-  return jsonResponse(200, { transitions: await getTransitions(session, issueKey) });
+  const job = await getCachedJob(session.accountId, issueKey);
+  if (!job) return errorResponse(404, NOT_YOUR_JOB);
+
+  // Start trip and End trip have their own buttons, which record location.
+  const { transitions } = await loadTransitionScreens(session, issueKey, { hiddenIds: tripTransitionIds(job) });
+  return jsonResponse(200, { transitions });
 }
 
 /** Refresh the cache right away so the next job list is already correct. */
@@ -401,28 +476,106 @@ async function refreshAfterChange(issueKey) {
 }
 
 async function handleTransition(session, issueKey, request) {
-  const body = parseJsonBody(request);
+  const body = parseJsonBody(request, 100_000);
   if (!body.ok) return errorResponse(400, 'Send a JSON body.');
 
   const input = validateTransition(body.data);
   if (!input.ok) return errorResponse(400, input.error);
 
-  if (!(await requireOwnJob(session, issueKey))) return errorResponse(404, NOT_YOUR_JOB);
+  // The cached job also gives the summary to remember if this closes it.
+  const job = await getCachedJob(session.accountId, issueKey);
+  if (!job) return errorResponse(404, NOT_YOUR_JOB);
+
+  if (tripTransitionIds(job).has(input.value.transitionId)) {
+    return errorResponse(409, 'Use the Start trip or End trip button: it records your location.');
+  }
+
+  // The transition's screen, read fresh: only its fields are sent, and
+  // required ones are checked here first so the message names them.
+  const { transitions, issueFields } = await loadTransitionScreens(session, issueKey, { hiddenIds: tripTransitionIds(job) });
+  const transition = transitions.find((entry) => entry.id === input.value.transitionId);
+  if (!transition) return errorResponse(409, 'That status change is no longer available. Refresh and try again.');
+
+  const screen = buildTransitionFields(transition.fields, body.data.fields, { files: (issueFields.attachment || []).length });
+  if (!screen.ok) return errorResponse(400, screen.error);
 
   const commentAdf = input.value.comment ? buildCommentAdf(input.value.comment) : null;
 
-  await transitionIssue(session, issueKey, input.value.transitionId, commentAdf, body.data.visibleToCustomer === true);
+  await transitionIssue(session, issueKey, input.value.transitionId, commentAdf, body.data.visibleToCustomer === true, screen.fields);
   const refreshed = await refreshAfterChange(issueKey);
 
-  // The job left the list (e.g. completed): it is no longer the current job.
+  // The job left the list (e.g. completed): it is no longer the current job,
+  // and it counts towards the technician's jobs done today (the progress bar
+  // on their page and on the dispatcher's queue page).
   if (!refreshed.failed && !refreshed.job) {
     const status = await getTechnicianStatus(session.accountId);
     if (status?.currentJob?.key === issueKey) {
       await updateTechnicianStatus(session, { currentJob: null });
     }
+    await recordJobDone(session, { key: issueKey, summary: job.summary });
   }
 
   return jsonResponse(200, { updated: true, closed: !refreshed.failed && !refreshed.job });
+}
+
+// Photos are resized on the phone before upload, so 3 MB of JSON (about
+// 2.2 MB of file) is plenty and keeps each request small.
+const MAX_UPLOAD_JSON = 3_000_000;
+
+async function handleUpload(session, issueKey, request) {
+  const body = parseJsonBody(request, MAX_UPLOAD_JSON);
+  if (!body.ok) return errorResponse(400, 'Send one photo or file of at most 2 MB.');
+
+  const file = validateUpload(body.data);
+  if (!file.ok) return errorResponse(400, file.error);
+
+  if (!(await requireOwnJob(session, issueKey))) return errorResponse(404, NOT_YOUR_JOB);
+
+  const attachment = await uploadAttachment(session, issueKey, file.value);
+  return jsonResponse(200, { attachment });
+}
+
+const TEMPLATE_ID = /^[A-Za-z0-9-]{1,64}$/;
+
+async function handleAddForm(session, issueKey, request) {
+  const body = parseJsonBody(request);
+  if (!body.ok) return errorResponse(400, 'Send a JSON body.');
+  const templateId = String(body.data.templateId ?? '');
+  if (!TEMPLATE_ID.test(templateId)) return errorResponse(400, 'templateId is required.');
+
+  const job = await getCachedJob(session.accountId, issueKey);
+  if (!job) return errorResponse(404, NOT_YOUR_JOB);
+
+  // Only the job's own project's forms can be attached.
+  const templates = await listProjectFormTemplates(session, job.projectId);
+  if (!templates.some((template) => String(template.id) === templateId)) {
+    return errorResponse(404, 'That form is not available for this job.');
+  }
+
+  const form = await addIssueForm(session, issueKey, templateId);
+  return jsonResponse(200, { formId: form?.id ? String(form.id) : null });
+}
+
+async function handleGetForm(session, issueKey, formId) {
+  if (!(await requireOwnJob(session, issueKey))) return errorResponse(404, NOT_YOUR_JOB);
+  return jsonResponse(200, { form: describeForm(await getIssueForm(session, issueKey, formId)) });
+}
+
+async function handleSaveForm(session, issueKey, formId, request) {
+  const body = parseJsonBody(request, 100_000);
+  if (!body.ok) return errorResponse(400, 'Send a JSON body.');
+
+  if (!(await requireOwnJob(session, issueKey))) return errorResponse(404, NOT_YOUR_JOB);
+
+  const form = describeForm(await getIssueForm(session, issueKey, formId));
+  if (form.submitted) return errorResponse(409, `${form.name} is already submitted.`);
+
+  const submit = body.data.submit === true;
+  const answers = buildFormAnswers(form.questions, body.data.answers, { requireAll: submit });
+  if (!answers.ok) return errorResponse(400, answers.error);
+
+  await saveIssueForm(session, issueKey, formId, answers.answers, submit);
+  return jsonResponse(200, { saved: true, submitted: submit });
 }
 
 async function handleComment(session, issueKey, request) {
@@ -454,6 +607,10 @@ async function handleArrive(session, issueKey, request) {
   const job = await getCachedJob(session.accountId, issueKey);
   if (!job) return errorResponse(404, NOT_YOUR_JOB);
 
+  if (job.visit) {
+    return errorResponse(409, 'This is a field visit: use End trip when you reach the customer.');
+  }
+
   const arrivedAt = new Date().toISOString();
   const distanceMeters = isValidCoordinate(job.latitude, job.longitude)
     ? haversineKm(location.value, job) * 1000
@@ -478,4 +635,51 @@ async function handleArrive(session, issueKey, request) {
   ]);
 
   return jsonResponse(200, { arrivedAt, distanceMeters: distanceMeters == null ? null : Math.round(distanceMeters) });
+}
+
+/**
+ * Start trip / End trip on a field visit. The reading is checked and
+ * recorded by lib/trip-capture.js, which reads the visit fresh from Jira
+ * (not from the job cache) and runs the transition as the app.
+ *
+ * Location is recorded at these two moments only: the reading is not added
+ * to the technician's location trail.
+ */
+async function handleTrip(session, issueKey, request, action) {
+  const body = parseJsonBody(request);
+  if (!body.ok) return errorResponse(400, 'Send a JSON body.');
+
+  const location = validateLocation(body.data);
+  if (!location.ok) return errorResponse(400, location.error);
+
+  const number = (value) => (value == null || value === '' ? null : Number(value));
+  const result = await captureTrip({
+    accountId: session.accountId,
+    issueKey,
+    action,
+    reading: location.value,
+    device: {
+      deviceTime: number(body.data.timestamp),
+      altitude: number(body.data.altitude),
+      altitudeAccuracy: number(body.data.altitudeAccuracy),
+      heading: number(body.data.heading),
+      speed: number(body.data.speed),
+      userAgent: getHeader(request.headers, 'user-agent')
+    }
+  });
+
+  // Reaching the customer makes this visit the technician's current job,
+  // as "I've arrived" does for plain jobs.
+  if (result.status === 200 && action === 'end') {
+    try {
+      const job = await getCachedJob(session.accountId, issueKey);
+      await updateTechnicianStatus(session, {
+        currentJob: { key: issueKey, summary: job?.summary || issueKey, arrivedAt: result.body.recordedAt }
+      });
+    } catch (error) {
+      console.error(`Saving the current job after ${TRIP_LABELS[action]} on ${issueKey} failed:`, error.message);
+    }
+  }
+
+  return jsonResponse(result.status, result.body);
 }

@@ -15,7 +15,7 @@
 // comes first (then the issue key), so the list never jumps around. Drive
 // and arrival estimates are then worked out along the chosen order.
 
-import { planRoute, withTravel } from './route.js';
+import { planRoute, TRAFFIC_AS_NOW, withTravel } from './route.js';
 import { priorityRank, urgencyRank } from './ranking.js';
 import { earliestSlaDue } from './sla.js';
 
@@ -68,11 +68,13 @@ const SORT_CHAINS = {
 /**
  * Order a technician's jobs. `order` is one of JOB_ORDERS (anything else
  * means "route"). Returns a new array; each job gets `order` (1-based) and
- * the drive estimates described in lib/route.js.
+ * the drive estimates described in lib/route.js. `traffic` times each leg
+ * for when it is driven (lib/traffic.js trafficScale); it changes the best
+ * route and every order's arrival times, never the other orders themselves.
  */
-export function orderJobs(jobs, origin, order, settings, now = new Date(), travelMatrix = null) {
+export function orderJobs(jobs, origin, order, settings, now = new Date(), travelMatrix = null, traffic = TRAFFIC_AS_NOW) {
   if (!isJobOrder(order) || order === 'route') {
-    return planRoute(jobs, origin, settings, now, travelMatrix);
+    return planRoute(jobs, origin, settings, now, travelMatrix, traffic);
   }
 
   const comparators = SORT_CHAINS[order].map((measure) => MEASURES[measure](now.getTime()));
@@ -85,5 +87,5 @@ export function orderJobs(jobs, origin, order, settings, now = new Date(), trave
     return 0;
   });
 
-  return withTravel(sorted, origin, settings, travelMatrix);
+  return withTravel(sorted, origin, settings, travelMatrix, traffic);
 }

@@ -2,7 +2,8 @@
 // never has to search Jira when it opens or refreshes.
 //
 // How it stays current:
-//   - Jira events (issue created / updated / assigned / deleted in DIST) call
+//   - Jira events (issue created / updated / assigned / deleted in any
+//     configured space, src/spaces.js) call
 //     handleIssueEvent, which re-reads that one issue and moves it onto, off,
 //     or between technicians' lists. See the `trigger` module in manifest.yml.
 //   - Once a day per technician (JOB_RESYNC_HOURS), or the first time they
@@ -21,6 +22,9 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 import { getOpenJobsFor, getProjectIssue } from './jira.js';
 import { locateTickets } from './geo.js';
+import { syncSiteCoordinates } from './visit-jira.js';
+import { tripFor } from './lib/trip-capture.js';
+import { visitSpaceFor } from './field-visit-config.js';
 import { JOB_RESYNC_HOURS } from './config.js';
 
 // Addresses geocoded while rebuilding a list (sequential Geoapify calls).
@@ -37,7 +41,8 @@ const metaKey = (accountId) => `jobsmeta:${accountId}`;
 // to JOB_RESYNC_HOURS for the new fields to appear.
 // 3: rebuilt after geocoding moved to PIN-checked Geoapify + Ola Maps.
 // 4: jobs carry locationPrecision.
-const JOB_SCHEMA = 4;
+// 5: jobs from every space; field visits carry their trip step.
+const JOB_SCHEMA = 5;
 
 // Fields that matter to the technician. A change in any of them bumps the
 // list version, so the phone reloads its list; edits to anything else (for
@@ -45,7 +50,8 @@ const JOB_SCHEMA = 4;
 const VISIBLE_FIELDS = [
   'summary', 'description', 'address', 'formattedAddress', 'priority',
   'urgency', 'requestType', 'status', 'statusCategory', 'dueDate', 'created',
-  'customer', 'slas', 'latitude', 'longitude', 'locationPrecision', 'locationStatus'
+  'customer', 'slas', 'latitude', 'longitude', 'locationPrecision', 'locationStatus',
+  'trip'
 ];
 
 /** True when a ticket belongs on its assignee's job list. */
@@ -53,10 +59,34 @@ function isOpenAssignedJob(ticket) {
   return Boolean(ticket?.assignee?.accountId && ticket.address && ticket.statusCategory !== 'done');
 }
 
+/**
+ * Where the technician goes. For a field visit with Site Coordinates set,
+ * that point: it is what End trip measures the 50 m to. Otherwise the
+ * geocoded address.
+ */
+function jobLocation(ticket) {
+  if (ticket.siteCoordinates) {
+    return {
+      latitude: ticket.siteCoordinates.latitude,
+      longitude: ticket.siteCoordinates.longitude,
+      locationPrecision: 'exact',
+      locationStatus: 'Geocoded'
+    };
+  }
+  return {
+    latitude: ticket.latitude ?? null,
+    longitude: ticket.longitude ?? null,
+    locationPrecision: ticket.locationPrecision ?? null,
+    locationStatus: ticket.locationStatus
+  };
+}
+
 /** The job fields stored and sent to the technician app. */
 function toJob(ticket) {
   return {
     key: ticket.key,
+    space: ticket.space ?? null,
+    projectId: ticket.projectId ?? null,
     summary: ticket.summary,
     description: ticket.description || '',
     address: ticket.address,
@@ -65,16 +95,19 @@ function toJob(ticket) {
     urgency: ticket.urgency ?? null,
     requestType: ticket.requestType ?? null,
     status: ticket.status,
+    statusId: ticket.statusId ?? null,
     statusCategory: ticket.statusCategory,
     dueDate: ticket.dueDate,
     created: ticket.created ?? null,
     customer: ticket.customer ?? null,
     // See lib/sla.js: absolute due times, so they stay right in the cache.
     slas: ticket.slas || [],
-    latitude: ticket.latitude ?? null,
-    longitude: ticket.longitude ?? null,
-    locationPrecision: ticket.locationPrecision ?? null,
-    locationStatus: ticket.locationStatus
+    ...jobLocation(ticket),
+    // Field visits: true, and the trip the technician can record next
+    // ({ action: 'start' | 'end', thresholds }) or null.
+    visit: visitSpaceFor(ticket.projectId) !== null,
+    trip: tripFor(ticket),
+    tripStartedAt: ticket.tripStartedAt ?? null
   };
 }
 
@@ -118,7 +151,7 @@ async function readCachedJobs(accountId) {
 /** Rebuild one technician's list from a Jira search. Returns the new meta. */
 async function syncJobs(accountId) {
   const tickets = (await getOpenJobsFor(accountId)).filter(isOpenAssignedJob);
-  const jobs = (await locateTickets(tickets, SYNC_GEOCODE_LIMIT)).map(toJob);
+  const jobs = (await syncSiteCoordinates(await locateTickets(tickets, SYNC_GEOCODE_LIMIT))).map(toJob);
   const cached = await readCachedJobs(accountId);
 
   const freshKeys = new Set(jobs.map((job) => job.key));
@@ -204,7 +237,7 @@ export async function refreshJob(issueKey) {
     return null;
   }
 
-  const [located] = await locateTickets([ticket], 1);
+  const [located] = await syncSiteCoordinates(await locateTickets([ticket], 1));
   const job = toJob(located);
   const before = previousOwner === owner ? await kvs.get(jobKey(owner, issueKey)) : null;
 
@@ -225,7 +258,7 @@ async function removeJob(issueKey) {
   await bumpVersion(owner);
 }
 
-/** Forge trigger entry point for Jira issue events in PROJECT_KEY. */
+/** Forge trigger entry point for Jira issue events in a configured space. */
 export async function handleIssueEvent(event) {
   const issueKey = event?.issue?.key;
   if (!issueKey) return;

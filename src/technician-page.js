@@ -9,6 +9,15 @@
 //   arrived" (or accept the automatic arrival prompt) → notes / status →
 //   Complete job → next job → End my day.
 //
+// How the page looks: the day is drawn as one Jira parent issue, "Today",
+// and each job is a child issue under it. The parent's progress bar fills
+// green with the share of jobs done, and the percentage is the largest
+// figure on the page, so one glance says how the day stands. SLA risk is
+// said in words: a red line under the bar and on each job's row. The job in hand is the one opened
+// row, with the one filled button that moves the day forward. The visual
+// language is the Atlassian Design System (colours, lozenges, status
+// icons), so the page feels like part of Jira.
+//
 // Keeping load low:
 //   - GPS fixes are thinned on the phone (a point every 30 m or 2 minutes)
 //     and sent in batches: every 2 minutes while moving, every 10 minutes
@@ -25,140 +34,294 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#0C66E4">
-<title>Field jobs</title>
+<meta name="theme-color" content="#FFFFFF">
+<title>Today · Field jobs</title>
 <style>
+  /* Atlassian Design System colours (light theme), named for their job.
+     Light, high-contrast and large: the page is read outdoors, often in a
+     one-second glance from a bike or dash mount. System fonts only: the
+     Content-Security-Policy allows no web fonts. */
   :root {
-    --text: #172B4D; --subtle: #626F86; --border: #DFE1E6; --bg: #F7F8F9;
-    --card: #FFFFFF; --brand: #0C66E4; --brand-bg: #E9F2FF; --danger: #AE2E24;
-    --danger-bg: #FFECEB; --ok: #216E4E; --ok-bg: #DCFFF1; --warn-bg: #FFF7D6;
+    --text: #172B4D; --text-subtle: #44546F; --text-subtlest: #626F86;
+    --surface: #FFFFFF; --surface-sunken: #F7F8F9; --border: #DCDFE4; --border-input: #8590A2;
+    --brand: #0C66E4; --brand-hover: #0055CC; --brand-pressed: #09326C; --selected: #E9F2FF;
+    --success: #22A06B; --success-text: #216E4E; --success-bg: #DCFFF1; --success-loz: #BAF3DB;
+    --danger: #C9372C; --danger-text: #AE2E24; --danger-bg: #FFECEB; --danger-loz: #FFD5D2;
+    --warning: #E2B203; --warning-text: #A54800; --warning-bg: #FFF7D6; --warning-loz: #F8E6A0; --warning-loz-text: #7F5F01;
+    --neutral: #DCDFE4; --neutral-hover: #091E420F; --neutral-pressed: #091E4224;
+    --focus: #388BFF;
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
-         color: var(--text); background: var(--bg); font-size: 15px; line-height: 1.4; }
-  header { background: var(--card); border-bottom: 1px solid var(--border); padding: 12px 16px;
-           position: sticky; top: 0; z-index: 5; }
-  header h1 { font-size: 18px; margin: 0; }
-  header p { margin: 2px 0 0; color: var(--subtle); font-size: 13px; }
-  main { max-width: 720px; margin: 0 auto; padding: 16px; padding-bottom: 40px; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .spacer { flex: 1; }
-  .banner { border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; background: var(--brand-bg); }
-  .banner.ok { background: var(--ok-bg); color: var(--ok); }
-  .banner.error { background: var(--danger-bg); color: var(--danger); }
-  .banner.warn { background: var(--warn-bg); }
-  button, .button { font: inherit; border: 1px solid var(--border); background: var(--card);
-         color: var(--text); border-radius: 6px; padding: 9px 14px; cursor: pointer;
-         text-decoration: none; display: inline-block; text-align: center; }
-  button.primary, .button.primary { background: var(--brand); border-color: var(--brand); color: #fff; }
-  button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
-  button.big { padding: 13px 20px; font-size: 16px; font-weight: 600; }
-  button.link { border: none; background: none; color: var(--brand); padding: 6px; }
-  button:disabled { opacity: .6; cursor: default; }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-          padding: 14px; margin-bottom: 12px; }
-  .card.center { text-align: center; padding: 28px 18px; }
-  .card.active { border: 2px solid var(--ok); }
-  .card.duty.on { border-left: 5px solid var(--ok); }
-  .card h2 { font-size: 16px; margin: 6px 0 4px; }
-  .meta { color: var(--subtle); font-size: 13px; }
-  .key { font-weight: 700; }
-  .order { display: inline-flex; width: 26px; height: 26px; border-radius: 50%; align-items: center;
-           justify-content: center; background: var(--brand); color: #fff; font-weight: 700; font-size: 13px; }
-  .pill { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 4px;
-          padding: 1px 6px; background: #DFE1E6; }
-  .pill.urgent { background: var(--danger-bg); color: var(--danger); }
-  .pill.ok { background: var(--ok-bg); color: var(--ok); }
-  .eta { font-weight: 600; color: var(--brand); margin-top: 6px; }
-  .actions { margin-top: 10px; }
-  .actions > * { flex: 1 1 auto; }
-  .toolbar { margin: 18px 0 8px; }
-  .sheet { position: fixed; inset: 0; background: rgba(9, 30, 66, .54); display: flex;
-           align-items: flex-end; justify-content: center; z-index: 10; }
-  .sheet-body { background: var(--card); width: 100%; max-width: 720px; border-radius: 14px 14px 0 0;
-                padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); max-height: 90vh; overflow: auto; }
-  .sheet-body h2 { margin: 0 0 4px; font-size: 18px; }
-  select, textarea { font: inherit; width: 100%; padding: 10px; border: 1px solid var(--border);
-          border-radius: 6px; margin: 6px 0; background: #fff; color: var(--text); }
-  textarea { min-height: 90px; resize: vertical; }
-  label.check { display: flex; gap: 8px; align-items: center; font-size: 14px; margin: 6px 0 12px; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; font: 16px/1.45 ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, sans-serif;
+         color: var(--text); background: var(--surface); caret-color: var(--brand); }
+  ::selection { background: #CCE0FF; color: var(--text); }
   .hidden { display: none !important; }
-  .muted-list { color: var(--subtle); font-size: 13px; text-align: center; padding: 18px; }
-  .pill.warn { background: var(--warn-bg); color: #7F5F01; }
-  .orderbar { margin: 0 0 4px; flex-wrap: nowrap; }
-  .orderbar label { white-space: nowrap; }
-  .orderbar select { width: auto; flex: 1; min-width: 0; margin: 0; }
-  .order-hint { margin: 0 0 10px; }
-  .sla { margin-top: 6px; font-size: 13px; font-weight: 600; }
-  .sla.ok { color: var(--ok); }
-  .sla.warn { color: #A54800; }
-  .sla.bad { color: var(--danger); }
-  .sla.paused { color: var(--subtle); }
-  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 10px 0 0; font-size: 14px; }
-  .facts dt { color: var(--subtle); }
+  .num { font-variant-numeric: tabular-nums; }
+  h1, h2, h3, p { margin: 0; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+
+  .wrap { max-width: 600px; margin: 0 auto; padding: 0 20px; }
+
+  /* ── Duty line: on duty or not, and whether location is being shared ── */
+  .duty-line { display: flex; align-items: center; gap: 8px; min-height: 52px; font-size: 14px; color: var(--text-subtlest); white-space: nowrap; }
+  .duty-line #dutyMeta { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .duty-line .btn { min-height: 48px; font-size: 14px; }
+  .duty-line .state { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-weight: 600; }
+  .duty-line .dot { width: 10px; height: 10px; border-radius: 50%; background: #8590A2; flex: none; }
+  .duty-line.on .dot { background: var(--success); box-shadow: 0 0 0 3px var(--success-bg); }
+  .duty-line.on .state { color: var(--success-text); }
+  .duty-line.offline .dot { background: var(--warning); box-shadow: 0 0 0 3px var(--warning-bg); }
+  .duty-line.offline .state { color: var(--warning-text); }
+  .duty-line .spacer { flex: 1; }
+  .duty-line .who { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+  @media (max-width: 380px) { .duty-line .who { display: none; } }
+
+  /* ── Buttons (ADS: primary, default, subtle) ──────────────────────────── */
+  .btn { font: inherit; font-size: 16px; font-weight: 600; min-height: 48px; padding: 0 18px; border-radius: 6px; border: 0;
+         display: inline-flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; text-decoration: none;
+         background: var(--neutral-hover); color: var(--text); transition: background-color .15s; -webkit-tap-highlight-color: transparent; }
+  .btn:hover { background: var(--neutral-pressed); }
+  .btn.primary { background: var(--brand); color: #fff; }
+  .btn.primary:hover { background: var(--brand-hover); }
+  .btn.primary:active { background: var(--brand-pressed); }
+  .btn.subtle { background: none; color: var(--text-subtle); padding: 0 10px; }
+  .btn.subtle:hover { background: var(--neutral-hover); }
+  .btn.link { background: none; color: var(--brand); padding: 0 6px; }
+  .btn.wide { width: 100%; min-height: 56px; font-size: 17px; }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn svg { width: 20px; height: 20px; flex: none; }
+  .icon-btn { width: 48px; padding: 0; background: none; color: var(--text-subtle); }
+
+  /* ── Messages (ADS section message: a tinted panel with a leading icon) ── */
+  .flag { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 12px; padding: 12px 14px; border-radius: 6px;
+          font-size: 15px; background: var(--selected); color: var(--text); }
+  .flag svg { width: 20px; height: 20px; flex: none; margin-top: 1px; color: var(--brand); }
+  .flag.ok { background: var(--success-bg); } .flag.ok svg { color: var(--success); }
+  .flag.warn { background: var(--warning-bg); } .flag.warn svg { color: var(--warning-text); }
+  .flag.error { background: var(--danger-bg); } .flag.error svg { color: var(--danger); }
+
+  /* ── Today: the parent issue ──────────────────────────────────────────── */
+  .day { padding: 6px 0 22px; }
+  /* Breadcrumb, as on a Jira issue: the project, then this day. */
+  .day .crumb { font-size: 14px; color: var(--text-subtlest); margin-bottom: 2px; }
+  .day .crumb:empty { display: none; }
+  .day .title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+  .day h1 { font-size: 28px; line-height: 1.15; font-weight: 650; letter-spacing: -0.01em; text-wrap: balance; }
+  .score { display: flex; align-items: baseline; gap: 8px; margin-top: 16px; color: var(--text-subtlest); font-size: 16px; }
+  .score b { font-size: 44px; line-height: 1; font-weight: 700; color: var(--text); letter-spacing: -0.02em; }
+
+  .score b small { font-size: 24px; font-weight: 700; margin-left: 1px; }
+  .score b.complete { color: var(--success-text); }
+
+  /* The bar: Jira's child-issue progress bar, one continuous track that
+     fills green as a share of the day's jobs. Closing a job pushes the
+     fill forward; the first draw after loading does not animate. */
+  .bar { height: 12px; margin-top: 12px; border-radius: 6px; background: var(--neutral); overflow: hidden; }
+  .bar .fill { display: block; height: 100%; width: 0; border-radius: 6px; background: var(--success);
+               transition: width .9s var(--ease-out); }
+  .bar.instant .fill { transition: none; }
+  .caption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin-top: 8px; font-size: 14px; color: var(--text-subtlest); }
+  .caption span { white-space: nowrap; }
+  .caption #captionLeft { color: var(--text); font-size: 15px; }
+  .caption-late { margin-top: 2px; font-size: 14px; color: var(--danger-text); font-weight: 600; }
+  .caption-late:empty { display: none; }
+  .caption b { color: var(--text); font-weight: 600; }
+  .start { margin-top: 20px; }
+  .start p { font-size: 14px; color: var(--text-subtlest); margin-top: 8px; }
+
+  /* ── Child issues ─────────────────────────────────────────────────────── */
+  .list-head { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+  .list-head h2 { font-size: 14px; font-weight: 700; color: var(--text-subtlest); }
+  .list-head .spacer { flex: 1; }
+  .select { font: inherit; font-size: 15px; font-weight: 600; color: var(--text); min-height: 48px; padding: 0 32px 0 10px;
+            border: 1px solid var(--border-input); border-radius: 4px; background-color: var(--surface-sunken);
+            -webkit-appearance: none; appearance: none;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8.3 10.3a1 1 0 0 1 1.4 0L12 12.6l2.3-2.3a1 1 0 1 1 1.4 1.4l-3 3a1 1 0 0 1-1.4 0l-3-3a1 1 0 0 1 0-1.4z' fill='%2344546F'/%3E%3C/svg%3E");
+            background-repeat: no-repeat; background-position: right 6px center; background-size: 22px; }
+  .order-hint { font-size: 14px; color: var(--text-subtlest); margin: 8px 0 0; }
+  .order-hint:empty { display: none; }
+
+  .children { list-style: none; margin: 10px -20px 0; padding: 0; }
+  .child { display: grid; grid-template-columns: 22px 1fr auto; column-gap: 12px; align-items: center;
+           padding: 14px 20px; border-top: 1px solid #EBECF0; }
+  .children > .child:first-child { border-top: 0; }
+  .child .icon { width: 22px; height: 22px; align-self: start; margin-top: 1px; }
+  .child .main { min-width: 0; }
+  .child .title { display: block; width: 100%; text-align: left; font: inherit; font-size: 16px; font-weight: 600; color: var(--text);
+                  background: none; border: 0; padding: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .child .meta { font-size: 14px; color: var(--text-subtlest); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .child .meta.notes { white-space: normal; }
+  .child .measure { font-size: 16px; font-weight: 700; text-align: right; align-self: start; padding-left: 4px; white-space: nowrap; }
+  .tone-bad { color: var(--danger-text); font-weight: 600; }
+  .tone-warn { color: var(--warning-text); font-weight: 600; }
+  .tone-muted { color: var(--text-subtlest); font-weight: 500; }
+  .tone-now { color: var(--brand); }
+
+  .child.is-done .title { color: var(--text-subtlest); font-weight: 500; cursor: default; }
+  .child.is-done .measure { color: var(--text-subtlest); font-weight: 500; }
+  .done-group { border-top: 1px solid #EBECF0; }
+  .done-group summary { display: grid; grid-template-columns: 22px 1fr auto; column-gap: 12px; align-items: center;
+                        padding: 14px 20px; min-height: 52px; cursor: pointer; list-style: none; color: var(--text-subtle); font-weight: 600; }
+  .done-group summary::-webkit-details-marker { display: none; }
+  .done-group summary .chev { width: 20px; height: 20px; transition: transform .2s var(--ease-out); color: var(--text-subtlest); }
+  .done-group[open] summary .chev { transform: rotate(180deg); }
+  .children > .done-group:first-child { border-top: 0; }
+
+  /* The job in hand: opened, tinted, with the buttons that move the day. */
+  .child.open { background: var(--selected); border-top-color: transparent; padding-top: 18px; padding-bottom: 18px; }
+  .child.open + .child { border-top-color: transparent; }
+  .child.open .title { font-size: 19px; line-height: 1.3; white-space: normal; }
+  .child.open .meta { white-space: normal; color: var(--text-subtle); }
+  .child.open .measure { font-size: 19px; }
+  .child .more { grid-column: 2 / 4; }
+  .lozenges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .loz { font-size: 12px; font-weight: 700; line-height: 20px; text-transform: uppercase; padding: 0 6px; border-radius: 3px;
+         background: var(--neutral); color: var(--text-subtle); white-space: nowrap; }
+  .loz.bad { background: var(--danger-loz); color: var(--danger-text); }
+  .loz.warn { background: var(--warning-loz); color: var(--warning-loz-text); }
+  .loz.ok { background: var(--success-loz); color: var(--success-text); }
+  .loz.blue { background: #CCE0FF; color: #0055CC; }
+  .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .row-actions .btn.primary { flex: 1 1 60%; }
+  .row-actions .btn:not(.primary):not(.link) { background: var(--surface); box-shadow: inset 0 0 0 1px #B7B9BE; }
+  .row-actions .btn:not(.primary):not(.link):hover { background: var(--surface-sunken); }
+  @media (min-width: 640px) { .row-actions .btn.primary { flex: 0 1 auto; min-width: 220px; } }
+
+  .empty { padding: 24px 20px 8px; color: var(--text-subtle); font-size: 16px; list-style: none; }
+  .empty b { display: block; font-size: 18px; color: var(--text); margin-bottom: 4px; }
+
+  .end { margin-top: 28px; padding: 18px 0 40px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 12px; }
+  .end p { font-size: 14px; color: var(--text-subtlest); flex: 1; }
+
+  /* ── Signed out ───────────────────────────────────────────────────────── */
+  .signin { padding: 24px 0 48px; }
+  .signin h1 { font-size: 28px; line-height: 1.15; font-weight: 650; }
+  .signin .bar { margin: 20px 0 22px; }
+  .signin p { color: var(--text-subtle); margin-bottom: 20px; max-width: 34em; }
+  .signin .setup { font-size: 14px; color: var(--text-subtlest); margin-top: 16px; overflow-wrap: anywhere; }
+
+  /* ── Sheet: job details and short forms, rising from the bottom ───────── */
+  .sheet { position: fixed; inset: 0; background: rgba(9, 30, 66, .54); display: flex; align-items: flex-end; justify-content: center; z-index: 10; }
+  .sheet-body { background: var(--surface); width: 100%; max-width: 600px; border-radius: 12px 12px 0 0; max-height: 92vh; overflow: auto;
+                padding: 8px 20px calc(20px + env(safe-area-inset-bottom)); box-shadow: 0 -8px 24px -4px rgba(9, 30, 66, .25);
+                animation: rise .28s var(--ease-out) both; overscroll-behavior: contain; }
+  @keyframes rise { from { transform: translateY(24px); opacity: .4; } to { transform: none; opacity: 1; } }
+  .grip { width: 36px; height: 4px; border-radius: 2px; background: #B7B9BE; margin: 0 auto 14px; }
+  .sheet-head { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--text-subtlest); }
+  .sheet-head .key { color: var(--brand); font-weight: 600; }
+  .sheet-body h2 { font-size: 22px; line-height: 1.25; font-weight: 650; margin: 6px 0 4px; text-wrap: balance; }
+  .sheet-text { font-size: 15px; color: var(--text-subtle); }
+  .sheet-text:empty { display: none; }
+  .sheet-text.error { color: var(--danger-text); font-weight: 600; }
+  .sheet-body h3 { font-size: 14px; font-weight: 700; color: var(--text-subtlest); margin: 20px 0 6px; }
+  .sheet .row-actions { margin-top: 20px; }
+  .sheet .row-actions .btn { flex: 1 1 auto; }
+  .desc { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; margin: 14px 0 0; max-width: 70ch; }
+  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 16px 0 0; padding: 14px 16px;
+           font-size: 15px; border: 1px solid var(--border); border-radius: 6px; }
+  .facts dt { color: var(--text-subtlest); }
   .facts dd { margin: 0; overflow-wrap: anywhere; }
-  .sheet-body h3 { font-size: 14px; margin: 16px 0 4px; }
-  .desc { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 6px;
-          padding: 10px; font-size: 14px; margin: 0; }
+  .facts a { color: var(--brand); text-underline-offset: 3px; }
+  .field { display: block; margin-top: 14px; font-size: 14px; font-weight: 600; color: var(--text-subtle); }
+  .field select, .field textarea { display: block; width: 100%; margin-top: 6px; font: inherit; font-size: 16px; font-weight: 400; color: var(--text);
+                                   padding: 10px 12px; border: 1px solid var(--border-input); border-radius: 4px; background-color: var(--surface-sunken); }
+  .field select { min-height: 48px; }
+  .field textarea { min-height: 112px; resize: vertical; }
+  .field select:focus, .field textarea:focus { outline: none; border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); background-color: var(--surface); }
+  .check { display: flex; gap: 10px; align-items: center; min-height: 48px; margin-top: 6px; font-size: 15px; color: var(--text); }
+  .check input { width: 20px; height: 20px; accent-color: var(--brand); }
+  .field input { display: block; width: 100%; margin-top: 6px; font: inherit; font-size: 16px; font-weight: 400; color: var(--text); min-height: 48px;
+                 padding: 10px 12px; border: 1px solid var(--border-input); border-radius: 4px; background-color: var(--surface-sunken); }
+  .field input:focus { outline: none; border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); background-color: var(--surface); }
+  .field .req-mark { color: var(--danger-text); }
+  .field .hint { display: block; font-weight: 400; color: var(--text-subtlest); margin-top: 2px; }
+  .field.missing input, .field.missing select, .field.missing textarea { border-color: var(--danger); }
+  fieldset.field { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
+  fieldset.field legend { padding: 0; }
+  .choices { display: flex; flex-wrap: wrap; gap: 0 18px; }
+  /* What a transition checks besides its fields: photos, forms. */
+  .needs { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; }
+  .needs li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 14px; }
+  .needs li + li { border-top: 1px solid var(--border); }
+  .needs .what { flex: 1 1 12em; font-size: 15px; }
+  .needs .what small { display: block; color: var(--text-subtlest); font-size: 13px; }
+  .needs .btn { min-height: 44px; font-size: 15px; }
+  .btn.plain { background: var(--neutral); color: var(--text); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sheet-body { animation: none; }
+    .bar .fill { transition: none; }
+    .btn, .done-group summary .chev { transition: none; }
+  }
+  @media (min-width: 640px) {
+    .children { margin-left: 0; margin-right: 0; }
+    .child, .done-group summary { padding-left: 16px; padding-right: 16px; }
+    .child.open { border-radius: 8px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <div class="row">
-    <div>
-      <h1>Field jobs</h1>
-      <p id="who">Field service technician app</p>
-    </div>
+<div class="wrap">
+  <header id="dutyLine" class="duty-line">
+    <span class="state"><span class="dot" aria-hidden="true"></span><span id="dutyText">Field jobs</span></span>
+    <span id="dutyMeta" class="num"></span>
     <span class="spacer"></span>
-    <button id="signOut" class="link hidden" type="button">Sign out</button>
-  </div>
-</header>
+    <span id="who" class="who"></span>
+    <button id="signOut" class="btn subtle hidden" type="button">Sign out</button>
+  </header>
 
-<main>
-  <div id="banner" class="banner hidden" role="status"></div>
+  <main>
+    <div id="banner" class="flag hidden" role="status" aria-live="polite"></div>
 
-  <section id="signedOut" class="hidden">
-    <div class="card center">
-      <h2>Sign in to see your jobs</h2>
-      <p class="meta">Use your Atlassian account, the same one you use for Jira.</p>
-      <button id="signIn" class="primary big" type="button">Sign in with Atlassian</button>
-      <p id="setupHelp" class="meta hidden"></p>
-    </div>
-  </section>
+    <section id="signedOut" class="signin hidden">
+      <h1>Your day, one job at a time</h1>
+      <div class="bar" aria-hidden="true"></div>
+      <p>Sign in with your Atlassian account, the same one you use for Jira. You will see the jobs assigned to you, in the order that suits your day.</p>
+      <button id="signIn" class="btn primary wide" type="button">Sign in with Atlassian</button>
+      <p id="setupHelp" class="setup hidden"></p>
+    </section>
 
-  <section id="signedIn" class="hidden">
-    <div id="dutyCard" class="card duty">
-      <div class="row">
-        <div>
-          <strong id="dutyTitle">Off duty</strong>
-          <div id="dutyMeta" class="meta">Start your day to share your location and plan your route.</div>
+    <section id="signedIn" class="hidden">
+      <div class="day">
+        <p id="dayCrumb" class="crumb"></p>
+        <div class="title-row"><h1 id="dayTitle">Today</h1></div>
+        <div class="score"><b id="donePercent" class="num">0</b><span id="doneLabel">jobs done</span></div>
+        <div id="dayBar" class="bar instant" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span class="fill"></span></div>
+        <div class="caption"><span id="captionLeft" class="num"></span><span id="captionRight" class="num"></span></div>
+        <p id="captionLate" class="caption-late" role="status"></p>
+        <div id="startBox" class="start hidden">
+          <button id="startDay" class="btn primary wide" type="button">Start my day</button>
+          <p>Shares your location while this page is open, and plans your route from where you are.</p>
         </div>
-        <span class="spacer"></span>
-        <button id="dutyButton" class="primary big" type="button">Start my day</button>
       </div>
-      <p id="dutyHint" class="meta hidden">Keep this screen open while you work. Location sharing pauses if you lock the phone or switch apps.</p>
-    </div>
 
-    <div class="row toolbar">
-      <strong id="jobsTitle">Your jobs</strong>
-      <span class="spacer"></span>
-      <button id="refresh" type="button">Refresh</button>
-    </div>
-    <div class="row orderbar">
-      <label for="order" class="meta">Work order</label>
-      <select id="order" aria-describedby="orderHint">
-        <option value="route">Best route</option>
-      </select>
-    </div>
-    <p id="orderHint" class="meta order-hint"></p>
-    <div id="jobs"><div class="muted-list">Loading your jobs…</div></div>
-  </section>
-</main>
+      <div class="list-head">
+        <h2 id="jobsHeading">Jobs</h2>
+        <span class="spacer"></span>
+        <select id="order" class="select" aria-label="Order jobs by" aria-describedby="orderHint">
+          <option value="route">Best route</option>
+        </select>
+        <button id="refresh" class="btn icon-btn" type="button" aria-label="Refresh jobs" title="Refresh jobs"></button>
+      </div>
+      <p id="orderHint" class="order-hint"></p>
+      <ol id="jobs" class="children" aria-labelledby="jobsHeading"><li class="empty">Loading your jobs…</li></ol>
+
+      <div id="endBox" class="end hidden">
+        <p>Ending the day stops sharing your location.</p>
+        <button id="endDay" class="btn" type="button">End my day</button>
+      </div>
+    </section>
+  </main>
+</div>
 
 <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
   <div class="sheet-body">
+    <div class="grip" aria-hidden="true"></div>
+    <div id="sheetHead" class="sheet-head"></div>
     <h2 id="sheetTitle"></h2>
-    <p id="sheetText" class="meta"></p>
+    <p id="sheetText" class="sheet-text"></p>
     <div id="sheetContent"></div>
   </div>
 </div>
@@ -182,15 +345,10 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var RECHECK_AFTER_MS = 30000;        // ...or just check for changes after this long
   var SLA_SOON_MS = 2 * 3600000;       // an SLA with less than this left shows amber
   var RERENDER_MS = 60000;             // keep SLA countdowns current
+  var DONE_ROWS_SHOWN = 0;             // done jobs always fold into one "N done today" row
 
-  // What each work order means, shown under the picker.
-  var ORDER_HINTS = {
-    route: 'By address only: the least total driving for the whole day.',
-    sla: 'The request whose SLA runs out first comes first. Equal ones: oldest request first.',
-    priority: 'Highest priority first. Equal ones: the SLA that runs out first.',
-    urgency: 'Most urgent first, as set on the request. Equal ones: oldest request first.',
-    due: 'Earliest due date first. Requests with no due date come last.'
-  };
+  // Red and amber mean one thing on this page: an SLA at risk. Priority and
+  // urgency are shown as plain words so a glance at red reads as "late".
 
   var STORE = {
     session: 'fs_session', nonce: 'fs_nonce', pending: 'fs_pending_points',
@@ -200,11 +358,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var base = location.origin + location.pathname.replace(/\/+$/, '');
 
   var state = {
-    token: null, me: null, onDuty: false, jobs: [], version: null, plannedAt: null,
+    token: null, me: null, onDuty: false, jobs: [], done: [], version: null, plannedAt: null,
+    onSiteMinutes: null, arrivedAt: null, loaded: false, barDrawn: false,
     order: 'route', orders: [],
     watchId: null, lastFix: null, lastKept: null, moving: false,
     pending: [], lastSentAt: 0, sending: false, offline: false,
-    wakeLock: null, nearCounts: {}, activeKey: null, hiddenAt: 0, sheetOpen: false
+    wakeLock: null, nearCounts: {}, activeKey: null, hiddenAt: 0, sheetOpen: false, sheetReturn: null
   };
 
   // ── Small helpers ─────────────────────────────────────────────────────
@@ -234,8 +393,58 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   function show(node, visible) { node.classList.toggle('hidden', !visible); }
 
+  // ── Icons: drawn here as SVG paths (24 × 24), one consistent style ──────
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var ICONS = {
+    // A filled circle with a tick: a done child issue.
+    done: [['circle', { cx: 12, cy: 12, r: 11, fill: '#22A06B' }],
+           ['path', { d: 'M7.5 12.3l3 3 6-6.3', fill: 'none', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]],
+    // A grey ring: still to do.
+    todo: [['circle', { cx: 12, cy: 12, r: 9.5, fill: 'none', stroke: '#8590A2', 'stroke-width': 2.5 }]],
+    // A thick blue ring: the job in hand.
+    next: [['circle', { cx: 12, cy: 12, r: 8, fill: '#fff', stroke: '#0C66E4', 'stroke-width': 6 }]],
+    // A blue disc with a white centre: on site, work in progress.
+    active: [['circle', { cx: 12, cy: 12, r: 11, fill: '#0C66E4' }], ['circle', { cx: 12, cy: 12, r: 4, fill: '#fff' }]],
+    navigate: [['path', { d: 'M20.5 3.5L3.8 10.6l7 2.6 2.6 7z', fill: 'currentColor', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linejoin': 'round' }]],
+    refresh: [['path', { d: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.2h-4.2', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]],
+    chevron: [['path', { d: 'M7 10l5 5 5-5', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]],
+    info: [['circle', { cx: 12, cy: 12, r: 10, fill: 'currentColor' }], ['path', { d: 'M12 11v6M12 7.5v.5', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round' }]],
+    success: [['circle', { cx: 12, cy: 12, r: 10, fill: 'currentColor' }], ['path', { d: 'M8 12.3l2.7 2.7 5.3-5.6', fill: 'none', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]],
+    warning: [['path', { d: 'M12 2.8L1.8 20.5h20.4z', fill: 'currentColor', 'stroke-linejoin': 'round' }], ['path', { d: 'M12 9.5v5M12 17.3v.4', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round' }]],
+    error: [['circle', { cx: 12, cy: 12, r: 10, fill: 'currentColor' }], ['path', { d: 'M12 7v6M12 16.5v.5', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round' }]]
+  };
+
+  function icon(name, className) {
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    if (className) svg.setAttribute('class', className);
+    (ICONS[name] || []).forEach(function (part) {
+      var shape = document.createElementNS(SVG_NS, part[0]);
+      Object.keys(part[1]).forEach(function (attr) { shape.setAttribute(attr, part[1][attr]); });
+      svg.appendChild(shape);
+    });
+    return svg;
+  }
+
+  // ── Dates and durations ───────────────────────────────────────────────
   function timeText(date) {
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  // "Wed 3 Dec", for the title of the day.
+  function todayText(date) {
+    return date.toLocaleDateString([], { weekday: 'short' }) + ' ' +
+      date.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  }
+
+  // A Jira due date ("2026-12-05") as "5 Dec", read as a local date.
+  function dayText(isoDate) {
+    var parts = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate || '');
+    if (!parts) return isoDate || '';
+    return new Date(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))
+      .toLocaleDateString([], { day: 'numeric', month: 'short' });
   }
 
   function dateTimeText(iso) {
@@ -273,11 +482,15 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     return typeof job.latitude === 'number' && typeof job.longitude === 'number';
   }
 
+  // ── Messages ──────────────────────────────────────────────────────────
   var bannerTimer = null;
+  var BANNER_ICONS = { ok: 'success', warn: 'warning', error: 'error' };
   function banner(kind, text, hideAfterMs) {
     var node = $('banner');
-    node.className = 'banner' + (kind ? ' ' + kind : '');
-    node.textContent = text;
+    clear(node);
+    node.className = 'flag' + (kind ? ' ' + kind : '');
+    if (text) node.appendChild(icon(BANNER_ICONS[kind] || 'info'));
+    node.appendChild(el('span', { textContent: text || '' }));
     show(node, Boolean(text));
     clearTimeout(bannerTimer);
     if (hideAfterMs) bannerTimer = setTimeout(function () { show(node, false); }, hideAfterMs);
@@ -300,7 +513,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
           signedOutLocally(data.error || 'Please sign in again.');
           throw new Error(data.error || 'Please sign in again.');
         }
-        if (!response.ok) throw new Error(data.error || 'Something went wrong (' + response.status + ').');
+        if (!response.ok) {
+          var failure = new Error(data.error || 'Something went wrong (' + response.status + ').');
+          failure.data = data;
+          throw failure;
+        }
         return data;
       });
     });
@@ -311,7 +528,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     setup: 'Sign-in is not set up yet. Ask your Jira admin to finish the app setup.',
     denied: 'Sign-in was cancelled.',
     wrong_site: 'Your Atlassian account does not have access to this company\'s Jira site.',
-    no_access: 'Your account is not set up as a technician on the field service project in Jira. Ask your Jira admin to make you assignable there.',
+    no_access: 'Your account is not set up as a technician in any field service space in Jira. Ask your Jira admin to make you assignable there.',
     expired: 'Sign-in took too long. Please try again.',
     failed: 'Sign-in failed. Please try again.',
     mismatch: 'Sign-in could not be confirmed on this device. Please try again.'
@@ -355,11 +572,13 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     stopTracking();
     state.token = null;
     state.me = null;
+    state.onDuty = false;
     write(localStorage, STORE.session, null);
     show($('signedIn'), false);
     show($('signOut'), false);
     show($('signedOut'), true);
-    $('who').textContent = 'Field service technician app';
+    $('who').textContent = '';
+    renderDuty();
     if (message) banner('warn', message);
   }
 
@@ -379,9 +598,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     state.token = read(localStorage, STORE.session);
     state.activeKey = read(localStorage, STORE.active);
     try { state.pending = JSON.parse(read(localStorage, STORE.pending) || '[]'); } catch (e) { state.pending = []; }
+    $('refresh').appendChild(icon('refresh'));
 
     if (!state.token) {
       show($('signedOut'), true);
+      renderDuty();
       return;
     }
 
@@ -401,6 +622,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         startTracking();
       }
       renderDuty();
+      renderAll();
       return loadJobs();
     }).catch(function (error) {
       if (state.token) banner('error', error.message);
@@ -439,7 +661,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function startDay() {
-    var button = $('dutyButton');
+    var button = $('startDay');
     button.disabled = true;
     button.textContent = 'Finding you…';
 
@@ -452,14 +674,15 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         state.lastSentAt = Date.now();
         startTracking();
         renderDuty();
-        banner('ok', 'You are on duty. Your route is ready below.', 5000);
+        banner('ok', 'You are on duty. Your route is planned from here.', 5000);
         return loadJobs();
       });
     }).catch(function (error) {
       banner('error', error.message);
     }).then(function () {
       button.disabled = false;
-      renderDuty();
+      button.textContent = 'Start my day';
+      renderAll();
     });
   }
 
@@ -471,33 +694,36 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       stopTracking();
       setActive(null);
       renderDuty();
-      renderJobs();
+      renderAll();
       banner('ok', 'Day ended. Location sharing is off.', 5000);
     }).catch(function (error) {
       banner('error', error.message);
     });
   }
 
+  // The line at the very top: on duty or not, and whether location is
+  // reaching the dispatcher.
   function renderDuty() {
+    var line = $('dutyLine');
     var on = state.onDuty;
-    $('dutyCard').classList.toggle('on', on);
-    $('dutyTitle').textContent = on ? 'On duty' : 'Off duty';
-    var button = $('dutyButton');
-    if (!button.disabled) button.textContent = on ? 'End my day' : 'Start my day';
-    button.className = on ? 'big' : 'primary big';
-    show($('dutyHint'), on);
+    line.classList.toggle('on', on && !state.offline);
+    line.classList.toggle('offline', on && state.offline);
 
-    if (!on) {
-      $('dutyMeta').textContent = 'Start your day to share your location and plan your route.';
-      return;
+    line.classList.toggle('hidden', !state.token);
+    if (!state.token) {
+      $('dutyText').textContent = '';
+      $('dutyMeta').textContent = '';
+    } else if (!on) {
+      $('dutyText').textContent = 'Off duty';
+      $('dutyMeta').textContent = '';
+    } else if (state.offline) {
+      $('dutyText').textContent = 'Offline';
+      var count = state.pending.length;
+      $('dutyMeta').textContent = count + (count === 1 ? ' point waiting' : ' points waiting');
+    } else {
+      $('dutyText').textContent = 'On duty';
+      $('dutyMeta').textContent = '';
     }
-
-    var parts = [];
-    if (state.me && state.me.dayStartedAt) parts.push('since ' + timeText(new Date(state.me.dayStartedAt)));
-    if (state.lastSentAt) parts.push('location sent ' + timeText(new Date(state.lastSentAt)));
-    if (state.pending.length) parts.push(state.pending.length + ' point(s) waiting');
-    if (state.offline) parts.push('offline, will retry');
-    $('dutyMeta').textContent = parts.join(' · ') || 'Sharing your location';
   }
 
   // ── Location tracking (only while on duty and the page is open) ──────
@@ -574,6 +800,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
           // The day was ended on another device.
           state.onDuty = false;
           stopTracking();
+          renderAll();
         } else if (reply.jobsChanged) {
           loadJobs(true);
         }
@@ -601,7 +828,6 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       });
     }
     select.value = state.order;
-    $('orderHint').textContent = ORDER_HINTS[state.order] || '';
   }
 
   function changeOrder() {
@@ -628,16 +854,16 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     street: 'street only, not the building',
     area: 'area only, not the building'
   };
-  function precisionNote(job) {
-    if (!hasCoordinates(job) || !job.locationPrecision || job.locationPrecision === 'exact') return '';
-    return 'Pin is approximate (' + PRECISION_TEXT[job.locationPrecision] + '): Navigate and distances use it. Check the address on arrival.';
-  }
 
   // Distance and drive time from the technician, worded exactly as on the
   // dispatcher's queue page.
   function travelText(job) {
     if (job.distanceKm === null || job.distanceKm === undefined) return '';
     return job.distanceKm + ' km · ≈' + Math.max(1, job.travelMinutes) + ' min ' + (job.byRoad ? 'by road' : '(estimated)');
+  }
+  function shortTravelText(job) {
+    if (job.distanceKm === null || job.distanceKm === undefined) return '';
+    return job.distanceKm + ' km · ' + (job.byRoad ? '' : '~') + Math.max(1, job.travelMinutes) + ' min';
   }
   function keysText(jobs) { return jobs.map(function (job) { return job.key; }).join(', '); }
 
@@ -659,8 +885,16 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       var after = {};
       state.jobs = data.jobs || [];
       state.jobs.forEach(function (job) { after[job.key] = job; });
+      state.done = (data.doneToday || []).slice().sort(function (a, b) { return String(a.doneAt).localeCompare(String(b.doneAt)); });
       state.version = data.version;
       state.plannedAt = data.plannedAt;
+      state.onSiteMinutes = typeof data.onSiteMinutes === 'number' ? data.onSiteMinutes : null;
+      state.loaded = true;
+
+      // The job the technician recorded arriving at, on this or another device.
+      var current = data.currentJob;
+      if (!state.activeKey && current && after[current.key]) setActive(current.key);
+      state.arrivedAt = current && current.key === state.activeKey ? current.arrivedAt : null;
 
       if (state.activeKey && !after[state.activeKey]) {
         setActive(null);
@@ -668,6 +902,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
       var added = state.jobs.filter(function (job) { return !before[job.key]; });
       var removed = Object.keys(before).filter(function (key) { return !after[key]; }).map(function (key) { return before[key]; });
+      var doneKeys = {};
+      state.done.forEach(function (entry) { doneKeys[entry.key] = true; });
+      removed = removed.filter(function (job) { return !doneKeys[job.key]; });
       var moved = state.jobs.filter(function (job) {
         var old = before[job.key];
         return old && (addressOf(old) !== addressOf(job) || old.latitude !== job.latitude || old.longitude !== job.longitude);
@@ -687,7 +924,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         banner('', 'Your job list was updated.', 5000);
       }
 
-      renderJobs();
+      renderAll();
     }).catch(function (error) {
       banner('error', error.message);
     });
@@ -703,17 +940,6 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   function setActive(key) {
     state.activeKey = key;
     write(localStorage, STORE.active, key);
-  }
-
-  function priorityPill(priority) {
-    var urgent = /^(emergency|highest|high|critical|blocker)$/i.test(priority || '');
-    return el('span', { className: 'pill' + (urgent ? ' urgent' : ''), textContent: priority });
-  }
-
-  function urgencyPill(urgency) {
-    if (!urgency) return null;
-    var level = /^(critical|urgent|emergency)$/i.test(urgency) ? ' urgent' : (/^high$/i.test(urgency) ? ' warn' : '');
-    return el('span', { className: 'pill' + level, textContent: 'Urgency: ' + urgency });
   }
 
   // ── SLAs (see lib/sla.js for the shape) ───────────────────────────────
@@ -746,7 +972,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     var left = due - Date.now();
     if (sla.state === 'paused') return sla.name + ': paused, ' + durationText(left) + ' left';
     if (left <= 0) return sla.name + ': breached ' + durationText(left) + ' ago';
-    return sla.name + ': ' + durationText(left) + ' left';
+    return sla.name + ': ' + durationText(left) + ' left, runs out ' + timeText(new Date(due));
   }
 
   function slaClass(sla) {
@@ -758,27 +984,107 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     return left <= 0 ? 'bad' : (left <= SLA_SOON_MS ? 'warn' : 'ok');
   }
 
-  function slaLine(job) {
+  // An SLA in a word or two, for the right column: "2h 10m", "Breached".
+  function slaShortText(sla) {
+    if (sla.state === 'paused') return 'Paused';
+    var due = slaDueMs(sla);
+    if (due === null) return 'Running';
+    var left = due - Date.now();
+    return left <= 0 ? 'Breached' : durationText(left);
+  }
+
+  // How much a job's SLA needs attention: { tone: 'bad' | 'warn' | '', text,
+  // late }. Used for the words under the bar and on its
+  // row. A running SLA that runs out before the planned arrival is as bad as
+  // a breached one: following this order will miss it, so it shows red now,
+  // while there is still time to change the order.
+  function riskOf(job) {
     var sla = soonestSla(job);
-    return sla ? el('div', { className: 'sla ' + slaClass(sla), textContent: 'SLA · ' + slaText(sla) }) : null;
-  }
-
-  // A line above the list; what each order means is shown under the picker.
-  function orderHintText() {
-    if (state.order === 'route') {
-      return state.onDuty ? '' : 'Shortest way through your jobs. Start your day to plan it from where you are.';
+    if (!sla || sla.state === 'paused') return { tone: '', text: '' };
+    var tone = slaClass(sla);
+    var due = slaDueMs(sla);
+    if (tone === 'bad') return { tone: 'bad', text: 'SLA breached ' + durationText(Date.now() - due) + ' ago' };
+    var arrival = job.key === state.activeKey ? null : arrivalAt(job);
+    if (arrival && due < arrival.getTime()) {
+      return { tone: 'bad', late: true, text: 'SLA runs out ' + timeText(new Date(due)) + ', before you arrive' };
     }
-    return state.onDuty ? 'Drive times follow this order.' : '';
+    if (tone === 'warn') return { tone: 'warn', text: 'SLA runs out ' + timeText(new Date(due)) };
+    return { tone: '', text: '' };
   }
 
-  function etaText(job) {
-    if (!state.onDuty || job.etaMinutes === null || job.etaMinutes === undefined || !state.plannedAt) return '';
-    var eta = new Date(Date.parse(state.plannedAt) + job.etaMinutes * 60000);
-    var parts = [];
-    var travel = travelText(job);
-    if (travel) parts.push(travel + ' from you');
-    parts.push('arrive ≈' + timeText(eta) + ' in this order');
-    return parts.join(' · ');
+  // A quiet line under the picker, only when there is something to say.
+  function orderHintText() {
+    // Off duty, the Start my day box already says the route is planned
+    // once the day starts; other orders need no explaining.
+    return '';
+  }
+
+  // When the technician gets to a job, driving the jobs in this order and
+  // spending the usual time at each (worked out on the server).
+  function arrivalAt(job) {
+    if (!state.onDuty || job.etaMinutes === null || job.etaMinutes === undefined || !state.plannedAt) return null;
+    return new Date(Date.parse(state.plannedAt) + job.etaMinutes * 60000);
+  }
+
+  // When the last job should be finished: its arrival plus time on site.
+  function finishAt(jobs) {
+    if (!state.onDuty || state.onSiteMinutes === null) return null;
+    var last = null;
+    jobs.forEach(function (job) { if (job.key !== state.activeKey && arrivalAt(job)) last = job; });
+    if (!last) return null;
+    return new Date(arrivalAt(last).getTime() + state.onSiteMinutes * 60000);
+  }
+
+  // The right column of a row: the one value the list is sorted by, so the
+  // order always explains itself. Returns { text, tone }.
+  function measureOf(job, stop) {
+    if (state.order === 'sla') {
+      var sla = soonestSla(job);
+      if (!sla) return { text: 'No SLA', tone: 'muted' };
+      var cls = slaClass(sla);
+      return { text: slaShortText(sla), tone: cls === 'ok' ? '' : (cls === 'paused' ? 'muted' : cls) };
+    }
+    if (state.order === 'priority') {
+      return job.priority ? { text: job.priority, tone: '' } : { text: 'None', tone: 'muted' };
+    }
+    if (state.order === 'urgency') {
+      if (!job.urgency) return { text: 'Not set', tone: 'muted' };
+      return { text: job.urgency, tone: '' };
+    }
+    if (state.order === 'due') {
+      return job.dueDate ? { text: dayText(job.dueDate), tone: '' } : { text: 'No date', tone: 'muted' };
+    }
+    var arrival = arrivalAt(job);
+    return arrival ? { text: timeText(arrival), tone: '' } : { text: '#' + stop, tone: 'muted' };
+  }
+
+  // Short words for a collapsed row: what needs attention, if anything.
+  function attentionOf(job) {
+    var notes = [];
+    if (state.order !== 'sla') {
+      var risk = riskOf(job);
+      if (risk.tone) notes.push({ text: risk.text, tone: risk.tone });
+    }
+    if (!hasCoordinates(job)) notes.push({ text: job.locationStatus || 'No location', tone: 'warn' });
+    return notes;
+  }
+
+  // Lozenges on the opened row: only what needs attention before the
+  // visit (the SLA, a doubtful pin). Priority and urgency live in Details.
+  function lozengesOf(job, active) {
+    var list = [];
+    var sla = soonestSla(job);
+    var risk = riskOf(job);
+    if (risk.late) list.push({ text: 'SLA missed on this plan', tone: 'bad' });
+    else if (sla) {
+      var cls = slaClass(sla);
+      var left = slaDueMs(sla) - Date.now();
+      var text = cls === 'paused' ? sla.name + ' paused' : (left <= 0 ? sla.name + ' breached' : sla.name + ' ' + durationText(left));
+      list.push({ text: text, tone: cls === 'ok' || cls === 'paused' ? '' : cls });
+    }
+    if (!hasCoordinates(job)) list.push({ text: job.locationStatus || 'No location', tone: 'warn' });
+    else if (job.locationPrecision && job.locationPrecision !== 'exact') list.push({ text: 'Approximate pin', tone: 'warn' });
+    return list;
   }
 
   // Navigate goes to the same pin every distance is measured to (and that the
@@ -789,80 +1095,229 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination) + '&travelmode=driving';
   }
 
-  function jiraUrl(job) {
+  function jiraUrl(key) {
     var site = state.me && state.me.siteUrl;
-    return site && /^https:\/\//.test(site) ? site.replace(/\/+$/, '') + '/browse/' + encodeURIComponent(job.key) : null;
+    return site && /^https:\/\//.test(site) ? site.replace(/\/+$/, '') + '/browse/' + encodeURIComponent(key) : null;
+  }
+
+  // The open jobs in the order shown: the job being worked on stays at the
+  // top; the rest keep the order the server worked out for the chosen work
+  // order.
+  function openJobs() {
+    return state.jobs.slice().sort(function (a, b) {
+      return (b.key === state.activeKey) - (a.key === state.activeKey);
+    });
+  }
+
+  // ── Rendering: Today, its bar, and its child issues ─────────────────
+  function renderAll() {
+    renderDay();
+    renderJobs();
+  }
+
+  function renderDay() {
+    var jobs = openJobs();
+    var done = state.done;
+    var total = done.length + jobs.length;
+
+    $('dayTitle').textContent = 'Today, ' + todayText(new Date());
+
+    // The breadcrumb names the Jira project the jobs come from (the part of
+    // an issue key before the dash, e.g. DIST in DIST-142), so the day
+    // reads as an issue in that project. Hidden until a key is known.
+    var anyKey = (jobs[0] && jobs[0].key) || (done[0] && done[0].key) || '';
+    var project = anyKey.indexOf('-') > 0 ? anyKey.slice(0, anyKey.indexOf('-')) : '';
+    $('dayCrumb').textContent = project ? project + ' · your day' : '';
+    // The big figure is the share of today's jobs that are done, as Jira
+    // shows it on a parent issue ("20% done"); the count sits beside it.
+    var percent = total === 0 ? 0 : Math.round(100 * done.length / total);
+    var big = $('donePercent');
+    clear(big);
+    if (total === 0) {
+      big.textContent = '0';
+      $('doneLabel').textContent = state.loaded ? 'jobs today' : 'jobs done';
+    } else {
+      big.appendChild(document.createTextNode(String(percent)));
+      big.appendChild(el('small', { textContent: '%' }));
+      $('doneLabel').textContent = 'done · ' + done.length + ' of ' + total + (total === 1 ? ' job' : ' jobs');
+    }
+    big.classList.toggle('complete', total > 0 && percent === 100);
+
+    renderBar(jobs, done, total);
+
+    // Under the bar: one line, when the day should be over. The next job
+    // is not repeated here: it is the opened row right below.
+    var left = '';
+    var right = '';
+    var finish = finishAt(jobs);
+    if (!state.loaded) {
+      left = '';
+    } else if (total === 0) {
+      left = 'No open jobs are assigned to you.';
+    } else if (jobs.length === 0) {
+      left = 'Every job is done.';
+    } else if (finish) {
+      left = 'Finish about ' + timeText(finish);
+    }
+    // Any SLA this plan will miss is said under the bar, in red, on its
+    // own line: the finish time stays.
+    var late = jobs.filter(function (job) { return riskOf(job).late; });
+    $('captionLeft').textContent = left;
+    $('captionRight').textContent = right;
+    $('captionLate').textContent = late.length
+      ? late.length + (late.length === 1 ? ' SLA' : ' SLAs') + ' will be missed on this plan: ' + keysText(late)
+      : '';
+
+    // Off duty, starting the day is the one thing to do.
+    show($('startBox'), Boolean(state.token) && !state.onDuty);
+    show($('endBox'), state.onDuty);
+  }
+
+  // The progress bar: one green fill, as wide as the share of jobs done.
+  // Its width changes with a transition, so closing a job visibly pushes
+  // the bar forward. The first draw after the list loads is instant, so
+  // opening the page does not replay the day's progress.
+  function renderBar(jobs, done, total) {
+    var bar = $('dayBar');
+    var percent = total === 0 ? 0 : Math.round(100 * done.length / total);
+    var risky = jobs.filter(function (job) { return riskOf(job).tone; }).length;
+
+    bar.querySelector('.fill').style.width = percent + '%';
+    bar.setAttribute('aria-valuenow', String(percent));
+    bar.setAttribute('aria-valuetext', total === 0 ? 'No jobs today'
+      : percent + '% done, ' + done.length + ' of ' + total + ' jobs' + (risky ? ', ' + risky + ' with an SLA at risk' : ''));
+
+    if (state.loaded && !state.barDrawn) {
+      state.barDrawn = true;
+      // Let the instant first width paint, then turn transitions on.
+      window.requestAnimationFrame(function () {
+        window.requestAnimationFrame(function () { bar.classList.remove('instant'); });
+      });
+    }
   }
 
   function renderJobs() {
     var list = $('jobs');
     clear(list);
-    $('jobsTitle').textContent = state.onDuty ? 'Today\'s route' : 'Your jobs';
+    $('orderHint').textContent = orderHintText();
 
-    if (state.jobs.length === 0) {
-      list.appendChild(el('div', { className: 'muted-list', textContent: 'No open jobs are assigned to you.' }));
+    var jobs = openJobs();
+    var done = state.done;
+
+    if (!state.loaded) {
+      list.appendChild(el('li', { className: 'empty', textContent: 'Loading your jobs…' }));
       return;
     }
 
-    var hint = orderHintText();
-    if (hint) list.appendChild(el('div', { className: 'muted-list', textContent: hint }));
+    // Done jobs come first, like the day itself, folded into one row so the
+    // job in hand stays at the top; tap it to see what was done and when.
+    if (done.length > DONE_ROWS_SHOWN) {
+      var group = el('details', { className: 'done-group' }, [
+        el('summary', {}, [icon('done', 'icon'), el('span', { textContent: done.length + (done.length === 1 ? ' job' : ' jobs') + ' done today' }), icon('chevron', 'chev')])
+      ]);
+      var inner = el('ol', { className: 'children' });
+      done.forEach(function (entry) { inner.appendChild(doneRow(entry)); });
+      group.appendChild(inner);
+      list.appendChild(el('li', {}, [group]));
+    } else {
+      done.forEach(function (entry) { list.appendChild(doneRow(entry)); });
+    }
 
-    // The job being worked on stays at the top; the rest keep the order the
-    // server worked out for the technician's chosen work order.
-    var jobs = state.jobs.slice().sort(function (a, b) {
-      return (b.key === state.activeKey) - (a.key === state.activeKey);
-    });
+    if (jobs.length === 0) {
+      list.appendChild(el('li', { className: 'empty' }, done.length
+        ? [el('b', { textContent: 'That is the day done.' }), 'New jobs assigned to you will appear here.']
+        : [el('b', { textContent: 'No open jobs.' }), 'Jobs assigned to you in Jira appear here.']));
+      return;
+    }
 
     var stop = 0;
-    jobs.forEach(function (job) {
+    jobs.forEach(function (job, index) {
       var active = job.key === state.activeKey;
       if (!active) stop += 1;
-      var jira = jiraUrl(job);
-      var eta = active ? '' : etaText(job);
-
-      var actions = active
-        ? [
-            el('button', { type: 'button', className: 'primary', textContent: 'Complete job', onclick: function () { openStatusSheet(job, true); } }),
-            el('button', { type: 'button', textContent: 'Add note', onclick: function () { openNoteSheet(job); } }),
-            el('button', { type: 'button', textContent: 'Update status', onclick: function () { openStatusSheet(job, false); } })
-          ]
-        : [
-            el('a', { className: 'button primary', href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer', textContent: 'Navigate' }),
-            el('button', { type: 'button', textContent: 'I\'ve arrived', onclick: function () { confirmArrival(job, false); } }),
-            el('button', { type: 'button', textContent: 'Add note', onclick: function () { openNoteSheet(job); } }),
-            el('button', { type: 'button', textContent: 'Update status', onclick: function () { openStatusSheet(job, false); } })
-          ];
-
-      var when = [];
-      if (job.dueDate) when.push('Due ' + job.dueDate);
-      if (job.created) when.push('Raised ' + dateTimeText(job.created));
-
-      list.appendChild(el('div', { className: 'card' + (active ? ' active' : '') }, [
-        el('div', { className: 'row' }, [
-          !active ? el('span', { className: 'order', textContent: String(stop) }) : null,
-          el('span', { className: 'key', textContent: job.key }),
-          priorityPill(job.priority),
-          urgencyPill(job.urgency),
-          el('span', { className: 'pill' + (active ? ' ok' : ''), textContent: active ? 'On site' : job.status }),
-          el('span', { className: 'spacer' }),
-          el('button', { type: 'button', className: 'link', textContent: 'Details', onclick: function () { openDetailsSheet(job); } }),
-          jira ? el('a', { className: 'meta', href: jira, target: '_blank', rel: 'noopener noreferrer', textContent: 'Jira' }) : null
-        ]),
-        el('h2', { textContent: job.summary }),
-        el('div', { textContent: addressOf(job) }),
-        job.customer ? el('div', { className: 'meta', textContent: 'Customer: ' + job.customer.displayName }) : null,
-        slaLine(job),
-        when.length ? el('div', { className: 'meta', textContent: when.join(' · ') }) : null,
-        !hasCoordinates(job) ? el('div', { className: 'meta', textContent: 'Location: ' + job.locationStatus }) : null,
-        precisionNote(job) ? el('div', { className: 'meta', textContent: precisionNote(job) }) : null,
-        eta ? el('div', { className: 'eta', textContent: eta }) : null,
-        el('div', { className: 'row actions' }, actions)
-      ]));
+      list.appendChild(index === 0 ? openRow(job, active, stop) : collapsedRow(job, stop));
     });
   }
 
-  // ── Job details ───────────────────────────────────────────────────────
-  // Everything the technician needs before and during the visit, in one place.
+  function doneRow(entry) {
+    var doneAt = new Date(entry.doneAt);
+    var when = isNaN(doneAt.getTime()) ? '' : timeText(doneAt);
+    return el('li', { className: 'child is-done' }, [
+      icon('done', 'icon'),
+      el('div', { className: 'main' }, [
+        el('span', { className: 'title', textContent: entry.summary || entry.key }),
+        el('div', { className: 'meta', textContent: entry.key })
+      ]),
+      el('span', { className: 'measure num', textContent: when })
+    ]);
+  }
+
+  // A one-line child issue: summary, key and place, and what needs attention.
+  function collapsedRow(job, stop) {
+    var measure = measureOf(job, stop);
+    var meta = el('div', { className: 'meta' }, [job.key + ' · ' + addressOf(job)]);
+    // What needs attention gets its own line, allowed to wrap, so the
+    // reason ("before you arrive") is never cut off.
+    var notes = attentionOf(job);
+    var notesLine = null;
+    if (notes.length) {
+      notesLine = el('div', { className: 'meta notes' });
+      notes.forEach(function (note, i) {
+        if (i) notesLine.appendChild(document.createTextNode(' · '));
+        notesLine.appendChild(el('span', { className: note.tone ? 'tone-' + note.tone : '', textContent: note.text }));
+      });
+    }
+    return el('li', { className: 'child' }, [
+      icon('todo', 'icon'),
+      el('div', { className: 'main' }, [
+        el('button', { type: 'button', className: 'title', textContent: job.summary, onclick: function () { openDetailsSheet(job); } }),
+        meta,
+        notesLine
+      ]),
+      el('span', { className: 'measure num' + (measure.tone ? ' tone-' + measure.tone : ''), textContent: measure.text })
+    ]);
+  }
+
+  // The job in hand, opened: everything for the next step and the button
+  // that takes it. On site, finishing is the next step; otherwise getting
+  // there and recording arrival.
+  function openRow(job, active, stop) {
+    // On site, the right column says since when (the job's own status).
+    var measure = active
+      ? { text: state.arrivedAt ? 'since ' + timeText(new Date(state.arrivedAt)) : 'On site', tone: 'now' }
+      : measureOf(job, stop);
+    var travel = active ? '' : travelText(job);
+    var lozenges = lozengesOf(job, active);
+    // The only filled button on screen is the next thing to do; off duty,
+    // that is "Start my day", so these stay plain.
+    var filled = active || state.onDuty;
+
+    var actions = active
+      ? [
+          el('button', { type: 'button', className: 'btn primary', textContent: 'Complete job', onclick: function () { openStatusSheet(job, true); } }),
+          el('button', { type: 'button', className: 'btn', textContent: 'Add note', onclick: function () { openNoteSheet(job); } }),
+          el('button', { type: 'button', className: 'btn', textContent: 'Update status', onclick: function () { openStatusSheet(job, false); } })
+        ]
+      : travelActions(job, filled);
+    actions.push(el('button', { type: 'button', className: 'btn link', textContent: 'Details', onclick: function () { openDetailsSheet(job); } }));
+
+    return el('li', { className: 'child open' }, [
+      icon(active ? 'active' : 'next', 'icon'),
+      el('div', { className: 'main' }, [
+        el('button', { type: 'button', className: 'title', textContent: job.summary, onclick: function () { openDetailsSheet(job); } }),
+        el('div', { className: 'meta', textContent: job.key + ' · ' + addressOf(job) }),
+        travel ? el('div', { className: 'meta num', textContent: travel }) : null
+      ]),
+      el('span', { className: 'measure num' + (measure.tone ? ' tone-' + measure.tone : ''), textContent: measure.text }),
+      el('div', { className: 'more' }, [
+        lozenges.length ? el('div', { className: 'lozenges' }, lozenges.map(function (item) {
+          return el('span', { className: 'loz' + (item.tone ? ' ' + item.tone : ''), textContent: item.text });
+        })) : null,
+        el('div', { className: 'row-actions' }, actions)
+      ])
+    ]);
+  }
+
+  // ── Job details: the child issue opened, like Jira's issue view ───────
   function openDetailsSheet(job) {
     var facts = el('dl', { className: 'facts' });
 
@@ -874,6 +1329,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
     var customer = job.customer || {};
     var email = customer.email && /^[^\s@<>"]+@[^\s@<>"]+$/.test(customer.email) ? customer.email : null;
+    var active = state.activeKey === job.key;
+    var arrival = active ? null : arrivalAt(job);
 
     fact('Customer', customer.displayName);
     fact('Email', email ? el('a', { href: 'mailto:' + email, textContent: email }) : null);
@@ -883,28 +1340,174 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         ' (' + (PRECISION_TEXT[job.locationPrecision] || PRECISION_TEXT.area) + ')');
     }
     fact('Distance', travelText(job) ? travelText(job) + ' from you' : null);
+    fact('Arrive', arrival ? 'About ' + timeText(arrival) + ', following this order' : null);
     fact('Priority', job.priority);
     fact('Urgency', job.urgency || 'Not set');
-    fact('Status', job.status);
     fact('Request type', job.requestType);
     fact('Raised', job.created ? dateTimeText(job.created) : null);
-    fact('Due', job.dueDate);
+    fact('Due', job.dueDate ? dayText(job.dueDate) : null);
+    // The SLA this plan will miss (see riskOf) is red, with the reason.
+    var late = riskOf(job).late ? soonestSla(job) : null;
     (job.slas || []).forEach(function (sla) {
-      fact('SLA', el('span', { className: 'sla ' + slaClass(sla), textContent: slaText(sla) }));
+      var cls = sla === late ? 'bad' : slaClass(sla);
+      fact('SLA', el('span', { className: cls === 'bad' ? 'tone-bad' : (cls === 'warn' ? 'tone-warn' : ''),
+        textContent: slaText(sla) + (sla === late ? ', before you arrive' : '') }));
     });
     if (!(job.slas || []).length) fact('SLA', 'No SLA on this request');
 
-    var jira = jiraUrl(job);
-    var close = el('button', { type: 'button', textContent: 'Close', onclick: closeSheet });
+    var jira = jiraUrl(job.key);
+    var head = [el('span', { className: 'key', textContent: job.key })];
+    if (job.status) head.push(el('span', { className: 'loz' + (active ? ' blue' : ''), textContent: job.status }));
 
-    openSheet(job.key + ' details', job.summary, [
-      facts,
-      el('h3', { textContent: 'What the customer reported' }),
+    openSheet(head, job.summary, '', [
       el('p', { className: 'desc', textContent: job.description || 'No description was given.' }),
-      el('div', { className: 'row actions' }, [
-        el('a', { className: 'button primary', href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer', textContent: 'Navigate' }),
-        jira ? el('a', { className: 'button', href: jira, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open in Jira' }) : null,
-        close
+      facts,
+      el('div', { className: 'row-actions' }, (active
+        ? [el('a', { className: 'btn primary', href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer' }, [icon('navigate'), 'Navigate'])]
+        : travelActions(job, true)).concat([
+        el('button', { type: 'button', className: 'btn', textContent: 'Add note', onclick: function () { openNoteSheet(job); } }),
+        el('button', { type: 'button', className: 'btn', textContent: 'Update status', onclick: function () { openStatusSheet(job, false); } }),
+        jira ? el('a', { className: 'btn link', href: jira, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open in Jira' }) : null,
+        el('button', { type: 'button', className: 'btn subtle', textContent: 'Close', onclick: closeSheet })
+      ]))
+    ]);
+  }
+
+  // Getting to a job. A plain job: Navigate, then "I've arrived". A field
+  // visit: Start trip before leaving (then Navigate), End trip on arrival;
+  // both record location once, for the visit's audit. The filled button is
+  // the next step.
+  function travelActions(job, filled) {
+    var primary = filled ? ' primary' : '';
+    var navigate = function (isPrimary) {
+      return el('a', { className: 'btn' + (isPrimary ? primary : ''), href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer' }, [icon('navigate'), 'Navigate']);
+    };
+    if (!job.visit) {
+      return [navigate(true), el('button', { type: 'button', className: 'btn', textContent: 'I\'ve arrived', onclick: function () { confirmArrival(job, false); } })];
+    }
+    var trip = job.trip && job.trip.action;
+    if (trip === 'start') {
+      return [el('button', { type: 'button', className: 'btn' + primary, textContent: 'Start trip', onclick: function () { openTripSheet(job, false); } }), navigate(false)];
+    }
+    if (trip === 'end') {
+      return [navigate(true), el('button', { type: 'button', className: 'btn', textContent: 'End trip', onclick: function () { openTripSheet(job, false); } })];
+    }
+    return [navigate(true)];
+  }
+
+  // ── Start trip / End trip (field visits) ───────────────────────────────
+  var TRIP_GPS_TRIES = 3;
+
+  // One fresh GPS reading (never a cached one), with everything the phone
+  // reports about it.
+  function freshReading() {
+    return new Promise(function (resolve, reject) {
+      if (!('geolocation' in navigator)) {
+        reject(new Error('This browser cannot share location.'));
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(function (position) {
+        var c = position.coords;
+        resolve({
+          latitude: c.latitude, longitude: c.longitude, accuracy: c.accuracy,
+          altitude: c.altitude, altitudeAccuracy: c.altitudeAccuracy, heading: c.heading, speed: c.speed,
+          timestamp: position.timestamp || Date.now()
+        });
+      }, function (error) {
+        reject(new Error(error.code === 1
+          ? 'Location permission is off. Allow location for this site in your browser settings, then try again.'
+          : 'Could not get your location. Move to open sky and try again.'));
+      }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+    });
+  }
+
+  // Up to TRIP_GPS_TRIES readings until one is accurate enough; otherwise
+  // the best one, which the server refuses (and records) if it is too weak.
+  function goodReading(maxAccuracy, onTry) {
+    var best = null;
+    function attempt(n) {
+      onTry(n, best);
+      return freshReading().then(function (reading) {
+        if (!best || reading.accuracy < best.accuracy) best = reading;
+        if (best.accuracy <= maxAccuracy || n >= TRIP_GPS_TRIES) return best;
+        return attempt(n + 1);
+      });
+    }
+    return attempt(1);
+  }
+
+  function openTripSheet(job, automatic) {
+    var trip = job.trip || {};
+    var starting = trip.action === 'start';
+    var label = starting ? 'Start trip' : 'End trip';
+    var goButton = el('button', { type: 'button', className: 'btn primary', textContent: label });
+    var laterButton = el('button', { type: 'button', className: 'btn', textContent: 'Not yet' });
+    var title = starting ? 'Start your trip to ' + job.key + '?'
+      : (automatic ? 'You look to be at ' + job.key + '. End trip?' : 'End your trip at ' + job.key + '?');
+    var rule = starting
+      ? 'Tap this when you leave for the customer. Jira records the time, where you are and the road distance to the customer.'
+      : 'Tap this at the customer\'s door: it only works within ' + (trip.arrivalRadiusM || 50) + ' m of the customer address.';
+
+    openSheet([el('span', { className: 'key', textContent: job.key })], title, addressOf(job), [
+      el('p', { className: 'desc', textContent: rule }),
+      el('p', { className: 'desc', textContent: 'Your location is read once, now, and kept on this visit for its audit. It is not tracked.' }),
+      el('div', { className: 'row-actions' }, [goButton, laterButton])
+    ]);
+
+    laterButton.onclick = function () {
+      if (automatic) dismissArrival(job.key);
+      closeSheet();
+    };
+
+    goButton.onclick = function () {
+      goButton.disabled = true;
+      laterButton.disabled = true;
+      var maxAccuracy = trip.maxAccuracyM || 50;
+
+      goodReading(maxAccuracy, function (n, best) {
+        goButton.textContent = 'Reading GPS…';
+        setSheetText(n === 1 ? 'Reading your location…'
+          : 'GPS is ±' + Math.round(best.accuracy) + ' m; it must be ±' + maxAccuracy + ' m. Trying again (' + n + ' of ' + TRIP_GPS_TRIES + ')…', false);
+      }).then(function (reading) {
+        goButton.textContent = 'Saving…';
+        setSheetText('Recording ' + label + ' in Jira…', false);
+        return api('POST', '/api/jobs/' + job.key + (starting ? '/start-trip' : '/end-trip'), reading);
+      }).then(function (reply) {
+        if (starting) {
+          tripStarted(job, reply);
+        } else {
+          setActive(job.key);
+          state.arrivedAt = reply.recordedAt || new Date().toISOString();
+          closeSheet();
+          banner('ok', 'Trip ended on ' + job.key + (typeof reply.arrivalDistanceM === 'number' ? ': ' + reply.arrivalDistanceM + ' m from the customer.' : '.'), 6000);
+        }
+        return loadJobs();
+      }).catch(function (error) {
+        goButton.disabled = false;
+        laterButton.disabled = false;
+        goButton.textContent = 'Try again';
+        setSheetText(error.message, true);
+        // The visit moved on (another device, or the dispatcher): refresh.
+        if (error.data && error.data.alreadyDone) loadJobs();
+      });
+    };
+  }
+
+  // After Start trip: say what was recorded and offer the way there. The
+  // map opens from this tap, so the browser does not block it as a popup.
+  function tripStarted(job, reply) {
+    var route = reply.route;
+    var facts = 'Trip started at ' + timeText(new Date(reply.recordedAt || Date.now())) +
+      (route ? ': ' + route.distanceKm.toFixed(1) + ' km by road, about ' + Math.round(route.durationMin) + ' min.' : '.');
+    var site = reply.site && typeof reply.site.latitude === 'number' ? reply.site : null;
+    var destination = site ? site.latitude + ',' + site.longitude : addressOf(job);
+    var url = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination) + '&travelmode=driving';
+
+    openSheet([el('span', { className: 'key', textContent: job.key })], 'On your way to ' + job.key, facts, [
+      el('p', { className: 'desc', textContent: 'Tap End trip when you reach the customer\'s door.' }),
+      el('div', { className: 'row-actions' }, [
+        el('a', { className: 'btn primary', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: closeSheet }, [icon('navigate'), 'Navigate']),
+        el('button', { type: 'button', className: 'btn subtle', textContent: 'Close', onclick: closeSheet })
       ])
     ]);
   }
@@ -930,12 +1533,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     for (var i = 0; i < state.jobs.length; i++) {
       var job = state.jobs[i];
       if (!hasCoordinates(job) || job.key === state.activeKey || dismissed.indexOf(job.key) !== -1) continue;
+      if (job.visit && !(job.trip && job.trip.action === 'end')) continue;
 
       if (metersBetween(fix, job) <= ARRIVAL_METERS) {
         state.nearCounts[job.key] = (state.nearCounts[job.key] || 0) + 1;
         if (state.nearCounts[job.key] >= ARRIVAL_FIXES) {
           state.nearCounts[job.key] = 0;
-          confirmArrival(job, true);
+          if (job.visit) openTripSheet(job, true);
+          else confirmArrival(job, true);
           return;
         }
       } else {
@@ -945,15 +1550,16 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function confirmArrival(job, automatic) {
-    var startButton = el('button', { type: 'button', className: 'primary big', textContent: 'Start work' });
-    var laterButton = el('button', { type: 'button', className: 'big', textContent: 'Not yet' });
+    var startButton = el('button', { type: 'button', className: 'btn primary', textContent: 'Start work' });
+    var laterButton = el('button', { type: 'button', className: 'btn', textContent: 'Not yet' });
 
     openSheet(
-      automatic ? 'Arrived at ' + job.key + '?' : 'Record arrival at ' + job.key,
-      job.summary + ' · ' + addressOf(job),
+      [el('span', { className: 'key', textContent: job.key })],
+      automatic ? 'You look to be at ' + job.key + '. Start work?' : 'Start work at ' + job.key + '?',
+      addressOf(job),
       [
-        el('p', { className: 'meta', textContent: 'Your arrival time and position are added to the ticket in Jira, under your name.' }),
-        el('div', { className: 'row actions' }, [startButton, laterButton])
+        el('p', { className: 'desc', textContent: 'Your arrival time and position are added to the ticket in Jira, under your name, and the job moves to In progress when Jira allows one clear step.' }),
+        el('div', { className: 'row-actions' }, [startButton, laterButton])
       ]
     );
 
@@ -980,8 +1586,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         return api('POST', '/api/jobs/' + job.key + '/arrive', {
           latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy,
           transitionId: transition ? transition.id : null
-        }).then(function () {
+        }).then(function (reply) {
           setActive(job.key);
+          state.arrivedAt = reply.arrivedAt || new Date().toISOString();
           closeSheet();
           banner('ok', 'Arrival recorded on ' + job.key + (transition ? ' and status set to ' + transition.toStatus : '') + '.', 6000);
           return loadJobs();
@@ -989,29 +1596,32 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       }).catch(function (error) {
         startButton.disabled = false;
         startButton.textContent = 'Start work';
-        setSheetText(error.message);
+        setSheetText(error.message, true);
       });
     };
   }
 
   // ── Notes and status ──────────────────────────────────────────────────
-  function noteFields(placeholder) {
+  function noteFields(label, placeholder) {
     var text = el('textarea', { placeholder: placeholder, maxLength: 5000 });
     var visible = el('input', { type: 'checkbox' });
-    var label = el('label', { className: 'check' }, [visible, 'Visible to the customer']);
-    return { text: text, visible: visible, nodes: [text, label] };
+    var field = el('label', { className: 'field' }, [label, text]);
+    var check = el('label', { className: 'check' }, [visible, 'Visible to the customer']);
+    return { text: text, visible: visible, nodes: [field, check] };
   }
 
   function openNoteSheet(job) {
-    var fields = noteFields('What did you find or do?');
-    var save = el('button', { type: 'button', className: 'primary big', textContent: 'Save note' });
-    var cancel = el('button', { type: 'button', className: 'big', textContent: 'Cancel', onclick: closeSheet });
+    var fields = noteFields('Note', 'What did you find or do?');
+    var save = el('button', { type: 'button', className: 'btn primary', textContent: 'Add note to ' + job.key });
+    var cancel = el('button', { type: 'button', className: 'btn subtle', textContent: 'Cancel', onclick: closeSheet });
 
-    openSheet('Note on ' + job.key, job.summary, fields.nodes.concat([el('div', { className: 'row actions' }, [save, cancel])]));
+    openSheet([el('span', { className: 'key', textContent: job.key })], job.summary,
+      'Saved as a comment on the ticket, under your name. Internal unless you tick the box.',
+      fields.nodes.concat([el('div', { className: 'row-actions' }, [save, cancel])]));
     fields.text.focus();
 
     save.onclick = function () {
-      if (!fields.text.value.trim()) { setSheetText('Write a note first.'); return; }
+      if (!fields.text.value.trim()) { setSheetText('Write a note first.', true); return; }
       save.disabled = true;
       api('POST', '/api/jobs/' + job.key + '/comment', {
         text: fields.text.value, visibleToCustomer: fields.visible.checked
@@ -1020,65 +1630,441 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         banner('ok', 'Note added to ' + job.key + '.', 4000);
       }).catch(function (error) {
         save.disabled = false;
-        setSheetText(error.message);
+        setSheetText(error.message, true);
       });
     };
   }
 
-  function openStatusSheet(job, completing) {
-    openSheet(completing ? 'Complete ' + job.key : 'Update ' + job.key, 'Loading statuses…', []);
+  // ── Status changes: the Jira transition screen, on the phone ─────────
+  // A status change here runs the same Jira transition as in Jira, so it
+  // shows what that transition asks for there: the fields of its screen
+  // (required ones marked), and what its validators check (photos taken on
+  // site, forms submitted). The server reads all of it from Jira
+  // (GET /api/jobs/:key/transitions). What the technician types is kept per
+  // job and transition until it is saved, so filling in a form and coming
+  // back loses nothing.
+  var drafts = {};
+  function draftOf(job, transition) {
+    var key = job.key + ':' + transition.id;
+    if (!drafts[key]) {
+      var values = {};
+      (transition.fields || []).forEach(function (field) {
+        if (field.value !== null && field.value !== undefined) values[field.id] = field.value;
+      });
+      drafts[key] = { values: values, comment: '', visible: false, files: [] };
+    }
+    return drafts[key];
+  }
+
+  // A Jira date-time as the value of a datetime-local input (local time).
+  function localDateTime(value) {
+    var date = new Date(value);
+    if (isNaN(date.getTime())) return '';
+    function two(n) { return (n < 10 ? '0' : '') + n; }
+    return date.getFullYear() + '-' + two(date.getMonth() + 1) + '-' + two(date.getDate()) + 'T' + two(date.getHours()) + ':' + two(date.getMinutes());
+  }
+
+  // One input for one screen field or form question. kind: text,
+  // paragraph, number, date, datetime, time, select/single, multiselect/
+  // multiple. Returns the label (or fieldset) node; onChange gets the value.
+  function inputFor(spec, value, onChange) {
+    var label = [spec.label, spec.required ? el('span', { className: 'req-mark', textContent: ' *' }) : null];
+    var hint = spec.description ? el('span', { className: 'hint', textContent: spec.description }) : null;
+    var kind = spec.kind;
+
+    if (kind === 'select' || kind === 'single') {
+      if (spec.options.length <= 4) {
+        var name = 'q' + randomId();
+        return el('fieldset', { className: 'field' }, [el('legend', {}, label), hint,
+          el('div', { className: 'choices' }, spec.options.map(function (option) {
+            var radio = el('input', { type: 'radio', name: name, value: option.id, checked: value === option.id });
+            radio.onchange = function () { onChange(option.id); };
+            return el('label', { className: 'check' }, [radio, option.label]);
+          }))]);
+      }
+      var select = el('select', {}, [el('option', { value: '', textContent: 'Choose…' })].concat(spec.options.map(function (option) {
+        return el('option', { value: option.id, textContent: option.label, selected: value === option.id });
+      })));
+      select.onchange = function () { onChange(select.value); };
+      return el('label', { className: 'field' }, label.concat([hint, select]));
+    }
+
+    if (kind === 'multiselect' || kind === 'multiple') {
+      var chosen = Array.isArray(value) ? value.slice() : [];
+      return el('fieldset', { className: 'field' }, [el('legend', {}, label), hint,
+        el('div', { className: 'choices' }, spec.options.map(function (option) {
+          var box = el('input', { type: 'checkbox', value: option.id, checked: chosen.indexOf(option.id) >= 0 });
+          box.onchange = function () {
+            chosen = chosen.filter(function (id) { return id !== option.id; });
+            if (box.checked) chosen.push(option.id);
+            onChange(chosen.slice());
+          };
+          return el('label', { className: 'check' }, [box, option.label]);
+        }))]);
+    }
+
+    var input;
+    if (kind === 'paragraph') {
+      input = el('textarea', { value: value || '', maxLength: 32000 });
+    } else {
+      var types = { number: 'number', date: 'date', datetime: 'datetime-local', time: 'time' };
+      input = el('input', { type: types[kind] || 'text', value: kind === 'datetime' && value && value.indexOf('T') > 0 && value.length > 16 ? localDateTime(value) : (value || '') });
+      if (kind === 'number') input.inputMode = 'decimal';
+    }
+    input.oninput = function () { onChange(input.value); };
+    return el('label', { className: 'field' }, label.concat([hint, input]));
+  }
+
+  function isEmpty(value) {
+    return value === undefined || value === null || (typeof value === 'string' && !value.trim()) || (Array.isArray(value) && !value.length);
+  }
+
+  // ── Photos: resized on the phone, then attached as the technician ────
+  var PHOTO_MAX_SIDE = 1600;
+
+  function readAsBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result).split(',')[1] || ''); };
+      reader.onerror = function () { reject(new Error('The file could not be read.')); };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function decodeImage(file) {
+    if (window.createImageBitmap) {
+      return createImageBitmap(file, { imageOrientation: 'from-image' }).catch(function () { return createImageBitmap(file); });
+    }
+    return readAsBase64(file).then(function (data) {
+      return new Promise(function (resolve, reject) {
+        var image = new Image();
+        image.onload = function () { resolve(image); };
+        image.onerror = function () { reject(new Error('This photo format cannot be read here.')); };
+        image.src = 'data:' + file.type + ';base64,' + data;
+      });
+    });
+  }
+
+  // A photo as a JPEG of at most 1600 px on its longest side (about
+  // 200–600 KB), so uploads are quick on mobile data.
+  function preparePhoto(job, file, index) {
+    var stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
+    if (!/^image\//.test(file.type)) {
+      if (file.type !== 'application/pdf') return Promise.reject(new Error(file.name + ' is not a photo or PDF.'));
+      if (file.size > 2000000) return Promise.reject(new Error(file.name + ' is larger than 2 MB.'));
+      return readAsBase64(file).then(function (data) { return { filename: file.name, contentType: file.type, data: data }; });
+    }
+    return decodeImage(file).then(function (image) {
+      var scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(image.width, image.height));
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.round(image.width * scale);
+      canvas.height = Math.round(image.height * scale);
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      return new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', 0.82); });
+    }).then(function (blob) {
+      if (!blob) throw new Error('The photo could not be prepared.');
+      return readAsBase64(blob);
+    }).then(function (data) {
+      return { filename: job.key + '-photo-' + stamp + '-' + (index + 1) + '.jpg', contentType: 'image/jpeg', data: data };
+    });
+  }
+
+  // Attach the chosen files one by one; onEach runs after each one lands.
+  function uploadFiles(job, files, progress, onEach) {
+    var list = Array.prototype.slice.call(files || []);
+    var done = 0;
+    function next() {
+      if (done >= list.length) return Promise.resolve(done);
+      progress('Attaching ' + (done + 1) + ' of ' + list.length + '…');
+      return preparePhoto(job, list[done], done).then(function (file) {
+        return api('POST', '/api/jobs/' + job.key + '/attachments', file);
+      }).then(function (reply) {
+        done += 1;
+        onEach(reply.attachment || {});
+        return next();
+      });
+    }
+    return next();
+  }
+
+  function filePicker(onFiles, photosOnly) {
+    var input = el('input', { type: 'file', accept: photosOnly ? 'image/*' : 'image/*,application/pdf', multiple: true, className: 'hidden' });
+    if (photosOnly) input.setAttribute('capture', 'environment');
+    input.onchange = function () { if (input.files && input.files.length) onFiles(input.files); input.value = ''; };
+    return input;
+  }
+
+  function openStatusSheet(job, completing, chosenId) {
+    var head = [el('span', { className: 'key', textContent: job.key })];
+    openSheet(head, completing ? 'Complete ' + job.key : 'Change status of ' + job.key, 'Loading what Jira asks for…', []);
 
     api('GET', '/api/jobs/' + job.key + '/transitions').then(function (data) {
       var all = data.transitions || [];
-      var done = all.filter(function (t) { return t.toCategory === 'done'; });
-      var choices = completing && done.length ? done : all;
+      var finishing = all.filter(function (t) { return t.toCategory === 'done' || (t.checks && t.checks.photos); });
+      var choices = completing && finishing.length ? finishing : all;
 
       if (choices.length === 0) {
-        setSheetText('No status changes are available for you on this ticket.');
-        setSheetContent([el('button', { type: 'button', className: 'big', textContent: 'Close', onclick: closeSheet })]);
+        setSheetText('No status changes are available for you on this ticket.', false);
+        setSheetContent([el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn', textContent: 'Close', onclick: closeSheet })])]);
         return;
       }
 
-      var select = el('select', {}, choices.map(function (t) {
-        return el('option', { value: t.id, textContent: t.name === t.toStatus ? t.name : t.name + ' → ' + t.toStatus });
-      }));
-      var fields = noteFields(completing ? 'What was done? (required)' : 'Add a note (optional)');
-      var save = el('button', { type: 'button', className: 'primary big', textContent: completing ? 'Complete job' : 'Save' });
-      var cancel = el('button', { type: 'button', className: 'big', textContent: 'Cancel', onclick: closeSheet });
-
-      setSheetText(job.summary);
-      setSheetContent([select].concat(fields.nodes, [el('div', { className: 'row actions' }, [save, cancel])]));
-
-      save.onclick = function () {
-        if (completing && !fields.text.value.trim()) { setSheetText('Describe what was done before completing the job.'); return; }
-        save.disabled = true;
-        api('POST', '/api/jobs/' + job.key + '/transition', {
-          transitionId: select.value, comment: fields.text.value, visibleToCustomer: fields.visible.checked
-        }).then(function (reply) {
-          closeSheet();
-          if (reply.closed && state.activeKey === job.key) setActive(null);
-          banner('ok', reply.closed ? job.key + ' completed. Route updated for your next job.' : job.key + ' updated.', 6000);
-          return loadJobs();
-        }).catch(function (error) {
-          save.disabled = false;
-          setSheetText(error.message);
-        });
-      };
+      var current = choices.filter(function (t) { return t.id === chosenId; })[0] || choices[0];
+      var body = el('div');
+      var nodes = [];
+      if (choices.length > 1) {
+        var select = el('select', {}, choices.map(function (t) {
+          return el('option', { value: t.id, selected: t.id === current.id, textContent: t.name === t.toStatus ? t.name : t.name + ' → ' + t.toStatus });
+        }));
+        select.onchange = function () {
+          current = choices.filter(function (t) { return t.id === select.value; })[0];
+          renderTransition(job, completing, current, body);
+        };
+        nodes.push(el('label', { className: 'field' }, [completing ? 'Close as' : 'New status', select]));
+      }
+      nodes.push(body);
+      setSheetText(choices.length > 1 ? job.summary : current.name + (current.name === current.toStatus ? '' : ' → ' + current.toStatus), false);
+      setSheetContent(nodes);
+      renderTransition(job, completing, current, body);
     }).catch(function (error) {
-      setSheetText(error.message);
-      setSheetContent([el('button', { type: 'button', className: 'big', textContent: 'Close', onclick: closeSheet })]);
+      setSheetText(error.message, true);
+      setSheetContent([el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn', textContent: 'Close', onclick: closeSheet })])]);
+    });
+  }
+
+  // What still stops this transition, in the words Jira would use; [] when
+  // nothing does. Checked on the phone first so the technician sees it all
+  // at once; Jira checks again.
+  function missingFor(transition, draft) {
+    var missing = [];
+    var checks = transition.checks || {};
+    if (checks.photos) {
+      if (!checks.photos.arrived) missing.push('record End trip first');
+      else if (checks.photos.have < checks.photos.need) missing.push('take ' + (checks.photos.need - checks.photos.have) + ' more photo' + (checks.photos.need - checks.photos.have === 1 ? '' : 's') + ' on site');
+    }
+    if (checks.forms) {
+      (checks.forms.items || []).forEach(function (form) { if (!form.submitted) missing.push('submit the ' + form.name); });
+      (checks.forms.add || []).forEach(function (form) { missing.push('add and submit the ' + form.name); });
+      (checks.forms.required || []).forEach(function (name) {
+        var known = (checks.forms.items || []).concat(checks.forms.add || []).some(function (form) { return form.name.toLowerCase() === name.toLowerCase(); });
+        if (!known) missing.push('the ' + name + ' (not found: ask your Jira admin)');
+      });
+    }
+    var empty = [];
+    (transition.fields || []).forEach(function (field) {
+      if (!field.required) return;
+      if (field.kind === 'attachment') { if (!draft.files.length && !(checks.photos && checks.photos.have)) missing.push('attach ' + field.name); return; }
+      if (field.kind === 'unsupported') { if (field.value === null) missing.push('fill in ' + field.name + ' in Jira'); return; }
+      if (isEmpty(draft.values[field.id])) empty.push(field.name);
+    });
+    if (empty.length) missing.push('fill in ' + empty.join(', '));
+    return missing;
+  }
+
+  function renderTransition(job, completing, transition, body) {
+    var draft = draftOf(job, transition);
+    var checks = transition.checks || {};
+    var parts = [];
+
+    // What the validators check besides the fields.
+    var needs = [];
+    if (checks.photos) {
+      var met = checks.photos.have >= checks.photos.need;
+      var status = el('span', { className: 'loz ' + (met ? 'ok' : 'warn'), textContent: checks.photos.have + ' of ' + checks.photos.need });
+      var picker = filePicker(function (files) {
+        takePhoto.disabled = true;
+        uploadFiles(job, files, function (text) { setSheetText(text, false); }, function (attachment) {
+          checks.photos.have += 1;
+          draft.files.push(attachment.filename || 'photo');
+        }).then(function (count) {
+          setSheetText(count + ' photo' + (count === 1 ? '' : 's') + ' attached to ' + job.key + '.', false);
+          renderTransition(job, completing, transition, body);
+        }).catch(function (error) {
+          setSheetText(error.message, true);
+          renderTransition(job, completing, transition, body);
+        });
+      }, true);
+      var takePhoto = el('button', { type: 'button', className: 'btn ' + (met ? 'plain' : 'primary'), textContent: met ? 'Add photo' : 'Take photo', disabled: !checks.photos.arrived, onclick: function () { picker.click(); } });
+      needs.push(el('li', {}, [
+        el('span', { className: 'what' }, ['Photos taken on site', el('small', { textContent: checks.photos.arrived ? 'At least ' + checks.photos.need + ', taken after you arrived' : 'Record End trip first' })]),
+        status, takePhoto, picker
+      ]));
+    }
+    if (checks.forms) {
+      (checks.forms.items || []).forEach(function (form) {
+        needs.push(el('li', {}, [
+          el('span', { className: 'what', textContent: form.name }),
+          el('span', { className: 'loz ' + (form.submitted ? 'ok' : 'warn'), textContent: form.submitted ? 'Submitted' : 'Not submitted' }),
+          form.submitted ? null : el('button', { type: 'button', className: 'btn primary', textContent: 'Fill in', onclick: function () { openFormSheet(job, form.id, function () { openStatusSheet(job, completing, transition.id); }); } })
+        ]));
+      });
+      (checks.forms.add || []).forEach(function (template) {
+        var add = el('button', { type: 'button', className: 'btn primary', textContent: 'Fill in' });
+        add.onclick = function () {
+          add.disabled = true;
+          setSheetText('Adding the ' + template.name + '…', false);
+          api('POST', '/api/jobs/' + job.key + '/forms', { templateId: template.templateId }).then(function (reply) {
+            openFormSheet(job, reply.formId, function () { openStatusSheet(job, completing, transition.id); });
+          }).catch(function (error) { add.disabled = false; setSheetText(error.message, true); });
+        };
+        needs.push(el('li', {}, [el('span', { className: 'what', textContent: template.name }), el('span', { className: 'loz warn', textContent: 'Not added' }), add]));
+      });
+    }
+    if (needs.length) {
+      parts.push(el('h3', { textContent: 'Jira checks' }));
+      parts.push(el('ul', { className: 'needs' }, needs));
+    }
+
+    // The fields of the transition screen, as in Jira.
+    var fieldNodes = [];
+    (transition.fields || []).forEach(function (field) {
+      if (field.kind === 'attachment') {
+        if (checks.photos) return; // the photo row above attaches files
+        var picker = filePicker(function (files) {
+          uploadFiles(job, files, function (text) { setSheetText(text, false); }, function (attachment) {
+            draft.files.push(attachment.filename || 'file');
+          }).then(function () { setSheetText('', false); renderTransition(job, completing, transition, body); })
+            .catch(function (error) { setSheetText(error.message, true); renderTransition(job, completing, transition, body); });
+        }, false);
+        fieldNodes.push(el('div', { className: 'field' }, [field.name, field.required ? el('span', { className: 'req-mark', textContent: ' *' }) : null,
+          el('span', { className: 'hint', textContent: draft.files.length ? 'Attached: ' + draft.files.join(', ') : 'Photos or PDFs, attached to the ticket.' }),
+          el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn plain', textContent: 'Attach files', onclick: function () { picker.click(); } }), picker])]));
+        return;
+      }
+      if (field.kind === 'unsupported') {
+        var jira = jiraUrl(job.key);
+        fieldNodes.push(el('div', { className: 'field' }, [field.name, field.required ? el('span', { className: 'req-mark', textContent: ' *' }) : null,
+          el('span', { className: 'hint' }, ['This field can only be filled in Jira. ', jira ? el('a', { href: jira, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open in Jira' }) : null])]));
+        return;
+      }
+      fieldNodes.push(inputFor({ label: field.name, kind: field.kind, required: field.required, options: field.options || [] }, draft.values[field.id], function (value) {
+        draft.values[field.id] = value;
+      }));
+    });
+    if (fieldNodes.length) {
+      if (needs.length) parts.push(el('h3', { textContent: 'Fields' }));
+      parts = parts.concat(fieldNodes);
+    }
+
+    // The note: required when a plain job is closed with no screen at all.
+    var noteRequired = completing && !(transition.fields || []).length && !needs.length;
+    var note = noteFields(noteRequired ? 'What was done' : 'Note (optional)', noteRequired ? 'Describe the work, parts used, anything the next visit should know.' : 'Add a note');
+    note.text.value = draft.comment;
+    note.visible.checked = draft.visible;
+    note.text.oninput = function () { draft.comment = note.text.value; };
+    note.visible.onchange = function () { draft.visible = note.visible.checked; };
+    parts = parts.concat(note.nodes);
+
+    var save = el('button', { type: 'button', className: 'btn primary', textContent: completing || needs.length ? transition.name : 'Save status' });
+    var cancel = el('button', { type: 'button', className: 'btn subtle', textContent: 'Cancel', onclick: closeSheet });
+    parts.push(el('div', { className: 'row-actions' }, [save, cancel]));
+
+    save.onclick = function () {
+      var missing = missingFor(transition, draft);
+      if (noteRequired && !draft.comment.trim()) missing.push('what was done');
+      if (missing.length) {
+        setSheetText('Before ' + transition.name.toLowerCase() + ': ' + missing.join('; ') + '.', true);
+        return;
+      }
+      var values = {};
+      (transition.fields || []).forEach(function (field) {
+        var value = draft.values[field.id];
+        if (field.kind === 'datetime' && value) value = new Date(value).toISOString();
+        if (value !== undefined) values[field.id] = value;
+      });
+      save.disabled = true;
+      setSheetText('Saving in Jira…', false);
+      api('POST', '/api/jobs/' + job.key + '/transition', {
+        transitionId: transition.id, fields: values, comment: draft.comment, visibleToCustomer: draft.visible
+      }).then(function (reply) {
+        delete drafts[job.key + ':' + transition.id];
+        closeSheet();
+        if (reply.closed && state.activeKey === job.key) setActive(null);
+        banner('ok', reply.closed ? job.key + ' is done. Your route now starts from here.' : job.key + ': ' + transition.name + ' done.', 6000);
+        return loadJobs();
+      }).catch(function (error) {
+        save.disabled = false;
+        setSheetText(error.message, true);
+      });
+    };
+
+    clear(body);
+    parts.forEach(function (node) { body.appendChild(node); });
+  }
+
+  // ── Jira forms (e.g. the on-site checklist), answered on the phone ────
+  function openFormSheet(job, formId, onDone) {
+    var head = [el('span', { className: 'key', textContent: job.key })];
+    openSheet(head, 'Form', 'Loading the form…', []);
+    api('GET', '/api/jobs/' + job.key + '/forms/' + encodeURIComponent(formId)).then(function (data) {
+      var form = data.form;
+      $('sheetTitle').textContent = form.name;
+      if (form.submitted) {
+        setSheetText('This form is already submitted.', false);
+        setSheetContent([el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn primary', textContent: 'Back', onclick: onDone })])]);
+        return;
+      }
+      var answers = {};
+      form.questions.forEach(function (q) { if (q.value !== null && q.value !== undefined) answers[q.id] = q.value; });
+
+      var nodes = form.questions.map(function (q) {
+        if (q.kind === 'unsupported') {
+          return el('div', { className: 'field' }, [q.label, q.required ? el('span', { className: 'req-mark', textContent: ' *' }) : null,
+            el('span', { className: 'hint', textContent: 'Answer this question in Jira.' })]);
+        }
+        return inputFor({ label: q.label, description: q.description, kind: q.kind, required: q.required, options: q.choices || [] }, answers[q.id], function (value) {
+          answers[q.id] = value;
+        });
+      });
+
+      var submit = el('button', { type: 'button', className: 'btn primary', textContent: 'Submit form' });
+      var draftButton = el('button', { type: 'button', className: 'btn plain', textContent: 'Save draft' });
+      var back = el('button', { type: 'button', className: 'btn subtle', textContent: 'Back', onclick: onDone });
+      function send(final) {
+        if (final) {
+          var empty = form.questions.filter(function (q) { return q.required && q.kind !== 'unsupported' && isEmpty(answers[q.id]); });
+          if (empty.length) { setSheetText('Answer "' + empty[0].label + '"' + (empty.length > 1 ? ' and ' + (empty.length - 1) + ' more' : '') + '.', true); return; }
+        }
+        submit.disabled = true; draftButton.disabled = true;
+        setSheetText(final ? 'Submitting…' : 'Saving…', false);
+        api('POST', '/api/jobs/' + job.key + '/forms/' + encodeURIComponent(formId), { answers: answers, submit: final }).then(function () {
+          banner('ok', form.name + (final ? ' submitted.' : ' saved.'), 4000);
+          onDone();
+        }).catch(function (error) {
+          submit.disabled = false; draftButton.disabled = false;
+          setSheetText(error.message, true);
+        });
+      }
+      submit.onclick = function () { send(true); };
+      draftButton.onclick = function () { send(false); };
+
+      setSheetText('Questions marked * are required. The form locks once submitted.', false);
+      setSheetContent(nodes.concat([el('div', { className: 'row-actions' }, [submit, draftButton, back])]));
+    }).catch(function (error) {
+      setSheetText(error.message, true);
+      setSheetContent([el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn', textContent: 'Back', onclick: onDone })])]);
     });
   }
 
   // ── Bottom sheet ──────────────────────────────────────────────────────
-  function openSheet(title, text, content) {
+  function openSheet(head, title, text, content) {
+    if (!state.sheetOpen) state.sheetReturn = document.activeElement;
     state.sheetOpen = true;
+    var headNode = $('sheetHead');
+    clear(headNode);
+    (head || []).forEach(function (node) { headNode.appendChild(node); });
     $('sheetTitle').textContent = title;
-    setSheetText(text);
+    setSheetText(text, false);
     setSheetContent(content);
     show($('sheet'), true);
+    var first = $('sheetContent').querySelector('button, a, select, textarea');
+    if (first && document.activeElement === document.body) first.focus();
   }
-  function setSheetText(text) { $('sheetText').textContent = text || ''; }
+  function setSheetText(text, isError) {
+    var node = $('sheetText');
+    node.textContent = text || '';
+    node.classList.toggle('error', Boolean(isError));
+  }
   function setSheetContent(nodes) {
     var box = $('sheetContent');
     clear(box);
@@ -1088,6 +2074,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     state.sheetOpen = false;
     show($('sheet'), false);
     setSheetContent([]);
+    if (state.sheetReturn && document.contains(state.sheetReturn)) state.sheetReturn.focus();
+    state.sheetReturn = null;
   }
 
   // ── Wiring ────────────────────────────────────────────────────────────
@@ -1095,17 +2083,17 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   $('signOut').addEventListener('click', signOut);
   $('refresh').addEventListener('click', function () { loadJobs(); });
   $('order').addEventListener('change', changeOrder);
-  $('dutyButton').addEventListener('click', function () {
-    if (state.onDuty) {
-      var button = $('dutyButton');
-      button.disabled = true;
-      endDay().then(function () { button.disabled = false; renderDuty(); });
-    } else {
-      startDay();
-    }
+  $('startDay').addEventListener('click', startDay);
+  $('endDay').addEventListener('click', function () {
+    var button = $('endDay');
+    button.disabled = true;
+    endDay().then(function () { button.disabled = false; });
   });
   $('sheet').addEventListener('click', function (event) {
     if (event.target === $('sheet')) closeSheet();
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && state.sheetOpen) closeSheet();
   });
 
   document.addEventListener('visibilitychange', function () {
@@ -1129,10 +2117,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     if (state.onDuty) renderDuty();
   }, 15000);
 
-  // Keep SLA countdowns and the "breached" colour current. Rendering is
-  // local only; it makes no network calls.
+  // Keep SLA countdowns and the "breached" colour current.
+  // Rendering is local only; it makes no network calls. Skipped while a
+  // sheet is open so nothing moves under the technician's thumb.
   setInterval(function () {
-    if (state.token && state.jobs.length && !document.hidden) renderJobs();
+    if (state.token && state.loaded && !document.hidden && !state.sheetOpen) renderAll();
   }, RERENDER_MS);
 
   start();

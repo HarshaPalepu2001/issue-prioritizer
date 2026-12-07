@@ -8,8 +8,9 @@
 //      We check the state, swap the code for tokens, and confirm:
 //        - who the user is (their Atlassian account id),
 //        - that they can use THIS Jira site (the one Forge is installed on),
-//        - that they are a technician on the DIST project: they can browse
-//          it AND can be assigned its issues (portal customers cannot).
+//        - that they are a technician in at least one configured space
+//          (src/spaces.js): they can browse it AND can be assigned its
+//          issues (portal customers cannot).
 //   3. Their Atlassian tokens are stored encrypted (KVS secret), a session is
 //      created, and the browser goes back to the page with
 //      #t=<session token>&n=<nonce>. The page only accepts the token when the
@@ -26,6 +27,7 @@ import { createToken, hashToken } from './lib/tokens.js';
 import {
   buildAuthorizeUrl,
   cloudIdFromInstallContext,
+  combineSpaceAccess,
   hasTechnicianAccess,
   needsRefresh,
   technicianPermissionsUrl,
@@ -34,7 +36,8 @@ import {
   RESOURCES_URL,
   TOKEN_URL
 } from './lib/oauth.js';
-import { OAUTH_SCOPES, PROJECT_KEY } from './config.js';
+import { OAUTH_SCOPES } from './config.js';
+import { allSpaces } from './spaces.js';
 import { createSession } from './sessions.js';
 
 const STATE_TTL_MINUTES = 10;
@@ -158,12 +161,7 @@ export async function finishSignIn({ code, state, installContext }) {
   const site = (resources || []).find((resource) => resource.id === cloudId);
   if (!site) throw new SignInError('wrong_site');
 
-  const permissions = await getJsonWithToken(
-    technicianPermissionsUrl(cloudId, PROJECT_KEY),
-    tokens.accessToken
-  );
-
-  if (!hasTechnicianAccess(permissions)) {
+  if (!(await isTechnicianOnAnySpace(cloudId, tokens.accessToken))) {
     throw new SignInError('no_access');
   }
 
@@ -230,19 +228,32 @@ export async function verifyTechnician(session) {
   const accessToken = await getUserAccessToken(session.accountId);
   if (!accessToken) return false;
 
-  const response = await api.fetch(technicianPermissionsUrl(session.cloudId, PROJECT_KEY), {
-    headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` }
-  });
+  return isTechnicianOnAnySpace(session.cloudId, accessToken);
+}
 
-  if (response.status === 401 || response.status === 403 || response.status === 404) {
-    return false;
-  }
+/**
+ * True when the user is a technician (can browse and be assigned work) in
+ * at least one configured space (src/spaces.js). One `mypermissions` call
+ * per space, all at once; spaces are few. See combineSpaceAccess for how a
+ * temporary Atlassian failure is handled.
+ */
+async function isTechnicianOnAnySpace(cloudId, accessToken) {
+  const results = await Promise.all(
+    allSpaces().map(async (space) => {
+      try {
+        const response = await api.fetch(technicianPermissionsUrl(cloudId, space.key), {
+          headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` }
+        });
+        if (response.status === 401 || response.status === 403 || response.status === 404) return false;
+        if (!response.ok) return new Error(`Checking technician access on ${space.key} returned ${response.status}`);
+        return hasTechnicianAccess(await response.json());
+      } catch (error) {
+        return error;
+      }
+    })
+  );
 
-  if (!response.ok) {
-    throw new Error(`Checking technician access returned ${response.status}`);
-  }
-
-  return hasTechnicianAccess(await response.json());
+  return combineSpaceAccess(results);
 }
 
 /** Forget a technician's Atlassian tokens. */

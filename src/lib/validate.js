@@ -192,3 +192,35 @@ export function chooseOrigin(query, stored, now = Date.now()) {
   const fixIsNewer = Number.isFinite(recordedMs) && (!Number.isFinite(storedMs) || recordedMs > storedMs);
   return { origin: storedOrigin && !fixIsNewer ? storedOrigin : checked.value, save: false };
 }
+
+// Files a technician may attach from the phone: photos and PDFs.
+const UPLOAD_TYPES = /^(image\/(jpeg|png|webp|heic|heif|gif)|application\/pdf)$/;
+export const MAX_UPLOAD_BYTES = 2_200_000;
+
+/**
+ * Check a file upload `{ filename, contentType, data }` (data is base64).
+ * Returns `{ ok: true, value: { filename, contentType, bytes } }` or
+ * `{ ok: false, error }`.
+ */
+export function validateUpload(data) {
+  const contentType = String(data?.contentType || '').toLowerCase();
+  if (!UPLOAD_TYPES.test(contentType)) {
+    return { ok: false, error: 'Only photos (JPEG, PNG, WebP, HEIC) and PDFs can be attached here.' };
+  }
+
+  const base64 = typeof data?.data === 'string' ? data.data : '';
+  if (!base64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) {
+    return { ok: false, error: 'The file is empty or damaged.' };
+  }
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length === 0) return { ok: false, error: 'The file is empty or damaged.' };
+  if (bytes.length > MAX_UPLOAD_BYTES) return { ok: false, error: 'The file is larger than 2 MB.' };
+
+  // A plain name: no paths, no control characters, at most 120 characters.
+  const extension = contentType === 'application/pdf' ? 'pdf' : contentType.split('/')[1].replace('jpeg', 'jpg');
+  let filename = String(data?.filename || '').split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f"]/g, '').trim();
+  if (!filename) filename = `photo-${Date.now()}.${extension}`;
+  if (filename.length > 120) filename = filename.slice(-120);
+
+  return { ok: true, value: { filename, contentType, bytes } };
+}
