@@ -19,15 +19,16 @@
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { captureKey, visitFieldsToRead, visitSettingsKey, visitSpaceFor } from './field-visit-config.js';
-import { appendRefusal, createTripCapture, routeFrom, siteCoordinatesUpdate } from './lib/trip-capture.js';
-import { isInServiceArea, pairKey } from './lib/ola-maps.js';
+import { appendRefusal, createTripCapture, siteCoordinatesUpdate } from './lib/trip-capture.js';
+import { assigneeToRestore, assignmentFields, currentAssignment } from './lib/assignment.js';
+import { isInServiceArea } from './lib/ola-maps.js';
 import { parseCoordinates } from './lib/coordinates.js';
-import { fetchDistanceMatrix } from './ola-maps.js';
+import { fetchRoadDistance } from './ola-maps.js';
 import { ensureOk } from './jira.js';
 import { refreshJob } from './jobs.js';
 
 // Attachments are only needed by Complete visit, not by the trips.
-const TRIP_FIELDS = [...visitFieldsToRead().filter((id) => id !== 'attachment'), 'created'].join(',');
+const TRIP_FIELDS = [...visitFieldsToRead().filter((id) => id !== 'attachment'), 'created', 'creator'].join(',');
 const CAPTURE_TTL = { value: 10, unit: 'MINUTES' };
 const LOCK_TTL = { value: 60, unit: 'SECONDS' };
 
@@ -146,9 +147,90 @@ async function getRoute(from, to) {
   if (!process.env.OLA_MAPS_API_KEY) throw new Error('OLA_MAPS_API_KEY is not set.');
   if (!isInServiceArea(from) || !isInServiceArea(to)) return null;
 
-  const matrix = await fetchDistanceMatrix([from], [to]);
-  if (!matrix) throw new Error('The route service did not answer.');
-  return routeFrom(matrix.get(pairKey(from, to)));
+  const road = await fetchRoadDistance(from, to);
+  if (!road) return null;
+  return {
+    ...road,
+    source: 'Ola Maps distance matrix',
+    site: { latitude: to.latitude, longitude: to.longitude }
+  };
+}
+
+/** Every history entry of an issue (Jira pages them, 100 at a time). */
+async function getHistories(issueKey) {
+  const histories = [];
+  for (let startAt = 0; ; ) {
+    const response = await api.asApp().requestJira(
+      route`/rest/api/3/issue/${issueKey}/changelog?startAt=${startAt}&maxResults=100`,
+      { headers: { Accept: 'application/json' } }
+    );
+    await ensureOk(response, `Reading the history of ${issueKey}`);
+    const page = await response.json();
+    const values = page.values || [];
+    histories.push(...values);
+    if (page.isLast !== false || values.length === 0) return histories;
+    startAt += values.length;
+  }
+}
+
+const ASSIGNMENT_EVENTS = new Set(['avi:jira:created:issue', 'avi:jira:updated:issue', 'avi:jira:assigned:issue']);
+
+/**
+ * Keep Technician Assigned At and Dispatched By on the current
+ * assignment (lib/assignment.js), from a Jira issue event, and keep the
+ * technician of a started visit from changing. Reads the history only
+ * when the assignee changed or the fields are out of step with it, so an
+ * ordinary edit costs one read. Never throws: a failure is logged and
+ * the next event repairs it.
+ */
+export async function stampAssignment(event) {
+  const issueKey = event?.issue?.key;
+  if (!issueKey || !ASSIGNMENT_EVENTS.has(event.eventType)) return;
+  const projectId = event.issue.fields?.project?.id;
+  if (projectId && !visitSpaceFor(projectId)) return;
+
+  try {
+    const issue = await getVisitIssue(issueKey);
+    const space = issue && visitSpaceFor(issue.fields.project?.id);
+    if (!space?.fields.technicianAssignedAt || !space.assignableStatuses) return;
+
+    const items = event.changelog?.items;
+    const assigneeChanged =
+      event.eventType !== 'avi:jira:updated:issue' ||
+      !Array.isArray(items) ||
+      items.some((item) => item.fieldId === 'assignee' || item.field === 'assignee');
+    const outOfStep = Boolean(issue.fields.assignee) !== Boolean(issue.fields[space.fields.technicianAssignedAt]);
+    if (!assigneeChanged && !outOfStep) return;
+
+    const assignment = currentAssignment({
+      histories: await getHistories(issueKey),
+      created: issue.fields.created,
+      creatorId: issue.fields.creator?.accountId ?? null,
+      assigneeId: issue.fields.assignee?.accountId ?? null,
+      assignableStatuses: space.assignableStatuses
+    });
+    const writes = assignmentFields(space, assignment, issue.fields);
+    if (Object.keys(writes).length > 0) await updateVisitFields(issueKey, writes);
+
+    // From Start trip on the technician must not change: put theirs back.
+    const restore = assigneeToRestore({
+      statusId: issue.fields.status?.id,
+      assignableStatuses: space.assignableStatuses,
+      assigneeId: issue.fields.assignee?.accountId ?? null,
+      assignment
+    });
+    if (restore !== undefined) {
+      const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/assignee`, {
+        method: 'PUT',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId: restore })
+      });
+      await ensureOk(response, `Putting the technician back on ${issueKey}`);
+      console.warn('Assignee changed after Start trip; the technician was put back', { issueKey });
+    }
+  } catch (error) {
+    console.error(`Stamping the assignment on ${issueKey} failed:`, error?.message || error, error?.details || '');
+  }
 }
 
 /** Start/End trip from the technician web app. */

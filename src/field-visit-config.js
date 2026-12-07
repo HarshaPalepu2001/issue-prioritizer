@@ -92,7 +92,7 @@ export function visitFieldsToRead(spaces = VISIT_SPACES) {
  *     capturedAt: 1764842400000,            // server time, epoch ms
  *     latitude: 12.9716, longitude: 77.5946, // from the phone
  *     accuracy: 18,                         // metres
- *     route: { distanceKm: 6.1, durationMin: 18 } // start only; null if none
+ *     route: { distanceKm: 6.1 }            // start only; null if none
  *   }
  *
  * The fields written must match it: Trip Start/End Coordinates =

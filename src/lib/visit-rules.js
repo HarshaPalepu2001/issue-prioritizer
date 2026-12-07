@@ -139,7 +139,7 @@ export function checkStartTrip(visit) {
 
   // A route of 0 km is a real answer: the trip started at the customer.
   const route = capture.route;
-  if (!route || !(route.distanceKm >= 0) || !(route.durationMin >= 0)) {
+  if (!route || !(route.distanceKm >= 0)) {
     failures.push({
       check: 'no-route',
       message: 'Start trip needs a driving route to the customer, and none was found from where you are.',
@@ -187,7 +187,7 @@ export function checkEndTrip(visit) {
   if (away > settings.arrivalRadiusM) {
     failures.push({
       check: 'too-far',
-      message: `You must be within ${settings.arrivalRadiusM} m of the customer address to end the trip. You are ${Math.round(away)} m away.`,
+      message: `You must be within ${settings.arrivalRadiusM} m of the customer address to end the trip. You are ${Math.ceil(away)} m away.`,
     });
   }
 

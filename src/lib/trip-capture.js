@@ -38,7 +38,7 @@ export const MAX_REFUSALS = 20;
 
 // Any route passes the rules' "a route exists" check; used to run every
 // other Start trip rule before paying for a route call.
-const ANY_ROUTE = { distanceKm: 1, durationMin: 1 };
+const ANY_ROUTE = { distanceKm: 1 };
 
 // ---------------------------------------------------------------------------
 // Values written to Jira
@@ -57,10 +57,24 @@ export function mapUrl(point) {
 /** Whole minutes from one time to another, never negative; null if unknown. */
 function minutesBetween(fromMs, toMs) {
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return null;
-  return Math.max(0, Math.round((toMs - fromMs) / 60000));
+  // Whole minutes between the two times as Jira shows them (Jira keeps
+  // date-times to the minute), so anyone can check it by subtracting the
+  // times on the ticket: 3:20:50 → 3:25:10 is 5, as 3:20 → 3:25 reads.
+  return Math.max(0, Math.floor(toMs / 60000) - Math.floor(fromMs / 60000));
 }
 
 const round = (value, decimals) => Math.round(value * 10 ** decimals) / 10 ** decimals;
+
+// What proves a road distance: the provider's answer, which service gave
+// it, the request id to quote to that service, when it was asked and the
+// customer pin it was asked for (Site Coordinates can change later).
+const ROUTE_EVIDENCE = ['distanceKm', 'source', 'requestId', 'askedAt', 'site'];
+
+function routeEvidence(route) {
+  const evidence = {};
+  for (const key of ROUTE_EVIDENCE) if (route[key] !== undefined) evidence[key] = route[key];
+  return evidence;
+}
 
 /** The capture record (see captureKey in field-visit-config.js). */
 export function buildCapture({ action, issueKey, accountId, now, reading, route = null }) {
@@ -72,7 +86,9 @@ export function buildCapture({ action, issueKey, accountId, now, reading, route 
     latitude: reading.latitude,
     longitude: reading.longitude,
     accuracy: reading.accuracy,
-    route: route ? { distanceKm: route.distanceKm, durationMin: route.durationMin } : null
+    // Road distance only: the visit keeps facts, never a predicted drive
+    // time (Harsha, 2026-12-07). Kept with what proves it.
+    route: route ? routeEvidence(route) : null
   };
 }
 
@@ -89,10 +105,10 @@ export function tripFields(space, capture, issueFields) {
       [f.tripStartedAt]: at,
       [f.tripStartCoordinates]: formatCoordinates(capture),
       [f.tripStartMap]: mapUrl(capture),
+      [f.tripStartGpsAccuracy]: round(capture.accuracy, 1),
       [f.fieldTechnician]: { accountId: capture.accountId },
-      [f.dispatchLag]: minutesBetween(Date.parse(issueFields.created), capture.capturedAt),
-      [f.travelDistance]: capture.route ? round(capture.route.distanceKm, 2) : null,
-      [f.expectedTravelTime]: capture.route ? Math.round(capture.route.durationMin) : null
+      [f.dispatchTime]: minutesBetween(Date.parse(issueFields.created), capture.capturedAt),
+      [f.travelDistance]: capture.route ? round(capture.route.distanceKm, 2) : null
     };
   }
 
@@ -119,12 +135,6 @@ export function previousValues(writes, issueFields) {
   const previous = {};
   for (const id of Object.keys(writes)) previous[id] = writableValue(issueFields[id]);
   return previous;
-}
-
-/** The driving route between two points from a distance matrix answer. */
-export function routeFrom(leg) {
-  if (!leg || !Number.isFinite(leg.distanceKm) || !Number.isFinite(leg.travelMinutes)) return null;
-  return { distanceKm: leg.distanceKm, durationMin: leg.travelMinutes };
 }
 
 // ---------------------------------------------------------------------------
@@ -244,7 +254,7 @@ const reply = (status, body) => ({ status, body });
  * status and { error } the phone shows as is.
  *
  * deps: getIssue(key) → issue | null, getSettings(projectId),
- *       getRoute(from, to) → { distanceKm, durationMin } | null (throws when
+ *       getRoute(from, to) → { distanceKm, source, requestId, askedAt, site } | null (throws when
  *       the route service can't answer), lock(key) → boolean, unlock(key),
  *       saveCapture(key, action, record), deleteCapture(key, action),
  *       updateFields(key, fields), transition(key, transitionId),
@@ -315,7 +325,7 @@ export function createTripCapture(deps) {
         log.error('Route service failed', { issueKey, error: error?.message });
         return reply(503, { error: 'The route service is not answering; try Start trip again in a minute.' });
       }
-      capture = { ...capture, route: route ?? null };
+      capture = { ...capture, route: route ? routeEvidence(route) : null };
       context.capture = capture;
     }
 

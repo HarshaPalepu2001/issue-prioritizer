@@ -76,7 +76,7 @@ describe('Start trip', () => {
 
   test('allows a start at the customer site by default, with a 0 km route', () => {
     const fields = fieldsBeforeStart({ [F.tripStartCoordinates]: formatCoordinates(SITE) });
-    const capture = startCapture({ ...SITE, route: { distanceKm: 0, durationMin: 0 } });
+    const capture = startCapture({ ...SITE, route: { distanceKm: 0 } });
     assert.deepEqual(checkStartTrip(start({ capture, fields })), []);
   });
 
@@ -94,8 +94,8 @@ describe('Start trip', () => {
 
   test('refuses when no driving route was found', () => {
     assert.deepEqual(checksOf(checkStartTrip(start({ capture: startCapture({ route: null }) }))), ['no-route']);
-    assert.deepEqual(checksOf(checkStartTrip(start({ capture: startCapture({ route: { distanceKm: Number.NaN, durationMin: 3 } }) }))), ['no-route']);
-    assert.deepEqual(checksOf(checkStartTrip(start({ capture: startCapture({ route: { distanceKm: 2, durationMin: -1 } }) }))), ['no-route']);
+    assert.deepEqual(checksOf(checkStartTrip(start({ capture: startCapture({ route: { distanceKm: Number.NaN } }) }))), ['no-route']);
+    assert.deepEqual(checksOf(checkStartTrip(start({ capture: startCapture({ route: { distanceKm: -1 } }) }))), ['no-route']);
   });
 
   test('refuses when the ticket does not hold what the page captured', () => {

@@ -24,6 +24,8 @@ import { getOpenJobsFor, getProjectIssue } from './jira.js';
 import { locateTickets } from './geo.js';
 import { syncSiteCoordinates } from './visit-jira.js';
 import { tripFor } from './lib/trip-capture.js';
+import { isOpenJob } from './lib/tickets.js';
+import { SPACES } from './spaces.js';
 import { visitSpaceFor } from './field-visit-config.js';
 import { JOB_RESYNC_HOURS } from './config.js';
 
@@ -42,7 +44,8 @@ const metaKey = (accountId) => `jobsmeta:${accountId}`;
 // 3: rebuilt after geocoding moved to PIN-checked Geoapify + Ola Maps.
 // 4: jobs carry locationPrecision.
 // 5: jobs from every space; field visits carry their trip step.
-const JOB_SCHEMA = 5;
+// 6: a field visit leaves the list at Visit Complete (jobDoneStatuses).
+const JOB_SCHEMA = 6;
 
 // Fields that matter to the technician. A change in any of them bumps the
 // list version, so the phone reloads its list; edits to anything else (for
@@ -54,9 +57,9 @@ const VISIBLE_FIELDS = [
   'trip'
 ];
 
-/** True when a ticket belongs on its assignee's job list. */
+/** True when a ticket belongs on its assignee's job list (lib/tickets.js). */
 function isOpenAssignedJob(ticket) {
-  return Boolean(ticket?.assignee?.accountId && ticket.address && ticket.statusCategory !== 'done');
+  return isOpenJob(ticket, SPACES);
 }
 
 /**

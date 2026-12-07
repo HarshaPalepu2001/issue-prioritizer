@@ -15,7 +15,6 @@ import {
   mapUrl,
   MAX_REFUSALS,
   previousValues,
-  routeFrom,
   siteCoordinatesUpdate,
   tripFields,
   tripFor
@@ -27,7 +26,7 @@ import { F, FAR_AWAY, FV, FV_PROJECT, ISSUE_KEY, NEAR_SITE, NOW, SITE, STATUS, T
 
 const iso = (ms) => new Date(ms).toISOString();
 const CREATED = NOW - 45 * 60_000;
-const ROUTE = { distanceKm: 6.137, durationMin: 18.4 };
+const ROUTE = { distanceKm: 6.137 };
 const quiet = { info() {}, warn() {}, error() {} };
 
 // A point about 200 m north of the site: outside 50 m, a normal "not there yet".
@@ -167,10 +166,12 @@ test('Start trip writes every start field, passes the validator and moves to En 
   assert.equal(f[F.tripStartCoordinates], formatCoordinates(FAR_AWAY));
   assert.equal(f[F.tripStartMap], mapUrl(FAR_AWAY));
   assert.deepEqual(f[F.fieldTechnician], { accountId: TECH });
-  assert.equal(f[F.dispatchLag], 45);
+  assert.equal(f[F.dispatchTime], 45);
+  assert.equal(f[F.tripStartGpsAccuracy], 15);
   assert.equal(f[F.travelDistance], 6.14);
-  assert.equal(f[F.expectedTravelTime], 18);
-  assert.deepEqual(result.body.route, { distanceKm: ROUTE.distanceKm, durationMin: ROUTE.durationMin });
+  // No predicted drive time anywhere: not in a field, not in the record.
+  assert.equal(f.customfield_13685, undefined);
+  assert.deepEqual(result.body.route, { distanceKm: ROUTE.distanceKm });
   assert.deepEqual(result.body.site, SITE);
 });
 
@@ -240,12 +241,11 @@ test('a weak GPS reading is refused at both trips', async () => {
 });
 
 test('Start trip at the customer site is recorded by default, even with a 0 km route', async () => {
-  const w = world({ route: { distanceKm: 0, durationMin: 0 } });
+  const w = world({ route: { distanceKm: 0 } });
   const result = await startTrip(w, NEAR_SITE);
   assert.equal(result.status, 200);
   assert.equal(w.issue.fields.status.id, STATUS.EN_ROUTE);
   assert.equal(w.issue.fields[F.travelDistance], 0);
-  assert.equal(w.issue.fields[F.expectedTravelTime], 0);
 });
 
 test('with a space minimum, Start trip at the site is refused without a route call', async () => {
@@ -417,10 +417,10 @@ test('jiraDateTime is UTC in the form Jira accepts', () => {
 test('tripFields: unknown times give null minutes, never negative', () => {
   const capture = { action: 'start', accountId: TECH, capturedAt: NOW, ...FAR_AWAY, accuracy: 5, route: null };
   const start = tripFields(FV, capture, { created: 'garbage' });
-  assert.equal(start[F.dispatchLag], null);
+  assert.equal(start[F.dispatchTime], null);
   assert.equal(start[F.travelDistance], null);
   const future = tripFields(FV, capture, { created: iso(NOW + 60_000) });
-  assert.equal(future[F.dispatchLag], 0);
+  assert.equal(future[F.dispatchTime], 0);
   const end = tripFields(FV, { ...capture, action: 'end' }, { [F.siteCoordinates]: null });
   assert.equal(end[F.arrivalDistance], null);
   assert.equal(end[F.travelTime], null);
@@ -431,10 +431,43 @@ test('previousValues puts back users as { accountId } and empty fields as null',
   assert.deepEqual(previousValues(writes, { b: { accountId: 'old', displayName: 'Old' }, c: '' }), { a: null, b: { accountId: 'old' }, c: '' });
 });
 
-test('routeFrom accepts only a complete leg', () => {
-  assert.deepEqual(routeFrom({ distanceKm: 2, travelMinutes: 7 }), { distanceKm: 2, durationMin: 7 });
-  assert.equal(routeFrom(undefined), null);
-  assert.equal(routeFrom({ distanceKm: NaN, travelMinutes: 7 }), null);
+test('durations are whole minutes between the times as Jira shows them', () => {
+  // FV-10: created 14:41:57.979, Start trip 15:20:00.808, End trip 17:39:09.527 (IST).
+  const created = '2026-12-07T09:11:57.979Z';
+  const startedAt = Date.parse('2026-12-07T09:50:00.808Z');
+  const start = tripFields(FV, { action: 'start', accountId: TECH, capturedAt: startedAt, ...FAR_AWAY, accuracy: 8.266, route: null }, { created });
+  assert.equal(start[F.dispatchTime], 39); // 15:20 − 14:41 on the ticket, though only 38 min 3 s passed
+  assert.equal(start[F.tripStartGpsAccuracy], 8.3);
+  const end = tripFields(
+    FV,
+    { action: 'end', accountId: TECH, capturedAt: Date.parse('2026-12-07T12:09:09.527Z'), ...NEAR_SITE, accuracy: 8.4, route: null },
+    { [F.tripStartedAt]: '2026-12-07T15:20:00.000+0530', [F.siteCoordinates]: formatCoordinates(SITE) }
+  );
+  assert.equal(end[F.travelTime], 139);
+  // 3:20:50 → 3:25:10 reads 3:20 → 3:25 on the ticket: 5, not the 4 min 20 s that passed.
+  const short = tripFields(
+    FV,
+    { action: 'end', accountId: TECH, capturedAt: Date.parse('2026-12-07T09:55:10.000Z'), ...NEAR_SITE, accuracy: 5, route: null },
+    { [F.tripStartedAt]: '2026-12-07T09:50:50.000Z', [F.siteCoordinates]: formatCoordinates(SITE) }
+  );
+  assert.equal(short[F.travelTime], 5);
+});
+
+test('Start trip keeps the proof of its road distance, and no drive time', async () => {
+  const answer = {
+    distanceKm: 4.984,
+    source: 'Ola Maps distance matrix',
+    requestId: 'b1c2',
+    askedAt: '2026-12-04T09:59:59.000Z',
+    site: SITE,
+    durationMin: 16.15
+  };
+  const w = world({ route: answer });
+  const result = await startTrip(w);
+  assert.equal(result.status, 200);
+  assert.equal(w.issue.fields[F.travelDistance], 4.98);
+  const { durationMin, ...proof } = answer;
+  assert.deepEqual(w.properties.get('fieldtrip.capture.start').route, proof);
 });
 
 test('the refusal list keeps the newest entries and the full count', () => {

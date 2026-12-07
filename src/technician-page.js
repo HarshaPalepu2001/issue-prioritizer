@@ -1095,6 +1095,16 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination) + '&travelmode=driving';
   }
 
+  // The pin as Jira stores Site Coordinates: "lat, lng", 6 decimals.
+  function coordinatesText(job) {
+    return job.latitude.toFixed(6) + ', ' + job.longitude.toFixed(6);
+  }
+
+  // Google Maps showing the pin (no directions).
+  function pinUrl(job) {
+    return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(job.latitude + ',' + job.longitude);
+  }
+
   function jiraUrl(key) {
     var site = state.me && state.me.siteUrl;
     return site && /^https:\/\//.test(site) ? site.replace(/\/+$/, '') + '/browse/' + encodeURIComponent(key) : null;
@@ -1335,9 +1345,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     fact('Customer', customer.displayName);
     fact('Email', email ? el('a', { href: 'mailto:' + email, textContent: email }) : null);
     fact('Address', addressOf(job));
+    // The pin itself, never the map service's name for it: that name is
+    // whatever place it matched (often a business the customer never
+    // wrote), and Google calls the same point something else again.
     if (hasCoordinates(job)) {
-      fact('Pinned at', (job.formattedAddress || job.latitude + ', ' + job.longitude) +
-        ' (' + (PRECISION_TEXT[job.locationPrecision] || PRECISION_TEXT.area) + ')');
+      fact('Pinned at', el('span', {}, [
+        el('a', { href: pinUrl(job), target: '_blank', rel: 'noopener noreferrer', textContent: coordinatesText(job) }),
+        ' (' + (PRECISION_TEXT[job.locationPrecision] || PRECISION_TEXT.area) + ')'
+      ]));
     }
     fact('Distance', travelText(job) ? travelText(job) + ' from you' : null);
     fact('Arrive', arrival ? 'About ' + timeText(arrival) + ', following this order' : null);
@@ -1498,7 +1513,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   function tripStarted(job, reply) {
     var route = reply.route;
     var facts = 'Trip started at ' + timeText(new Date(reply.recordedAt || Date.now())) +
-      (route ? ': ' + route.distanceKm.toFixed(1) + ' km by road, about ' + Math.round(route.durationMin) + ' min.' : '.');
+      (route ? ': ' + route.distanceKm.toFixed(1) + ' km by road to the customer.' : '.');
     var site = reply.site && typeof reply.site.latitude === 'number' ? reply.site : null;
     var destination = site ? site.latitude + ',' + site.longitude : addressOf(job);
     var url = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination) + '&travelmode=driving';

@@ -24,6 +24,7 @@ import { learnTraffic } from './traffic.js';
 import { listTechnicianLocations } from './sessions.js';
 import { getAppUrl } from './atlassian-auth.js';
 import { handleIssueEvent } from './jobs.js';
+import { stampAssignment } from './visit-jira.js';
 import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
 import { handleTechnicianRequest } from './technician-app.js';
 import { forDispatcher } from './lib/technician-status.js';
@@ -143,7 +144,10 @@ export const technicianApp = handleTechnicianRequest;
 
 // Trigger: Jira issue created / updated / assigned / deleted in a
 // configured space (src/spaces.js).
-export const issueEvents = handleIssueEvent;
+export async function issueEvents(event) {
+  await handleIssueEvent(event);
+  await stampAssignment(event);
+}
 
 // Workflow validator: one validator for every checked transition of a field
 // visit space (Start trip, End trip, Complete visit, Close).

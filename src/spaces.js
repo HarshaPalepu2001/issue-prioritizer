@@ -60,19 +60,28 @@ export const SPACES = {
         10894: 'complete', // Complete visit (41)          In Progress → Visit Complete
         6: 'close', //        Log feedback and close (51)  Visit Complete → Closed
       },
+      // Visit Complete: the technician's part is over (the feedback call and
+      // close are the office's), so the job leaves their list and counts as
+      // done for the day, though the request is still open in Jira.
+      jobDoneStatuses: ['10894'],
+      // Open, Assigned: the assignee may change until Start trip, and
+      // Technician Assigned At follows every change (lib/assignment.js).
+      assignableStatuses: ['1', '10842'],
       trips: {
         start: { fromStatus: '10842', transitionId: '21', toStatus: '10893' },
         end: { fromStatus: '10893', transitionId: '31', toStatus: '10005' },
       },
       fields: {
         siteCoordinates: 'customfield_13674',
+        technicianAssignedAt: 'customfield_13677',
+        dispatchedBy: 'customfield_13676',
         fieldTechnician: 'customfield_13675',
         tripStartedAt: 'customfield_13645',
         tripStartCoordinates: 'customfield_13672',
         tripStartMap: 'customfield_13646',
-        dispatchLag: 'customfield_13652',
+        tripStartGpsAccuracy: 'customfield_13644',
+        dispatchTime: 'customfield_13652', // Created → En Route
         travelDistance: 'customfield_13654',
-        expectedTravelTime: 'customfield_13685',
         tripEndedAt: 'customfield_13650',
         tripEndCoordinates: 'customfield_13673',
         tripEndGpsAccuracy: 'customfield_13649',

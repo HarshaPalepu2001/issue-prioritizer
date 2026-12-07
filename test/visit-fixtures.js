@@ -41,7 +41,7 @@ export function startCapture(overrides = {}) {
     capturedAt: NOW - 5_000,
     ...FAR_AWAY,
     accuracy: 20,
-    route: { distanceKm: 6.1, durationMin: 18 },
+    route: { distanceKm: 6.1 },
     ...overrides,
   };
 }

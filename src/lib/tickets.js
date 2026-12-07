@@ -68,9 +68,29 @@ const ACCOUNT_ID = /^[A-Za-z0-9:-]+$/;
 /** JQL for one technician's open jobs in every space. */
 export function openJobsJql(accountId, spaces) {
   if (!ACCOUNT_ID.test(accountId || '')) throw new Error('Unexpected account id format.');
-  const hasAddress = hasAddressJql(spaces);
-  if (!hasAddress) return null;
-  return `${hasAddress} AND assignee = "${accountId}" AND statusCategory != Done ORDER BY created ASC`;
+  const clauses = allSpaces(spaces).map((space) => {
+    const parts = [`project = ${Number(space.id)}`, `${jqlField(space.addressField)} IS NOT EMPTY`];
+    const doneIds = jobDoneStatusIds(space);
+    if (doneIds.length) parts.push(`status NOT IN (${doneIds.join(', ')})`);
+    return `(${parts.join(' AND ')})`;
+  });
+  if (!clauses.length) return null;
+  return `(${clauses.join(' OR ')}) AND assignee = "${accountId}" AND statusCategory != Done ORDER BY created ASC`;
+}
+
+/** Status ids where a space's jobs are over for the technician (numbers only). */
+function jobDoneStatusIds(space) {
+  return (space?.visit?.jobDoneStatuses || []).map(String).filter((id) => /^\d+$/.test(id));
+}
+
+/**
+ * True when a ticket belongs on its assignee's job list: assigned, with an
+ * address, not done, and not at a status where its space says the
+ * technician's job is over (a field visit at Visit Complete).
+ */
+export function isOpenJob(ticket, spaces) {
+  if (!ticket?.assignee?.accountId || !ticket.address || ticket.statusCategory === 'done') return false;
+  return !jobDoneStatusIds(spaceById(ticket.projectId, spaces)).includes(String(ticket.statusId));
 }
 
 /** JQL for the dispatcher view: one space's tickets with an address. */

@@ -112,12 +112,31 @@ describe('building the transition fields', () => {
     assert.deepEqual(buildTransitionFields(screen, complete), {
       ok: true,
       fields: {
-        customfield_13659: 'Replaced the capacitor',
+        // REST v3 takes multi-line text fields only as a document (ADF);
+        // a plain string is refused ("Operation value must be an Atlassian
+        // Document"), as Work Summary was on FV-10 on 7 Dec 2026.
+        customfield_13659: {
+          type: 'doc',
+          version: 1,
+          content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Replaced the capacitor' }] }]
+        },
         customfield_13660: 'Ravi',
         customfield_13661: { id: '19264' },
         customfield_13662: { id: '19266' }
       }
     });
+  });
+
+  test('multi-line text keeps its lines and paragraphs in the document', () => {
+    const result = buildTransitionFields(screen, { ...complete, customfield_13659: 'Line one\nLine two\n\nNext part' });
+    assert.deepEqual(result.fields.customfield_13659.content, [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Line one' }, { type: 'hardBreak' }, { type: 'text', text: 'Line two' }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'Next part' }] }
+    ]);
+  });
+
+  test('one-line text stays a plain string', () => {
+    assert.equal(buildTransitionFields(screen, complete).fields.customfield_13660, 'Ravi');
   });
 
   test('names every required field left empty, as Jira\'s screen does', () => {

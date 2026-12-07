@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SPACES } from '../src/spaces.js';
-import { hasAddressJql, jqlField, openJobsJql, spaceTicketsJql, ticketFields, toTicket } from '../src/lib/tickets.js';
+import { hasAddressJql, isOpenJob, jqlField, openJobsJql, spaceTicketsJql, ticketFields, toTicket } from '../src/lib/tickets.js';
 import { combineSpaceAccess } from '../src/lib/oauth.js';
 import { matchRoute } from '../src/lib/http.js';
 
@@ -29,9 +29,29 @@ test('JQL uses project ids and each space\'s own address field', () => {
     '((project = 11920 AND cf[13631] IS NOT EMPTY) OR (project = 11924 AND cf[13636] IS NOT EMPTY))'
   );
   assert.equal(hasAddressJql({}), null);
-  assert.match(openJobsJql('712020:abc-1', SPACES), /AND assignee = "712020:abc-1" AND statusCategory != Done ORDER BY created ASC$/);
+  assert.equal(
+    openJobsJql('712020:abc-1', SPACES),
+    '((project = 11920 AND cf[13631] IS NOT EMPTY) OR (project = 11924 AND cf[13636] IS NOT EMPTY AND status NOT IN (10894)))' +
+      ' AND assignee = "712020:abc-1" AND statusCategory != Done ORDER BY created ASC'
+  );
   assert.equal(openJobsJql('712020:abc', {}), null);
   assert.equal(spaceTicketsJql(FV, { openOnly: true }), 'project = 11924 AND cf[13636] IS NOT EMPTY AND statusCategory != Done ORDER BY created DESC');
+});
+
+test('a field visit leaves the technician\'s list at Visit Complete; other jobs when done', () => {
+  const assignee = { accountId: '712020:abc' };
+  const visit = (statusId, statusCategory = 'indeterminate') =>
+    ({ projectId: '11924', assignee, address: 'Site', statusId, statusCategory });
+
+  assert.equal(isOpenJob(visit('10842'), SPACES), true, 'Assigned');
+  assert.equal(isOpenJob(visit('10005'), SPACES), true, 'In Progress');
+  assert.equal(isOpenJob(visit('10894'), SPACES), false, 'Visit Complete: the office takes over');
+  assert.equal(isOpenJob(visit('6', 'done'), SPACES), false, 'Closed');
+  // A space without visits keeps a job until its status is done.
+  assert.equal(isOpenJob({ ...visit('10894'), projectId: '11920' }, SPACES), true);
+  assert.equal(isOpenJob({ ...visit('10005'), assignee: null }, SPACES), false, 'no assignee');
+  assert.equal(isOpenJob({ ...visit('10005'), address: '' }, SPACES), false, 'no address');
+  assert.equal(isOpenJob(null, SPACES), false);
 });
 
 test('an account id that could break out of the JQL string is refused', () => {

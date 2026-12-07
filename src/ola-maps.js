@@ -18,6 +18,7 @@ import { OLA_MAPS_SETTINGS } from './config.js';
 import {
   buildDistanceMatrixUrl,
   groupPairsByOrigin,
+  pairKey,
   parseDistanceMatrixResponse,
   splitMatrix,
   uniqueValidPoints
@@ -82,6 +83,38 @@ async function runRequests(requests, basic = OLA_MAPS_SETTINGS.useBasicMatrix) {
   }
 
   return merged.size > 0 ? merged : null;
+}
+
+/**
+ * Road distance between two points, with what proves it: Ola's request id
+ * (Ola can look the request up by it) and when it was asked. One pair, one
+ * request. Returns { distanceKm, requestId, askedAt }, or null when Ola
+ * found no road route; throws when Ola can't be reached or refuses.
+ */
+export async function fetchRoadDistance(from, to, options = {}) {
+  const apiKey = process.env.OLA_MAPS_API_KEY;
+  if (!apiKey) throw new Error('OLA_MAPS_API_KEY is not set.');
+
+  const requestId = crypto.randomUUID();
+  const askedAt = new Date().toISOString();
+  const url = buildDistanceMatrixUrl({
+    origins: [from],
+    destinations: [to],
+    apiKey,
+    basic: options.basic ?? OLA_MAPS_SETTINGS.useBasicMatrix
+  });
+
+  let response;
+  try {
+    response = await api.fetch(url, { method: 'GET', headers: { 'X-Request-Id': requestId } });
+  } catch {
+    // Not the error itself: the request URL carries the API key.
+    throw new Error('Ola Maps could not be reached.');
+  }
+  if (!response.ok) throw new Error(`Ola Maps Distance Matrix returned ${response.status}.`);
+
+  const leg = parseDistanceMatrixResponse(await response.json(), [from], [to]).get(pairKey(from, to));
+  return leg ? { distanceKm: leg.distanceKm, requestId, askedAt } : null;
 }
 
 /**

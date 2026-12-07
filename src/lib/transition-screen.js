@@ -122,7 +122,10 @@ function jiraDateTime(value) {
   return new Date(ms).toISOString().replace('Z', '+0000');
 }
 
-/** ADF for a plain text paragraph (description and environment need it). */
+/**
+ * ADF for plain text. REST v3 takes every multi-line text field (description,
+ * environment and each "Paragraph" custom field) only as a document.
+ */
 function adfDocument(text) {
   return {
     type: 'doc',
@@ -162,7 +165,7 @@ export function buildTransitionFields(screen, values, { files = 0 } = {}) {
       case 'paragraph': {
         const text = textOf(raw);
         if (text.length > MAX_TEXT) { wrong.push(`${field.name} is too long`); continue; }
-        if (text) value = field.id === 'description' || field.id === 'environment' ? adfDocument(text) : text;
+        if (text) value = field.kind === 'paragraph' ? adfDocument(text) : text;
         break;
       }
       case 'number': {
