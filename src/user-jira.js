@@ -46,6 +46,15 @@ async function userJira(session, path, { method = 'GET', body, rawBody, headers 
 const issuePath = (issueKey) => `/rest/api/3/issue/${encodeURIComponent(issueKey)}`;
 
 /**
+ * Store `value` as the user property `propertyKey` on the technician's own
+ * Jira profile (their own record needs no admin rights; write:jira-work).
+ */
+export async function setUserProperty(session, propertyKey, value) {
+  const path = `/rest/api/3/user/properties/${encodeURIComponent(propertyKey)}?accountId=${encodeURIComponent(session.accountId)}`;
+  return userJira(session, path, { method: 'PUT', body: value });
+}
+
+/**
  * JSM decides whether the customer sees a comment with the
  * `sd.public.comment` property. Notes are internal unless chosen otherwise.
  */

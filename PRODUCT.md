@@ -24,7 +24,7 @@ The field app is Jira itself, carried into the street: the same requests, status
 - Technician app: one self-contained HTML page served by a Forge web trigger, opened in a phone browser. Strict Content-Security-Policy: inline script and style only, no external fonts, scripts or images; text from Jira is inserted with `textContent`. Location is shared only while on duty and the page is open.
 - Queue page: Custom UI (React 16, `@forge/bridge`) inside JSM, refreshed every minute while open.
 - Jira concepts the technicians already know: issue keys (DIST-42), statuses and status categories, priorities, the JSM Urgency field, SLAs (Time to done, Time to first response), request types, internal versus customer-visible comments.
-- Work orders the technician chooses: Best route (default), SLA time left, Priority, Urgency, Due date. The first column of the list always shows the measure the list is sorted by.
+- Work orders the technician chooses, in one picker: Distance (the default) and the ticket orders (SLA time left, Priority, Urgency, Due date). Under Distance a toggle chooses Best trip or Round trip. Round trip asks where the day starts and ends: a location they saved under their own name, such as Office, Home or Service center, kept on their Jira profile, or else Current location. One tap plans it, and the pick stays until they change it. The right column of the list always shows the measure the list is sorted by. A job the technician has started a trip to, or is on site at, always leads the list.
 
 ## Capabilities and Constraints
 

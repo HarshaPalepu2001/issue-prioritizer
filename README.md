@@ -25,18 +25,21 @@ the technician can change the order while there is still time.
 The job in hand is the one opened row, with the one filled button that moves
 the day forward (*Navigate*, or *Complete job* once on site); the other jobs
 are one line each. Their right column shows the one value the list is sorted
-by (the arrival time on the best route, the SLA time left, the priority, the
-urgency or the due date), so the order always explains itself. Tapping a
+by (the arrival time on the planned trip, the SLA time left, the priority,
+the urgency or the due date), so the order always explains itself. Tapping a
 job's summary opens the full request: what the customer reported, the
 customer, every SLA, and actions to navigate, add a note, update the status
 or open Jira. Jobs closed from the app count as done for the rest of the day
 (India time).
 
-Technicians choose their **work order**, and it is saved to their account:
+Technicians choose their **work order**, and it is saved to their account.
+The picker lists Distance and the ticket orders. Under Distance a toggle
+chooses Best trip or Round trip, and it stays as they left it:
 
 | Order | Jobs come in this order |
 | --- | --- |
-| Best route (default) | By address only: the least total driving for the whole day, from where the technician is, with each drive timed for the traffic at the hour it is driven |
+| Distance · Best trip (default) | By address only: the least total driving for the whole day, from where the technician is, ending at the last job, with each drive timed for the traffic at the hour it is driven (exact for up to 12 jobs) |
+| Distance · Round trip | As Best trip, but the day starts and ends at a place the technician picks. Choosing Round trip opens a sheet: their saved locations (Office, Home, …) first, then *Current location* (where they are when they tap it, then where they start each new day). One tap plans the day. The pick stays until they change it; the way back counts in the plan |
 | SLA time left | The SLA that runs out first (breached first, paused clocks by time left) |
 | Priority | Emergency, Highest, High, … ; equal priority: the SLA that runs out first |
 | Urgency | Critical, High, Medium, Low, not set |
@@ -44,6 +47,23 @@ Technicians choose their **work order**, and it is saved to their account:
 
 Each order uses its own measure only (Priority also uses the SLA to break
 ties). Jobs that are still equal come oldest request first.
+
+**Saved locations.** *Save location* in the top bar (any order, no round
+trip needed), or *Save this location* in the Round trip sheet, stores where
+the technician is standing under any name they choose (Office, Home,
+Service center, …), up to 20. Saving a name they already use moves it. The
+list lives on the technician's own Jira profile, as the user property
+`fieldtrip.savedLocations`, so it follows them to any phone. It is written
+with their own Atlassian sign-in and read by the app (`read:jira-user`); the
+app keeps a copy in Forge KVS (`locations:<accountId>`) and uses it when Jira
+cannot be read. The page is never sent the coordinates, only names and dates.
+Removing a location asks once, because the only way back is to stand there
+and save it again.
+
+Whatever the order, a job the technician is already on leads the list: the
+job they are on site at, then any field visit they started a trip to (even
+if it was not the suggested one). The rest of the day is planned from there
+in the chosen order.
 
 The first job in the chosen order is what the dispatcher sees as the
 technician's next job. Reassigning a request, or changing its address,
@@ -95,7 +115,8 @@ pin's coordinates).
 | Sign in with Atlassian | `src/atlassian-auth.js`, `src/user-jira.js` | OAuth 2.0 (3LO); Jira writes are made with the technician's token |
 | Job cache | `src/jobs.js` | Kept current by Jira issue events, so the app never polls Jira |
 | Sessions and locations | `src/sessions.js` | Forge KVS: sessions, on-duty status, location trail for audit |
-| Preferences | `src/preferences.js` | Each technician's chosen work order |
+| Preferences | `src/preferences.js` | Each technician's chosen work order and round-trip base |
+| Saved locations | `src/saved-locations.js` | Named places on the technician's Jira profile (user property), with a KVS copy |
 | Helpers | `src/lib/*` | Distance, route planning, work orders, SLA parsing, validation, routing; covered by unit tests |
 
 Load is kept low by design:

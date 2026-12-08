@@ -20,6 +20,14 @@
 //   GET  /api/me                      who am I, am I on duty, my settings
 //   POST /api/signout                 sign this device out
 //   POST /api/preferences             { jobOrder }  how I want my jobs ordered
+//   GET  /api/places                  my saved locations (read from my Jira
+//                                     profile) and my round trip's base
+//   POST /api/places                  { name, latitude, longitude, accuracy }
+//                                     save where I am as a named location;
+//                                     { id, remove: true } removes one
+//   POST /api/round-trip              { base, latitude?, longitude?, accuracy? }
+//                                     where my round trip starts and ends: a
+//                                     saved location, or 'here' (where I am now)
 //   POST /api/day/start               { points? }   start sharing location
 //   POST /api/day/end                 { points? }   stop sharing location
 //   POST /api/location                { points, jobsVersion } → { jobsChanged }
@@ -60,7 +68,8 @@ import { buildTransitionFields, jiraErrorText } from './lib/transition-screen.js
 import { buildFormAnswers, describeForm } from './lib/forms.js';
 import { validateUpload } from './lib/validate.js';
 import { getCachedJob, getJobsVersion, isAssignedTo, listJobs, refreshJob } from './jobs.js';
-import { getPreferences, saveJobOrder } from './preferences.js';
+import { getPreferences, saveJobOrder, saveRoundTripBase } from './preferences.js';
+import { forgetLocation, getSavedLocations, saveLocation } from './saved-locations.js';
 import {
   deleteSession,
   getSession,
@@ -74,7 +83,8 @@ import {
   updateTechnicianStatus
 } from './sessions.js';
 import { haversineKm, isValidCoordinate } from './lib/distance.js';
-import { isJobOrder, JOB_ORDERS, orderJobs } from './lib/job-order.js';
+import { isJobOrder, JOB_ORDERS, jobOrderFor, planJobs } from './lib/job-order.js';
+import { roundTripBase, roundTripChoice, SET_OFF_BASE, validateLocationName, validatePlacePoint } from './lib/places.js';
 import { sessionNeedsRecheck, sessionPastGrace } from './lib/oauth.js';
 import {
   errorResponse,
@@ -224,6 +234,12 @@ async function handleApi(match, request) {
         return jsonResponse(200, { signedOut: true });
       case 'savePreferences':
         return await handleSavePreferences(session, request);
+      case 'listPlaces':
+        return await handleListPlaces(session);
+      case 'savePlace':
+        return await handleSavePlace(session, request);
+      case 'saveRoundTrip':
+        return await handleSaveRoundTrip(session, request);
       case 'startDay':
         return await handleDay(session, request, true);
       case 'endDay':
@@ -299,8 +315,79 @@ async function handleMe(session) {
     jobsVersion,
     // How this technician orders their jobs, and the choices the page offers.
     jobOrder: preferences.jobOrder,
-    jobOrders: JOB_ORDERS
+    // The Distance toggle as they last left it: Best trip or Round trip.
+    tripMode: preferences.tripMode,
+    jobOrders: JOB_ORDERS,
+    // Saved locations from the copy (no Jira call); the round-trip sheet
+    // reads them from Jira when it opens (GET /api/places).
+    ...placesReply(await getSavedLocations(session.accountId), preferences.roundTrip)
   });
+}
+
+/**
+ * The technician's saved locations and round-trip pick, as the page shows
+ * them: `places` ([{ id, name, accuracy, savedAt }], no coordinates: the
+ * page does not need them) and `roundTrip` ({ id, label }: the pick, which
+ * stays until they change it, or null).
+ */
+function placesReply(locations, roundTrip) {
+  return {
+    places: locations.map(({ id, name, accuracy, savedAt }) => ({ id, name, accuracy, savedAt })),
+    roundTrip: roundTripChoice(roundTrip, locations)
+  };
+}
+
+async function handleListPlaces(session) {
+  const [locations, preferences] = await Promise.all([
+    getSavedLocations(session.accountId, { fresh: true }),
+    getPreferences(session.accountId)
+  ]);
+  return jsonResponse(200, placesReply(locations, preferences.roundTrip));
+}
+
+// Save the technician's current position as a named location ({ name,
+// latitude, longitude, accuracy }), or remove one ({ id, remove: true }).
+async function handleSavePlace(session, request) {
+  const body = parseJsonBody(request);
+  if (!body.ok) return errorResponse(400, 'Send a JSON body.');
+
+  if (body.data.remove === true) {
+    if (typeof body.data.id !== 'string') return errorResponse(400, 'Say which location to remove.');
+    const locations = await forgetLocation(session, body.data.id);
+    // The round trip came back to that location: pick again.
+    let { roundTrip } = await getPreferences(session.accountId);
+    if (roundTrip?.base === body.data.id) roundTrip = await saveRoundTripBase(session.accountId, null);
+    return jsonResponse(200, placesReply(locations, roundTrip));
+  }
+
+  const name = validateLocationName(body.data.name);
+  if (!name.ok) return errorResponse(400, name.error);
+  const point = validatePlacePoint(body.data);
+  if (!point.ok) return errorResponse(400, point.error);
+
+  const result = await saveLocation(session, name.value, point.value);
+  if (!result.ok) return errorResponse(409, result.error);
+  const { roundTrip } = await getPreferences(session.accountId);
+  return jsonResponse(200, { ...placesReply(result.locations, roundTrip), saved: { id: result.saved.id, name: result.saved.name } });
+}
+
+async function handleSaveRoundTrip(session, request) {
+  const body = parseJsonBody(request);
+  if (!body.ok) return errorResponse(400, 'Send a JSON body.');
+
+  const base = body.data.base;
+  if (base === SET_OFF_BASE) {
+    const point = validatePlacePoint(body.data);
+    if (!point.ok) return errorResponse(400, point.error);
+    const roundTrip = await saveRoundTripBase(session.accountId, base, point.value);
+    return jsonResponse(200, placesReply(await getSavedLocations(session.accountId), roundTrip));
+  }
+
+  const locations = await getSavedLocations(session.accountId);
+  if (typeof base !== 'string' || !locations.some((location) => location.id === base)) {
+    return errorResponse(409, 'That location is no longer saved. Pick another, or save where you are.');
+  }
+  return jsonResponse(200, placesReply(locations, await saveRoundTripBase(session.accountId, base)));
 }
 
 async function handleSavePreferences(session, request) {
@@ -392,23 +479,48 @@ async function handleListJobs(session, request) {
 
   // The page sends the order it is showing, so a change of order takes
   // effect at once even if saving the preference is still on its way.
-  const requested = getQueryParam(request, 'order');
-  const order = isJobOrder(requested) ? requested : preferences.jobOrder;
+  const order = jobOrderFor(getQueryParam(request, 'order')) || preferences.jobOrder;
+
+  // A round trip comes back to the base the technician picked; it also
+  // starts there when their position is not known. "Current location"
+  // takes, on each new day, the first position known that day.
+  const now = new Date();
+  const locations = order === 'round' ? await getSavedLocations(session.accountId) : [];
+  const picked = order === 'round' ? roundTripChoice(preferences.roundTrip, locations) : null;
+  const base = order === 'round'
+    ? roundTripBase(preferences.roundTrip, locations, now, TRAFFIC_SETTINGS.timeZone, origin)
+    : null;
+  if (base?.renewed) {
+    await saveRoundTripBase(session.accountId, SET_OFF_BASE, { latitude: base.latitude, longitude: base.longitude, accuracy: base.accuracy });
+  }
+  const start = origin || base;
 
   const [{ version, jobs }] = await Promise.all([
     listJobs(session.accountId),
     save && status?.onDuty ? savePosition(session, origin) : null
   ]);
-  const travelMatrix = origin ? await fetchRouteMatrix(origin, jobs) : null;
+  const travelMatrix = start ? await fetchRouteMatrix(start, jobs, base) : null;
 
   // Ola's drive times are for traffic right now. Learn from them how
   // traffic changes through the day, then time each later leg for the hour
   // it will be driven (lib/traffic.js).
-  const now = new Date();
   const trafficProfile = await learnTraffic(travelMatrix, now);
   const traffic = trafficScale(trafficProfile, now, TRAFFIC_SETTINGS);
 
-  const route = orderJobs(jobs, origin, order, ROUTE_SETTINGS, now, travelMatrix, traffic);
+  // A job the technician is already on (on site, or a trip started) leads
+  // the list, whatever the order; the rest follow it (lib/job-order.js).
+  const plan = planJobs({
+    jobs,
+    order,
+    technician: origin,
+    base,
+    currentKey: status?.currentJob?.key || null,
+    settings: ROUTE_SETTINGS,
+    now,
+    travelMatrix,
+    traffic
+  });
+  const route = plan.jobs;
   const plannedAt = now.toISOString();
 
   // Let the dispatcher see what this technician is heading to next: the
@@ -424,7 +536,20 @@ async function handleListJobs(session, request) {
   return jsonResponse(200, {
     version,
     plannedAt,
-    order,
+    order: plan.order,
+    // Where the plan starts ('you', 'base' or null) and, on a round trip,
+    // the base, the way back to it and the whole loop (lib/job-order.js).
+    trip: {
+      startsAt: plan.startsAt,
+      // The pick (it stays until changed) and the base planned with: none
+      // yet when "Current location" waits for today's first position.
+      picked,
+      base: base ? { id: base.id, label: base.label } : null,
+      needsBase: plan.needsBase,
+      back: plan.back,
+      totalKm: plan.totalKm,
+      byRoad: plan.byRoad
+    },
     distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
     // How much time-of-day traffic has been learned so far (hour slots with
     // samples, and samples in all).

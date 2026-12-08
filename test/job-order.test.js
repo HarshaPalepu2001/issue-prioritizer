@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { orderJobs, isJobOrder, JOB_ORDERS, DEFAULT_JOB_ORDER } from '../src/lib/job-order.js';
+import { orderJobs, planJobs, committedJobs, isDistanceOrder, isJobOrder, jobOrderFor, JOB_ORDERS, DEFAULT_JOB_ORDER } from '../src/lib/job-order.js';
+import { travelBetween } from '../src/lib/distance.js';
 import { priorityRank, urgencyRank } from '../src/lib/ranking.js';
 import { ROUTE_SETTINGS } from '../src/config.js';
 
@@ -21,8 +22,14 @@ const jobs = [
 const keys = (list) => list.map((job) => job.key);
 
 test('job orders are a fixed, known list', () => {
-  assert.equal(DEFAULT_JOB_ORDER, 'route');
-  assert.deepEqual(JOB_ORDERS.map((order) => order.value), ['route', 'sla', 'priority', 'urgency', 'due']);
+  assert.equal(DEFAULT_JOB_ORDER, 'best');
+  assert.deepEqual(JOB_ORDERS.map((order) => order.value), ['best', 'round', 'sla', 'priority', 'urgency', 'due']);
+  assert.deepEqual(JOB_ORDERS.map((order) => order.label), ['Best trip', 'Round trip', 'SLA time left', 'Priority', 'Urgency', 'Due date']);
+  // Best trip and Round trip are the toggle under the picker's "Distance".
+  assert.deepEqual(JOB_ORDERS.filter((order) => order.distance).map((order) => order.value), ['best', 'round']);
+  assert.ok(isDistanceOrder('round'));
+  assert.ok(!isDistanceOrder('sla'));
+  assert.ok(!isDistanceOrder('distance'));
   assert.ok(isJobOrder('sla'));
   assert.ok(!isJobOrder('random'));
   assert.ok(!isJobOrder(undefined));
@@ -74,11 +81,143 @@ test('orderJobs adds drive estimates along the chosen order', () => {
   assert.ok(noOrigin.every((job) => job.etaMinutes === null));
 });
 
-test('orderJobs falls back to the best route for unknown orders', () => {
-  assert.deepEqual(
-    keys(orderJobs(jobs, depot, 'nonsense', ROUTE_SETTINGS, now)),
-    keys(orderJobs(jobs, depot, 'route', ROUTE_SETTINGS, now))
-  );
+test('unknown orders mean Best trip; the old "Best route" and nearest-first Distance are Best trip', () => {
+  assert.equal(jobOrderFor('route'), 'best');
+  assert.equal(jobOrderFor('distance'), 'best');
+  assert.equal(jobOrderFor('nonsense'), null);
+  assert.equal(jobOrderFor('toString'), null);
+  assert.equal(planJobs({ jobs, order: 'nonsense', technician: depot, settings: ROUTE_SETTINGS, now }).order, 'best');
+  assert.equal(planJobs({ jobs, order: 'distance', technician: depot, settings: ROUTE_SETTINGS, now }).order, 'best');
+  assert.equal(planJobs({ jobs, order: 'route', technician: depot, settings: ROUTE_SETTINGS, now }).order, 'best');
+});
+
+// ── The trips under Distance: Best trip, Round trip ─────────────────────────
+
+// The technician at Domlur, Bengaluru, and three jobs on one east-west
+// line: EAST1 1 km east (the nearest), WEST1 1.2 km west, EAST2 10 km east.
+// Nearest-first goes east, back west, then all the way east again; the best
+// trip does the west first and sweeps east once.
+const domlur = { latitude: 12.961, longitude: 77.6387 };
+const kmEast = (km) => 77.6387 + km / (111.32 * Math.cos((12.961 * Math.PI) / 180));
+const east1 = { key: 'EAST1', created: '2026-11-27T08:00:00Z', latitude: 12.961, longitude: kmEast(1) };
+const west1 = { key: 'WEST1', created: '2026-11-27T08:00:00Z', latitude: 12.961, longitude: kmEast(-1.2) };
+const east2 = { key: 'EAST2', created: '2026-11-27T08:00:00Z', latitude: 12.961, longitude: kmEast(10) };
+const line = [east2, east1, west1];
+
+/** Drive minutes along an order from `start`, and back to `end` if given. */
+function driveMinutes(order, start, end = null) {
+  let total = 0;
+  let at = start;
+  for (const job of [...order, ...(end ? [end] : [])]) {
+    total += travelBetween(at, job, ROUTE_SETTINGS).travelMinutes;
+    at = job;
+  }
+  return total;
+}
+
+const permutations = (list) =>
+  list.length <= 1 ? [list] : list.flatMap((x, i) => permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((p) => [x, ...p]));
+
+test('Best trip is the least driving for the whole day, not nearest-first', () => {
+  const plan = planJobs({ jobs: line, order: 'best', technician: domlur, settings: ROUTE_SETTINGS, now });
+  assert.deepEqual(keys(plan.jobs), ['WEST1', 'EAST1', 'EAST2']);
+  assert.equal(plan.startsAt, 'you');
+  assert.equal(plan.back, null);
+  const best = Math.min(...permutations(line).map((order) => driveMinutes(order, domlur)));
+  assert.ok(Math.abs(driveMinutes(plan.jobs, domlur) - best) < 1e-9);
+  // Nearest-first drives further.
+  assert.ok(driveMinutes(plan.jobs, domlur) < driveMinutes([east1, west1, east2], domlur));
+});
+
+test('Round trip comes back to its base, and is the shortest loop there is', () => {
+  // The office is far to the east: the loop goes out west first and comes
+  // home through the east, unlike the open-ended best trip.
+  const office = { id: 'office', label: 'Office', latitude: 12.961, longitude: 77.74 };
+  const spots = [
+    [12.99, 77.55], [12.91, 77.68], [13.05, 77.58], [12.95, 77.62], [13.01, 77.70], [12.88, 77.59]
+  ].map(([latitude, longitude], i) => ({ key: `J${i}`, created: '2026-11-27T08:00:00Z', latitude, longitude }));
+
+  const round = planJobs({ jobs: spots, order: 'round', technician: domlur, base: office, settings: ROUTE_SETTINGS, now });
+  const shortest = Math.min(...permutations(spots).map((order) => driveMinutes(order, domlur, office)));
+  assert.ok(Math.abs(driveMinutes(round.jobs, domlur, office) - shortest) < 1e-9);
+
+  const best = planJobs({ jobs: spots, order: 'best', technician: domlur, settings: ROUTE_SETTINGS, now });
+  assert.notDeepEqual(keys(round.jobs), keys(best.jobs));
+
+  // The way back: from the last job to the office, after time on site.
+  const last = round.jobs.at(-1);
+  assert.ok(round.back.etaMinutes > last.etaMinutes + ROUTE_SETTINGS.onSiteMinutes);
+  assert.ok(round.back.distanceKm > 0);
+  assert.ok(round.totalKm > round.back.distanceKm);
+  assert.equal(round.startsAt, 'you');
+  assert.equal(round.needsBase, false);
+});
+
+test('Round trip starts at its base when the technician\'s position is not known', () => {
+  const office = { id: 'office', label: 'Office', latitude: 12.961, longitude: 77.6387 };
+  const plan = planJobs({ jobs: line, order: 'round', technician: null, base: office, settings: ROUTE_SETTINGS, now });
+  assert.equal(plan.startsAt, 'base');
+  // ETAs from the base, but no "from you" figures.
+  assert.ok(plan.jobs.every((job) => typeof job.etaMinutes === 'number' && job.distanceKm === null));
+  assert.equal(typeof plan.back.etaMinutes, 'number');
+});
+
+test('Round trip with no base picked is planned as a best trip and says so', () => {
+  const round = planJobs({ jobs: line, order: 'round', technician: domlur, settings: ROUTE_SETTINGS, now });
+  const best = planJobs({ jobs: line, order: 'best', technician: domlur, settings: ROUTE_SETTINGS, now });
+  assert.equal(round.needsBase, true);
+  assert.equal(round.back, null);
+  assert.deepEqual(keys(round.jobs), keys(best.jobs));
+});
+
+// ── A trip the technician has started leads the list ────────────────────────
+
+const enRoute = (job, at) => ({ ...job, trip: { action: 'end' }, tripStartedAt: at });
+
+test('a visit with its trip started leads every order; the rest keep the chosen order', () => {
+  // EAST2 is the farthest job, so a best trip would take it last.
+  const started = [enRoute(east2, '2026-11-27T09:50:00.000+0530'), east1, west1];
+  for (const order of ['best', 'round', 'sla', 'priority', 'urgency', 'due']) {
+    const plan = planJobs({
+      jobs: started, order, technician: domlur, settings: ROUTE_SETTINGS, now,
+      base: { id: 'here', label: 'Current location', ...domlur }
+    });
+    assert.equal(plan.jobs[0].key, 'EAST2', order);
+    assert.equal(plan.jobs[0].committed, 'en-route', order);
+    assert.equal(plan.jobs[0].order, 1, order);
+  }
+});
+
+test('after a started trip, the best trip and round trip carry on from that job', () => {
+  const started = [enRoute(east2, '2026-11-27T09:50:00.000+0530'), east1, west1];
+  const best = planJobs({ jobs: started, order: 'best', technician: domlur, settings: ROUTE_SETTINGS, now });
+  // From EAST2 (10 km east) the least driving is back west through EAST1,
+  // then WEST1.
+  assert.deepEqual(keys(best.jobs), ['EAST2', 'EAST1', 'WEST1']);
+  const etas = best.jobs.map((job) => job.etaMinutes);
+  assert.deepEqual(etas, [...etas].sort((a, b) => a - b));
+
+  // A round trip back to Domlur from EAST2: the same way home.
+  const round = planJobs({
+    jobs: started, order: 'round', technician: domlur, settings: ROUTE_SETTINGS, now,
+    base: { id: 'here', label: 'Current location', ...domlur }
+  });
+  assert.deepEqual(keys(round.jobs), ['EAST2', 'EAST1', 'WEST1']);
+  const rest = permutations([east1, west1]).map((order) => driveMinutes(order, east2, domlur));
+  assert.ok(Math.abs(driveMinutes(round.jobs.slice(1), east2, domlur) - Math.min(...rest)) < 1e-9);
+});
+
+test('the job on site comes before a started trip, and started trips go earliest first', () => {
+  const list = [
+    enRoute(east1, '2026-11-27T10:05:00.000+0530'),
+    enRoute(east2, '2026-11-27T09:50:00.000+0530'),
+    west1
+  ];
+  assert.deepEqual(keys(committedJobs(list, null)), ['EAST2', 'EAST1']);
+  assert.deepEqual(keys(committedJobs(list, 'WEST1')), ['WEST1', 'EAST2', 'EAST1']);
+  assert.equal(committedJobs(list, 'WEST1')[0].committed, 'on-site');
+  // A current job that is not on the list is ignored.
+  assert.deepEqual(keys(committedJobs(list, 'GONE')), ['EAST2', 'EAST1']);
 });
 
 test('ranks put Emergency and Critical first, and unknown names in the middle', () => {

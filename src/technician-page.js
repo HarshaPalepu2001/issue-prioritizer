@@ -135,13 +135,56 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   .list-head { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
   .list-head h2 { font-size: 14px; font-weight: 700; color: var(--text-subtlest); }
   .list-head .spacer { flex: 1; }
+  /* The Distance toggle: Best trip or Round trip. */
+  .segmented { display: flex; gap: 3px; margin-top: 10px; padding: 3px; background: var(--surface-sunken); border-radius: 8px; }
+  .segmented label { flex: 1; position: relative; }
+  .segmented input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+  .segmented span { display: flex; align-items: center; justify-content: center; min-height: 42px; border-radius: 6px;
+    font-size: 15px; font-weight: 600; color: var(--text-subtle); }
+  .segmented input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(9, 30, 66, 0.25); }
+  .segmented input:focus-visible + span { outline: 2px solid var(--brand); outline-offset: 2px; }
   .select { font: inherit; font-size: 15px; font-weight: 600; color: var(--text); min-height: 48px; padding: 0 32px 0 10px;
             border: 1px solid var(--border-input); border-radius: 4px; background-color: var(--surface-sunken);
             -webkit-appearance: none; appearance: none;
             background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8.3 10.3a1 1 0 0 1 1.4 0L12 12.6l2.3-2.3a1 1 0 1 1 1.4 1.4l-3 3a1 1 0 0 1-1.4 0l-3-3a1 1 0 0 1 0-1.4z' fill='%2344546F'/%3E%3C/svg%3E");
             background-repeat: no-repeat; background-position: right 6px center; background-size: 22px; }
-  .order-hint { font-size: 14px; color: var(--text-subtlest); margin: 8px 0 0; }
-  .order-hint:empty { display: none; }
+  /* The trip line: on a round trip, where it starts and comes back to,
+     and how far the whole loop is. One quiet line with one link. */
+  .trip-line { display: flex; align-items: center; gap: 0 8px; margin-top: 2px; font-size: 14px; color: var(--text-subtle); }
+  .trip-line span { flex: 1; min-width: 0; }
+  .trip-line .btn { flex: none; margin-right: -6px; font-size: 15px; }
+
+  /* A list of choices in a sheet (where a round trip starts and ends):
+     bordered rows like the "needs" list, the picked one tinted. */
+  .choice-list { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .choice-list li { display: flex; align-items: center; gap: 8px 12px; padding: 0 14px 0 0; min-height: 64px; }
+  .choice-list li + li { border-top: 1px solid var(--border); }
+  .choice-list li.current { background: var(--selected); }
+  .choice-list .pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; align-self: stretch; padding: 12px 0 12px 14px;
+    border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .choice-list .pick:disabled { cursor: default; }
+  .choice-list .pick svg { width: 22px; height: 22px; flex: none; color: var(--text-subtle); }
+  .choice-list li.current .pick svg { color: var(--brand); }
+  .choice-list li:not(.current):not(.confirm):hover { background: var(--surface-sunken); }
+  .choice-list b { display: block; font-size: 16px; font-weight: 600; }
+  .choice-list small { display: block; font-size: 13px; color: var(--text-subtlest); }
+  .choice-list b { overflow-wrap: anywhere; }
+  .choice-list .btn { min-height: 44px; font-size: 15px; flex: none; }
+  .choice-list li.confirm { flex-wrap: wrap; padding: 12px 14px; background: var(--danger-bg); }
+  .choice-list li.confirm > span { flex: 1 0 100%; }
+  .choice-list li.confirm .row-actions { margin-top: 10px; }
+  .btn.danger { background: var(--danger); color: #fff; }
+  .btn.danger:hover { background: var(--danger-text); }
+  /* Saving where you stand: one outlined button, then a name and Save. */
+  .save-place { margin-top: 4px; }
+  /* Adds a row to the list above: a quiet line under it, not a second button. */
+  .save-place > .btn { width: 100%; justify-content: flex-start; gap: 12px; padding: 0 14px; background: none; color: var(--brand); }
+  .save-place > .btn svg { width: 22px; height: 22px; }
+  .save-place > .btn:hover { background: var(--surface-sunken); }
+  .save-place.naming { margin-top: 16px; }
+  .saved-names { margin-top: 16px; font-size: 14px; color: var(--text-subtlest); overflow-wrap: anywhere; }
+  .save-place .field { margin-top: 0; }
+  .save-place .row-actions { margin-top: 12px; }
 
   .children { list-style: none; margin: 10px -20px 0; padding: 0; }
   .child { display: grid; grid-template-columns: 22px 1fr auto; column-gap: 12px; align-items: center;
@@ -185,8 +228,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   .loz.blue { background: #CCE0FF; color: #0055CC; }
   .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
   .row-actions .btn.primary { flex: 1 1 60%; }
-  .row-actions .btn:not(.primary):not(.link) { background: var(--surface); box-shadow: inset 0 0 0 1px #B7B9BE; }
-  .row-actions .btn:not(.primary):not(.link):hover { background: var(--surface-sunken); }
+  .row-actions .btn:not(.primary):not(.link):not(.danger) { background: var(--surface); box-shadow: inset 0 0 0 1px #B7B9BE; }
+  .row-actions .btn:not(.primary):not(.link):not(.danger):hover { background: var(--surface-sunken); }
   @media (min-width: 640px) { .row-actions .btn.primary { flex: 0 1 auto; min-width: 220px; } }
 
   .empty { padding: 24px 20px 8px; color: var(--text-subtle); font-size: 16px; list-style: none; }
@@ -269,6 +312,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     <span id="dutyMeta" class="num"></span>
     <span class="spacer"></span>
     <span id="who" class="who"></span>
+    <button id="savePlace" class="btn subtle hidden" type="button">Save location</button>
     <button id="signOut" class="btn subtle hidden" type="button">Sign out</button>
   </header>
 
@@ -301,11 +345,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         <h2 id="jobsHeading">Jobs</h2>
         <span class="spacer"></span>
         <select id="order" class="select" aria-label="Order jobs by" aria-describedby="orderHint">
-          <option value="route">Best route</option>
+          <option value="distance">Distance</option>
         </select>
         <button id="refresh" class="btn icon-btn" type="button" aria-label="Refresh jobs" title="Refresh jobs"></button>
       </div>
-      <p id="orderHint" class="order-hint"></p>
+      <div id="tripMode" class="segmented hidden" role="radiogroup" aria-label="Distance plan"></div>
+      <div id="tripLine" class="trip-line hidden"></div>
       <ol id="jobs" class="children" aria-labelledby="jobsHeading"><li class="empty">Loading your jobs…</li></ol>
 
       <div id="endBox" class="end hidden">
@@ -360,7 +405,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var state = {
     token: null, me: null, onDuty: false, jobs: [], done: [], version: null, plannedAt: null,
     onSiteMinutes: null, arrivedAt: null, loaded: false, barDrawn: false,
-    order: 'route', orders: [],
+    order: 'best', tripMode: 'best', orders: [], trip: null, places: [], roundTrip: null,
     watchId: null, lastFix: null, lastKept: null, moving: false,
     pending: [], lastSentAt: 0, sending: false, offline: false,
     wakeLock: null, nearCounts: {}, activeKey: null, hiddenAt: 0, sheetOpen: false, sheetReturn: null
@@ -406,6 +451,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     // A blue disc with a white centre: on site, work in progress.
     active: [['circle', { cx: 12, cy: 12, r: 11, fill: '#0C66E4' }], ['circle', { cx: 12, cy: 12, r: 4, fill: '#fff' }]],
     navigate: [['path', { d: 'M20.5 3.5L3.8 10.6l7 2.6 2.6 7z', fill: 'currentColor', stroke: 'currentColor', 'stroke-width': 1.6, 'stroke-linejoin': 'round' }]],
+    // Crosshair: the technician's current location.
+    locate: [['circle', { cx: 12, cy: 12, r: 7, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 }],
+             ['circle', { cx: 12, cy: 12, r: 3, fill: 'currentColor' }],
+             ['path', { d: 'M12 2v3M12 19v3M2 12h3M19 12h3', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round' }]],
+    plus: [['path', { d: 'M12 5v14M5 12h14', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round' }]],
+    // Map pin: a saved location.
+    pin: [['path', { d: 'M12 21.5s-6.5-6.2-6.5-11.2a6.5 6.5 0 0 1 13 0c0 5-6.5 11.2-6.5 11.2z', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linejoin': 'round' }],
+          ['circle', { cx: 12, cy: 10.3, r: 2.3, fill: 'currentColor' }]],
     refresh: [['path', { d: 'M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4.2h-4.2', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]],
     chevron: [['path', { d: 'M7 10l5 5 5-5', fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]],
     info: [['circle', { cx: 12, cy: 12, r: 10, fill: 'currentColor' }], ['path', { d: 'M12 11v6M12 7.5v.5', stroke: '#fff', 'stroke-width': 2.2, 'stroke-linecap': 'round' }]],
@@ -451,6 +504,13 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     var date = new Date(iso);
     if (isNaN(date.getTime())) return '';
     return date.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
+  // A Jira date-time ("2026-12-08T10:42:00.000+0530") as a Date, or null.
+  function jiraTime(value) {
+    if (!value) return null;
+    var date = new Date(String(value).replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+    return isNaN(date.getTime()) ? null : date;
   }
 
   // "45m", "2h 10m", "3d 4h"
@@ -576,6 +636,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     write(localStorage, STORE.session, null);
     show($('signedIn'), false);
     show($('signOut'), false);
+    show($('savePlace'), false);
     show($('signedOut'), true);
     $('who').textContent = '';
     renderDuty();
@@ -610,11 +671,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       state.me = me;
       state.version = me.jobsVersion;
       state.orders = me.jobOrders || [];
-      state.order = me.jobOrder || 'route';
+      state.order = me.jobOrder || 'best';
+      state.tripMode = me.tripMode || (isDistance(state.order) ? state.order : 'best');
+      takePlaces(me);
       renderOrderPicker();
       $('who').textContent = me.displayName;
       show($('signedIn'), true);
       show($('signOut'), true);
+      show($('savePlace'), true);
 
       if (me.onDuty) {
         // The day was started earlier (or on another visit): carry on.
@@ -819,21 +883,72 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   // ── Work order (how the technician wants their jobs ordered) ──────────
+  // The picker lists Distance and the ticket orders. Under Distance a
+  // toggle picks Best trip or Round trip; Round trip asks where from.
+  var DISTANCE_FALLBACK = [{ value: 'best', label: 'Best trip', distance: true }, { value: 'round', label: 'Round trip', distance: true }];
+
+  function distanceOrders() {
+    var listed = state.orders.filter(function (order) { return order.distance; });
+    return listed.length ? listed : DISTANCE_FALLBACK;
+  }
+
+  function isDistance(value) {
+    return distanceOrders().some(function (order) { return order.value === value; });
+  }
+
   function renderOrderPicker() {
     var select = $('order');
     if (state.orders.length) {
       clear(select);
+      select.appendChild(el('option', { value: 'distance', textContent: 'Distance' }));
       state.orders.forEach(function (order) {
-        select.appendChild(el('option', { value: order.value, textContent: order.label }));
+        if (!order.distance) select.appendChild(el('option', { value: order.value, textContent: order.label }));
       });
     }
-    select.value = state.order;
+    var distance = isDistance(state.order);
+    select.value = distance ? 'distance' : state.order;
+    renderTripMode(distance);
+  }
+
+  // The toggle shows the order in use; it moves to Round trip only once a
+  // place is tapped in the sheet.
+  function renderTripMode(distance) {
+    var box = $('tripMode');
+    clear(box);
+    show(box, distance);
+    if (!distance) return;
+    distanceOrders().forEach(function (order) {
+      var input = el('input', { type: 'radio', name: 'tripMode', value: order.value, checked: state.order === order.value });
+      input.onchange = function () { changeTripMode(order.value); };
+      box.appendChild(el('label', {}, [input, el('span', { textContent: order.label })]));
+    });
   }
 
   function changeOrder() {
     var value = $('order').value;
-    if (value === state.order) return;
+    if (value === 'distance') {
+      if (isDistance(state.order)) return;
+      // Distance comes back as they last left it. A round trip whose place
+      // is gone starts as Best trip.
+      value = state.tripMode === 'round' && state.roundTrip ? 'round' : 'best';
+    }
+    if (value !== state.order) useOrder(value);
+  }
+
+  // Choosing Round trip always asks where from (the place in use is
+  // marked, one tap keeps it).
+  function changeTripMode(value) {
+    if (value === 'round') {
+      renderTripMode(true);
+      openRoundTripSheet(function () { useOrder('round'); });
+      return;
+    }
+    if (value !== state.order) useOrder(value);
+  }
+
+  function useOrder(value) {
     state.order = value;
+    if (isDistance(value)) state.tripMode = value;
     renderOrderPicker();
 
     // Saved to the technician's account, so it follows them to any device.
@@ -888,6 +1003,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       state.done = (data.doneToday || []).slice().sort(function (a, b) { return String(a.doneAt).localeCompare(String(b.doneAt)); });
       state.version = data.version;
       state.plannedAt = data.plannedAt;
+      if (data.order) state.order = data.order;
+      state.trip = data.trip || null;
+      // The round trip's pick stays until the technician changes it; the
+      // server says what it is now (gone if its location was removed).
+      if (state.order === 'round' && state.trip) state.roundTrip = state.trip.picked || null;
+      renderOrderPicker();
       state.onSiteMinutes = typeof data.onSiteMinutes === 'number' ? data.onSiteMinutes : null;
       state.loaded = true;
 
@@ -1012,11 +1133,59 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     return { tone: '', text: '' };
   }
 
-  // A quiet line under the picker, only when there is something to say.
-  function orderHintText() {
-    // Off duty, the Start my day box already says the route is planned
-    // once the day starts; other orders need no explaining.
-    return '';
+  // How a round trip's base reads in a sentence:
+  //   name  "From Office and back"
+  //   back  "From you, back to Office"
+  //   at    "Back at Office about 18:40" (under the day bar)
+  // A saved location reads by the name the technician gave it; "Home"
+  // reads as "back home".
+  function baseWords(base, form) {
+    if (base && base.id === 'here') {
+      return { name: 'where you started', back: 'back to where you started', at: 'Back where you started' }[form];
+    }
+    var name = base && base.label ? base.label : 'your base';
+    if (/^home$/i.test(name)) return { name: 'home', back: 'back home', at: 'Back home' }[form];
+    return { name: name, back: 'back to ' + name, at: 'Back at ' + name }[form];
+  }
+
+  // The line under the picker on a round trip: where it starts and comes
+  // back to, and how far the whole loop is, with the one link that changes
+  // it. Other orders start from the technician, so they need no line.
+  function renderTripLine() {
+    var line = $('tripLine');
+    clear(line);
+    var trip = state.trip;
+    if (!state.loaded || state.order !== 'round' || !trip) {
+      show(line, false);
+      return;
+    }
+
+    var text;
+    var action;
+    if (!trip.base && state.roundTrip && state.roundTrip.id === 'here') {
+      text = 'Round trip from where you start, once your location is known. Until then, this is your best trip.';
+      action = 'Change';
+    } else if (!trip.base) {
+      text = 'Pick where your round trip starts and ends. Until then, this is your best trip.';
+      action = 'Pick';
+    } else {
+      text = trip.startsAt === 'base'
+        ? 'From ' + baseWords(trip.base, 'name') + ' and back'
+        : 'From you, ' + baseWords(trip.base, 'back');
+      // No-break spaces keep "center · ~38.3 km" together when the line wraps.
+      if (typeof trip.totalKm === 'number') text += ' · ' + (trip.byRoad ? '' : '~') + trip.totalKm + ' km';
+      action = 'Change';
+    }
+    line.appendChild(el('span', { id: 'orderHint', className: 'num', textContent: text }));
+    line.appendChild(el('button', { type: 'button', className: 'btn link', textContent: action, onclick: function () { openRoundTripSheet(null); } }));
+    show(line, true);
+  }
+
+  // When a round trip gets back to its base (worked out on the server).
+  function backAt() {
+    var back = state.trip && state.trip.back;
+    if (!state.onDuty || state.order !== 'round' || !back || typeof back.etaMinutes !== 'number' || !state.plannedAt) return null;
+    return new Date(Date.parse(state.plannedAt) + back.etaMinutes * 60000);
   }
 
   // When the technician gets to a job, driving the jobs in this order and
@@ -1166,6 +1335,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       left = 'No open jobs are assigned to you.';
     } else if (jobs.length === 0) {
       left = 'Every job is done.';
+    } else if (backAt()) {
+      left = baseWords(state.trip.base, 'at') + ' about ' + timeText(backAt());
     } else if (finish) {
       left = 'Finish about ' + timeText(finish);
     }
@@ -1209,7 +1380,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   function renderJobs() {
     var list = $('jobs');
     clear(list);
-    $('orderHint').textContent = orderHintText();
+    renderTripLine();
 
     var jobs = openJobs();
     var done = state.done;
@@ -1295,7 +1466,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     var measure = active
       ? { text: state.arrivedAt ? 'since ' + timeText(new Date(state.arrivedAt)) : 'On site', tone: 'now' }
       : measureOf(job, stop);
-    var travel = active ? '' : travelText(job);
+    var started = !active && job.committed === 'en-route' ? jiraTime(job.tripStartedAt) : null;
+    var travel = active ? '' : [started ? 'On your way since ' + timeText(started) : '', travelText(job)].filter(Boolean).join(' · ');
     var lozenges = lozengesOf(job, active);
     // The only filled button on screen is the next thing to do; off duty,
     // that is "Start my day", so these stay plain.
@@ -1525,6 +1697,239 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         el('button', { type: 'button', className: 'btn subtle', textContent: 'Close', onclick: closeSheet })
       ])
     ]);
+  }
+
+  // ── Round trip: where it starts and ends, and saved locations ───────
+  // Saved locations are the technician's own, kept on their Jira profile
+  // (src/saved-locations.js): any place they name while standing there.
+  function takePlaces(reply) {
+    state.places = (reply && reply.places) || [];
+    state.roundTrip = (reply && reply.roundTrip) || null;
+  }
+
+  var PLACE_GPS_ACCURACY = 50;   // aim for this; the server takes up to 100 m
+  var PLACE_NAMES = ['Office', 'Home', 'Service center', 'Warehouse', 'Store'];
+
+  // Read the GPS until it is good enough, saying so in the sheet.
+  function placeReading(button) {
+    return goodReading(PLACE_GPS_ACCURACY, function (n, best) {
+      button.textContent = 'Reading GPS…';
+      setSheetText(n === 1 ? 'Reading your location…'
+        : 'GPS is ±' + Math.round(best.accuracy) + ' m. Trying again (' + n + ' of ' + TRIP_GPS_TRIES + ')…', false);
+    });
+  }
+
+  function savedText(iso) {
+    var date = jiraTime(iso);
+    if (!date) return 'Saved';
+    var today = new Date().toDateString() === date.toDateString();
+    return today ? 'Saved today, ' + timeText(date) : 'Saved ' + date.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  }
+
+  // "Name this location": a name, then Save reads the GPS and keeps the
+  // place on the technician's Jira profile. Used by the Round trip sheet
+  // and by Save location in the top bar. onSaved(name) runs once it is
+  // saved; onCancel closes the form.
+  function placeNameForm(setBusy, onSaved, onCancel) {
+    var input = el('input', { type: 'text', maxLength: 40, autocomplete: 'off', placeholder: 'Office, Home, Service center…' });
+    input.setAttribute('list', 'placeNames');
+    input.setAttribute('enterkeyhint', 'done');
+    // Their own names first (typing one moves that place here), then the usual ones.
+    var known = state.places.map(function (place) { return place.name; });
+    var suggestions = known.concat(PLACE_NAMES.filter(function (name) {
+      return !known.some(function (mine) { return mine.toLowerCase() === name.toLowerCase(); });
+    }));
+    var names = el('datalist', { id: 'placeNames' }, suggestions.map(function (name) { return el('option', { value: name }); }));
+    var save = el('button', { type: 'button', className: 'btn primary', textContent: 'Save' });
+    var cancel = el('button', { type: 'button', className: 'btn subtle', textContent: 'Cancel', onclick: onCancel });
+
+    save.onclick = function () {
+      var name = input.value.replace(/\s+/g, ' ').trim();
+      if (!name) { setSheetText('Give this location a name first.', true); input.focus(); return; }
+      setBusy(true);
+      placeReading(save).then(function (reading) {
+        save.textContent = 'Saving…';
+        return api('POST', '/api/places', { name: name, latitude: reading.latitude, longitude: reading.longitude, accuracy: reading.accuracy });
+      }).then(function (reply) {
+        takePlaces(reply);
+        setBusy(false);
+        // The round trip in use came back to this place, which has moved:
+        // plan it again.
+        if (state.order === 'round' && reply.saved && state.roundTrip && state.roundTrip.id === reply.saved.id) loadJobs();
+        onSaved(reply.saved ? reply.saved.name : name);
+      }).catch(function (error) {
+        setSheetText(error.message, true);
+        setBusy(false);
+        save.textContent = 'Save';
+      });
+    };
+    input.addEventListener('keydown', function (event) { if (event.key === 'Enter') save.onclick(); });
+
+    var node = el('div', {}, [
+      el('label', { className: 'field' }, [
+        'Name this location',
+        el('span', { className: 'hint', textContent: 'Saved where you are standing now. A name you already use moves here.' }),
+        input
+      ]),
+      names,
+      el('div', { className: 'row-actions' }, [save, cancel])
+    ]);
+    return { node: node, input: input };
+  }
+
+  // Save location (top bar): save where the technician stands, whatever
+  // order they use. Round trip picks from these places later.
+  function openSavePlaceSheet() {
+    function setBusy(value) {
+      Array.prototype.forEach.call(document.querySelectorAll('#sheetContent button, #sheetContent input'), function (node) {
+        node.disabled = value;
+      });
+    }
+    var form = placeNameForm(setBusy, function (savedName) {
+      closeSheet();
+      banner('ok', savedName + ' saved on your Jira profile.', 6000);
+    }, closeSheet);
+    var content = [form.node];
+    if (state.places.length) {
+      content.push(el('p', { className: 'saved-names', textContent: 'Saved: ' + state.places.map(function (place) { return place.name; }).join(', ') }));
+    }
+    openSheet([], 'Save location', 'For round trips from here, under Distance. Kept on your Jira profile.', content);
+    form.input.focus();
+  }
+
+  // onPicked runs once a base is saved (choosing Round trip in the
+  // picker); without it the list is planned again.
+  // Every row is one tap: Current location, or a saved location, plans the
+  // round trip from it at once.
+  function openRoundTripSheet(onPicked) {
+    var intro = 'Tap where your day starts and comes back to. The jobs in between get the least driving. Your pick stays until you change it.';
+    var list = el('ul', { className: 'choice-list' });
+    var saveBox = el('div', { className: 'save-place' });
+    var cancelButton = el('button', { type: 'button', className: 'btn subtle', textContent: 'Cancel', onclick: closeSheet });
+    var actions = el('div', { className: 'row-actions' }, [cancelButton]);
+    var busy = false;
+    var confirming = null; // id of the saved location whose Remove is being confirmed
+    var naming = false;    // the "Name this location" form is open
+
+    function setBusy(value) {
+      busy = value;
+      Array.prototype.forEach.call(document.querySelectorAll('#sheetContent button, #sheetContent input'), function (node) {
+        if (node !== cancelButton) node.disabled = value;
+      });
+    }
+
+    function row(id, label, note, iconName, removable) {
+      if (confirming === id) return confirmRow(id, label);
+      var inUse = !!state.roundTrip && state.roundTrip.id === id;
+      var noteNode = el('small', { textContent: inUse ? 'In use · ' + note : note });
+      var pick = el('button', { type: 'button', className: 'pick', onclick: function () { useBase(id, noteNode); } }, [
+        icon(iconName),
+        el('span', {}, [el('b', { textContent: label }), noteNode])
+      ]);
+      if (inUse) pick.setAttribute('aria-current', 'true');
+      var remove = removable ? el('button', { type: 'button', className: 'btn subtle', textContent: 'Remove',
+        onclick: function () { confirming = id; draw(); } }) : null;
+      if (remove) remove.setAttribute('aria-label', 'Remove ' + label);
+      return el('li', { className: inUse ? 'current' : '' }, [pick, remove]);
+    }
+
+    // A saved location comes back only by standing there again, so Remove
+    // asks once, in its own row.
+    function confirmRow(id, label) {
+      var keep = el('button', { type: 'button', className: 'btn subtle', textContent: 'Keep', onclick: function () { confirming = null; draw(); } });
+      var removeIt = el('button', { type: 'button', className: 'btn danger', textContent: 'Remove',
+        onclick: function () { removePlace(id, label); } });
+      var item = el('li', { className: 'confirm' }, [
+        el('span', {}, [el('b', { textContent: 'Remove ' + label + '?' }), el('small', { textContent: 'To get it back, save it again while you are there.' })]),
+        el('div', { className: 'row-actions' }, [removeIt, keep])
+      ]);
+      setTimeout(function () { keep.focus(); }, 0);
+      return item;
+    }
+
+    function draw() {
+      clear(list);
+      // One filled button at a time: while confirming, Remove is the next step.
+      show(saveBox, !confirming);
+      show(actions, !confirming && !naming);
+      // Saved places first; otherwise, where they are now.
+      state.places.forEach(function (place) {
+        list.appendChild(row(place.id, place.name, savedText(place.savedAt), 'pin', true));
+      });
+      list.appendChild(row('here', 'Current location', 'Where you are when you tap it. Each new day, where you start.', 'locate', false));
+    }
+
+    // One tap: Current location reads the GPS first; a saved location is
+    // used as it is. Then the list is planned from it.
+    function useBase(id, noteNode) {
+      setBusy(true);
+      var saving = id === 'here'
+        ? placeReading(noteNode).then(function (reading) {
+            noteNode.textContent = 'Saving…';
+            return api('POST', '/api/round-trip', { base: 'here', latitude: reading.latitude, longitude: reading.longitude, accuracy: reading.accuracy });
+          })
+        : api('POST', '/api/round-trip', { base: id });
+      saving.then(function (reply) {
+        takePlaces(reply);
+        closeSheet();
+        if (onPicked) onPicked(); else loadJobs();
+      }).catch(function (error) {
+        setSheetText(error.message, true);
+        draw();
+        setBusy(false);
+      });
+    }
+
+    // "Save this location": a button, then a name and Save.
+    function drawSaveButton() {
+      clear(saveBox);
+      saveBox.classList.remove('naming');
+      saveBox.appendChild(el('button', { type: 'button', className: 'btn', onclick: drawNameForm }, [icon('plus'), 'Save this location']));
+      naming = false;
+      show(actions, !confirming);
+    }
+
+    function drawNameForm() {
+      clear(saveBox);
+      var form = placeNameForm(setBusy, function (savedName) {
+        setSheetText(savedName + ' saved on your Jira profile. Tap it to plan from there.', false);
+        draw();
+        drawSaveButton();
+      }, drawSaveButton);
+      saveBox.appendChild(form.node);
+      saveBox.classList.add('naming');
+      // One filled button at a time: while naming, Save is the next step.
+      naming = true;
+      show(actions, false);
+      form.input.focus();
+    }
+
+    function removePlace(id, label) {
+      setBusy(true);
+      api('POST', '/api/places', { id: id, remove: true }).then(function (reply) {
+        takePlaces(reply);
+        setSheetText(label + ' removed.', false);
+        if (state.order === 'round' && !state.roundTrip) loadJobs();
+      }).catch(function (error) {
+        setSheetText(error.message, true);
+      }).then(function () {
+        confirming = null;
+        draw();
+        setBusy(false);
+      });
+    }
+
+    draw();
+    drawSaveButton();
+    openSheet([], 'Round trip', intro, [el('h3', { textContent: 'Start and end at' }), list, saveBox, actions]);
+
+    // The list shown is the last one this phone saw; bring it up to date
+    // from the technician's Jira profile.
+    api('GET', '/api/places').then(function (reply) {
+      if (!state.sheetOpen || busy) return;
+      takePlaces(reply);
+      draw();
+    }).catch(function () { /* keep the list shown */ });
   }
 
   // ── Arrival ───────────────────────────────────────────────────────────
@@ -2096,6 +2501,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // ── Wiring ────────────────────────────────────────────────────────────
   $('signIn').addEventListener('click', startSignIn);
   $('signOut').addEventListener('click', signOut);
+  $('savePlace').addEventListener('click', openSavePlaceSheet);
   $('refresh').addEventListener('click', function () { loadJobs(); });
   $('order').addEventListener('change', changeOrder);
   $('startDay').addEventListener('click', startDay);

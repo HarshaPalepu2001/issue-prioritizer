@@ -148,25 +148,27 @@ export async function fetchPairs(pairs, options = {}) {
 }
 
 /**
- * Fetch the travel matrix needed to plan a technician's route from `origin`
- * across `jobs`. Origins include the technician's current position plus each
- * located job so multi-stop legs (origin → job1 → job2 → …) all have road
- * distances and ETAs.
+ * Fetch the travel matrix needed to plan a technician's trip from `origin`
+ * across `jobs`. Origins include the start plus each located job so
+ * multi-stop legs (origin → job1 → job2 → …) all have road distances and
+ * ETAs. With `end` (a round trip's base), the legs from each job back to it
+ * are asked too.
  */
-export async function fetchRouteMatrix(origin, jobs) {
+export async function fetchRouteMatrix(origin, jobs, end = null) {
   if (!origin || !Array.isArray(jobs) || jobs.length === 0) {
     return null;
   }
 
-  const destinations = uniqueValidPoints(jobs, OLA_MAPS_SETTINGS.maxMatrixPoints);
-  if (destinations.length === 0) {
+  const stops = uniqueValidPoints(jobs, OLA_MAPS_SETTINGS.maxMatrixPoints);
+  if (stops.length === 0) {
     return null;
   }
 
-  const origins = uniqueValidPoints([origin, ...destinations], OLA_MAPS_SETTINGS.maxMatrixPoints + 1);
+  const origins = uniqueValidPoints([origin, ...stops], OLA_MAPS_SETTINGS.maxMatrixPoints + 1);
+  const destinations = uniqueValidPoints(end ? [...stops, end] : stops, OLA_MAPS_SETTINGS.maxMatrixPoints + 1);
   return fetchDistanceMatrix(origins, destinations, {
     maxOrigins: OLA_MAPS_SETTINGS.maxMatrixPoints + 1,
-    maxDestinations: OLA_MAPS_SETTINGS.maxMatrixPoints
+    maxDestinations: OLA_MAPS_SETTINGS.maxMatrixPoints + 1
   });
 }
 
