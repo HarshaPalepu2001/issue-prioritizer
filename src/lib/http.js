@@ -13,11 +13,12 @@ const BASE_HEADERS = {
   'Referrer-Policy': ['no-referrer']
 };
 
-// The page only loads its own inline script and style and only talks back to
-// the same origin, so a strict Content-Security-Policy is possible.
+// The page only loads its own inline script and style, only talks back to
+// the same origin, and starts only its own service worker (/sw.js), so a
+// strict Content-Security-Policy is possible.
 const PAGE_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-  "connect-src 'self'; img-src 'self' data:; base-uri 'none'; " +
+  "connect-src 'self'; img-src 'self' data:; worker-src 'self'; base-uri 'none'; " +
   "form-action 'none'; frame-ancestors 'none'";
 
 /** Build a JSON response. */
@@ -47,6 +48,25 @@ export function htmlResponse(html) {
       'Content-Security-Policy': [PAGE_CSP]
     },
     body: html
+  };
+}
+
+/**
+ * Build the response for the page's service worker (src/service-worker.js).
+ * The worker is served from <page>/sw.js but looks after the page itself,
+ * one level up, which `Service-Worker-Allowed` permits. `no-store` (from
+ * BASE_HEADERS) makes the browser check for a new worker on every open, so
+ * a fixed or retired worker reaches phones at once.
+ */
+export function scriptResponse(script) {
+  return {
+    statusCode: 200,
+    headers: {
+      ...BASE_HEADERS,
+      'Content-Type': ['text/javascript; charset=utf-8'],
+      'Service-Worker-Allowed': ['/']
+    },
+    body: script
   };
 }
 
@@ -118,6 +138,7 @@ const FORM_ID = '([A-Za-z0-9-]{1,64})';
 // session; every /api route does.
 const ROUTES = [
   { method: 'GET', pattern: /^\/?$/, name: 'page' },
+  { method: 'GET', pattern: /^\/sw\.js$/, name: 'serviceWorker' },
   { method: 'GET', pattern: /^\/auth\/start$/, name: 'authStart' },
   { method: 'GET', pattern: /^\/auth\/callback$/, name: 'authCallback' },
   { method: 'GET', pattern: /^\/api\/me$/, name: 'me' },

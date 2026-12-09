@@ -1,6 +1,8 @@
 // Forge entry points.
 //
 //   handler        resolvers for the JSM queue page (dispatcher view)
+//   managerHandler resolvers for the Field Trip global page (the manager's
+//                  plan: a suggested technician for every waiting visit)
 //   technicianApp  web trigger: the technician web app and its API
 //   issueEvents    Jira issue events that keep technicians' job lists current
 //   validateVisit  workflow validator "Field Trip visit check" for field
@@ -16,6 +18,7 @@
 //     change from the web app is written as the technician.
 
 import Resolver from '@forge/resolver';
+import { NeedsAuthenticationError } from '@forge/api';
 import { OLA_MAPS_SETTINGS, ROUTE_SETTINGS } from './config.js';
 import { getTickets } from './jira.js';
 import { attachLocations, geocodePending, WAITING } from './geo.js';
@@ -28,6 +31,9 @@ import { stampAssignment } from './visit-jira.js';
 import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
 import { handleTechnicianRequest } from './technician-app.js';
 import { forDispatcher } from './lib/technician-status.js';
+import { assignVisit, dispatchSpaces, loadAssignForm, loadDispatchGrid } from './dispatch.js';
+import { createRun, getRun, latestRun, readPicks, RUN_REFUSAL, subscribeToken } from './rovo-runs.js';
+import { runVisits } from './lib/rovo-decide.js';
 
 const resolver = new Resolver();
 
@@ -138,6 +144,112 @@ resolver.define('getTechnicianAppUrl', async () => {
 });
 
 export const handler = resolver.getDefinitions();
+
+// ── Field Trip global page: the manager's plan ────────────────────────────
+// A resolver function of its own: a global page opens for everyone with
+// Jira access, so it must not reach the queue page's resolvers above (they
+// answer with technicians' live positions). These three check the viewer's
+// Jira permissions themselves (src/dispatch.js).
+//
+// They read and write Jira as the viewer. The first time someone opens the
+// page Forge must ask them to allow that; a NeedsAuthenticationError is
+// passed on untouched so Forge can show its "Allow access" prompt.
+const managerResolver = new Resolver();
+
+/** Turn a failure into the page's error message, except a consent request. */
+function pageError(error, action) {
+  if (error instanceof NeedsAuthenticationError) throw error;
+  console.error(`${action} failed:`, error, error.details || '');
+  return { success: false, message: error.message || `${action} failed.` };
+}
+
+// The plan for one field visit space (the viewer's first when none is given).
+managerResolver.define('getDispatchGrid', async (req) => {
+  try {
+    return { success: true, ...(await loadDispatchGrid(req.payload?.spaceId)) };
+  } catch (error) {
+    return pageError(error, 'Loading the plan');
+  }
+});
+
+// What Assign needs for one visit: the screen fields still empty, if any,
+// Visit Region starting at the region the page placed the visit in.
+managerResolver.define('getAssignForm', async (req) => {
+  try {
+    return { success: true, ...(await loadAssignForm(req.payload?.issueKey, req.payload?.region)) };
+  } catch (error) {
+    return pageError(error, 'Loading the assignment');
+  }
+});
+
+// Assign a visit to a technician, as the viewer. The page sends who it
+// showed as the assignee (expectedAssignee, null for nobody); "Assign all
+// suggested" sends one per visit with fromPlan. The server checks both
+// right before the write (src/dispatch.js changedSince).
+managerResolver.define('assignVisit', async (req) => {
+  try {
+    const { issueKey, accountId, values, region, fromPlan, expectedAssignee, notOnTrip } = req.payload || {};
+    const expected = typeof expectedAssignee === 'string' || expectedAssignee === null ? expectedAssignee : undefined;
+    return {
+      success: true,
+      ...(await assignVisit(issueKey, accountId, values, region, {
+        fromPlan: fromPlan === true,
+        expectedAssignee: expected,
+        // From the "Let Rovo decide" widget: refuse if the technician has
+        // started a trip meanwhile (for any widget choice).
+        notOnTrip: notOnTrip === true
+      }))
+    };
+  } catch (error) {
+    return pageError(error, 'Assigning');
+  }
+});
+
+// "Let Rovo decide" (the Field Trip widget): start a run for one space the
+// viewer may dispatch in. The widget subscribes to the viewer's own
+// Realtime channel with the token, then opens the Dispatcher with `prompt`.
+managerResolver.define('startRovoRun', async (req) => {
+  try {
+    const accountId = req.context?.accountId;
+    const spaces = await dispatchSpaces();
+    const space = spaces.find((entry) => entry.id === String(req.payload?.spaceId));
+    if (!accountId || !space) return { success: false, message: "You can't assign visits in this space." };
+    const { runId } = await createRun({ accountId, spaceId: space.id });
+    const live = await subscribeToken(accountId);
+    return { success: true, runId, prompt: `Let Rovo decide run ${runId}`, ...live };
+  } catch (error) {
+    return pageError(error, 'Starting Let Rovo decide');
+  }
+});
+
+// A run as the widget shows it: the visits it covers and the picks Rovo has
+// handed back so far, for a widget that missed a push or was reloaded.
+// With no runId, the caller's latest run (runId null when there is none),
+// with a fresh subscribe token so the widget listens again.
+managerResolver.define('getRovoRun', async (req) => {
+  try {
+    const accountId = req.context?.accountId;
+    const asked = req.payload?.runId;
+    const found = asked ? { runId: asked, run: await getRun(asked, accountId) } : await latestRun(accountId);
+    if (!asked && !found) return { success: true, runId: null };
+    if (!found?.run) return { success: false, message: RUN_REFUSAL };
+    const { runId, run } = found;
+    const { picks, revisions } = await readPicks(runId, run);
+    return {
+      success: true,
+      runId,
+      createdAt: run.createdAt,
+      visits: run.brief ? runVisits(run.brief) : null,
+      picks,
+      revisions,
+      ...(asked ? {} : await subscribeToken(accountId))
+    };
+  } catch (error) {
+    return pageError(error, 'Reading Rovo\'s picks');
+  }
+});
+
+export const managerHandler = managerResolver.getDefinitions();
 
 // Web trigger: the technician web app and its API.
 export const technicianApp = handleTechnicianRequest;

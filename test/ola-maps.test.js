@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildDistanceMatrixUrl,
   formatCoordinates,
+  groupPairsByDestination,
   groupPairsByOrigin,
   isInServiceArea,
   MAX_PAIRS_PER_REQUEST,
@@ -177,6 +178,24 @@ test('groupPairsByOrigin groups by start point and drops bad or repeated points'
   assert.deepEqual(groups[0].origin, tech);
   assert.equal(groups[0].destinations.length, 2);
   assert.equal(groups[1].destinations.length, 1);
+});
+
+test('groupPairsByDestination puts every origin bound for a point in one group', () => {
+  const techA = { latitude: 12.9, longitude: 77.6 };
+  const techB = { latitude: 12.91, longitude: 77.61 };
+  const groups = groupPairsByDestination([
+    { from: techA, to: stopA },
+    { from: techB, to: { ...stopA } },
+    { from: { ...techA }, to: stopA },
+    { from: techA, to: stopB },
+    { from: { latitude: null, longitude: 77 }, to: stopA },
+    { from: techB, to: null }
+  ]);
+
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups[0].destination, { latitude: stopA.latitude, longitude: stopA.longitude });
+  assert.equal(groups[0].origins.length, 2);
+  assert.equal(groups[1].origins.length, 1);
 });
 
 test('candidatePairs picks each point\'s closest technicians in a straight line', () => {

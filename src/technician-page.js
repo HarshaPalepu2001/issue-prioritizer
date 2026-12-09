@@ -98,6 +98,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   .flag { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 12px; padding: 12px 14px; border-radius: 6px;
           font-size: 15px; background: var(--selected); color: var(--text); }
   .flag svg { width: 20px; height: 20px; flex: none; margin-top: 1px; color: var(--brand); }
+  .flag .btn { margin-left: auto; flex: none; }
   .flag.ok { background: var(--success-bg); } .flag.ok svg { color: var(--success); }
   .flag.warn { background: var(--warning-bg); } .flag.warn svg { color: var(--warning-text); }
   .flag.error { background: var(--danger-bg); } .flag.error svg { color: var(--danger); }
@@ -397,7 +398,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   var STORE = {
     session: 'fs_session', nonce: 'fs_nonce', pending: 'fs_pending_points',
-    active: 'fs_active_job', dismissed: 'fs_arrival_dismissed'
+    active: 'fs_active_job', dismissed: 'fs_arrival_dismissed',
+    // The last /api/me and /api/jobs answers, shown at once on the next open.
+    day: 'fs_saved_day'
   };
 
   var base = location.origin + location.pathname.replace(/\/+$/, '');
@@ -408,7 +411,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     order: 'best', tripMode: 'best', orders: [], trip: null, places: [], roundTrip: null,
     watchId: null, lastFix: null, lastKept: null, moving: false,
     pending: [], lastSentAt: 0, sending: false, offline: false,
-    wakeLock: null, nearCounts: {}, activeKey: null, hiddenAt: 0, sheetOpen: false, sheetReturn: null
+    wakeLock: null, nearCounts: {}, activeKey: null, hiddenAt: 0, sheetOpen: false, sheetReturn: null,
+    // Opening: the list saved on this phone shows (savedAt is when it was
+    // saved) until the server answers; fresh = the server's job list
+    // arrived, meConfirmed = the server's /api/me arrived, orderChosen = the
+    // technician picked an order since the page opened.
+    savedAt: null, staleNote: '', fresh: false, meConfirmed: false, orderChosen: false
   };
 
   // ── Small helpers ─────────────────────────────────────────────────────
@@ -545,12 +553,15 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // ── Messages ──────────────────────────────────────────────────────────
   var bannerTimer = null;
   var BANNER_ICONS = { ok: 'success', warn: 'warning', error: 'error' };
-  function banner(kind, text, hideAfterMs) {
+  function banner(kind, text, hideAfterMs, action) {
     var node = $('banner');
     clear(node);
     node.className = 'flag' + (kind ? ' ' + kind : '');
     if (text) node.appendChild(icon(BANNER_ICONS[kind] || 'info'));
     node.appendChild(el('span', { textContent: text || '' }));
+    if (text && action) {
+      node.appendChild(el('button', { className: 'btn subtle', type: 'button', textContent: action.label, onclick: action.run }));
+    }
     show(node, Boolean(text));
     clearTimeout(bannerTimer);
     if (hideAfterMs) bannerTimer = setTimeout(function () { show(node, false); }, hideAfterMs);
@@ -632,8 +643,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     stopTracking();
     state.token = null;
     state.me = null;
+    state.meConfirmed = false;
     state.onDuty = false;
+    state.savedAt = null;
+    state.staleNote = '';
     write(localStorage, STORE.session, null);
+    write(localStorage, STORE.day, null);
     show($('signedIn'), false);
     show($('signOut'), false);
     show($('savePlace'), false);
@@ -660,6 +675,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     state.activeKey = read(localStorage, STORE.active);
     try { state.pending = JSON.parse(read(localStorage, STORE.pending) || '[]'); } catch (e) { state.pending = []; }
     $('refresh').appendChild(icon('refresh'));
+    keepPageOnPhone();
 
     if (!state.token) {
       show($('signedOut'), true);
@@ -667,18 +683,17 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       return;
     }
 
+    // The list saved on this phone shows at once; the server's answers
+    // replace it as they arrive.
+    var saved = readSavedDay();
+    if (saved) showSavedDay(saved);
+
+    // Who I am and my jobs are asked for together: neither needs the other.
+    loadJobs(false, true);
     api('GET', '/api/me').then(function (me) {
-      state.me = me;
-      state.version = me.jobsVersion;
-      state.orders = me.jobOrders || [];
-      state.order = me.jobOrder || 'best';
-      state.tripMode = me.tripMode || (isDistance(state.order) ? state.order : 'best');
-      takePlaces(me);
-      renderOrderPicker();
-      $('who').textContent = me.displayName;
-      show($('signedIn'), true);
-      show($('signOut'), true);
-      show($('savePlace'), true);
+      takeMe(me);
+      state.meConfirmed = true;
+      saveDay('me', me);
 
       if (me.onDuty) {
         // The day was started earlier (or on another visit): carry on.
@@ -687,10 +702,70 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       }
       renderDuty();
       renderAll();
-      return loadJobs();
     }).catch(function (error) {
-      if (state.token) banner('error', error.message);
+      // With a saved list on screen, the job list's own failure says it.
+      if (state.token && !state.savedAt) banner('error', error.message);
     });
+  }
+
+  // Who the technician is and how they order their jobs: from /api/me, or
+  // from the copy saved on this phone.
+  function takeMe(me) {
+    state.me = me;
+    if (!state.fresh) state.version = me.jobsVersion;
+    state.orders = me.jobOrders || [];
+    // The job list's answer, or the technician's own pick, wins over it.
+    if (!state.fresh && !state.orderChosen) state.order = me.jobOrder || 'best';
+    if (!state.orderChosen) state.tripMode = me.tripMode || (isDistance(state.order) ? state.order : 'best');
+    takePlaces(me);
+    renderOrderPicker();
+    $('who').textContent = me.displayName;
+    show($('signedIn'), true);
+    show($('signOut'), true);
+    show($('savePlace'), true);
+  }
+
+  // ── Kept on the phone ─────────────────────────────────────────────────
+  // The service worker (src/service-worker.js) keeps a copy of this page so
+  // it opens at once, and says when a newer version has arrived.
+  function keepPageOnPhone() {
+    var worker = navigator.serviceWorker;
+    if (!worker) return;
+    worker.addEventListener('message', function (event) {
+      if (event.data && event.data.type === 'fieldtrip-page-updated') {
+        banner('', 'A newer version of this page is ready.', 0, { label: 'Reload', run: function () { location.reload(); } });
+      }
+    });
+    worker.register(base + '/sw.js', { scope: location.pathname.replace(/\/+$/, '') }).catch(function () {
+      // The page works without it; it only opens slower.
+    });
+  }
+
+  // The last answers from the server, saved on this phone (cleared on sign
+  // out). Only a complete pair (who I am + my jobs) is shown.
+  function readSavedDay(partial) {
+    try {
+      var saved = JSON.parse(read(localStorage, STORE.day) || 'null');
+      if (!saved || typeof saved !== 'object') return null;
+      return (partial || (saved.me && saved.jobs)) ? saved : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function saveDay(part, value) {
+    var saved = readSavedDay(true) || {};
+    saved[part] = value;
+    if (part === 'jobs') saved.jobsAt = new Date().toISOString();
+    write(localStorage, STORE.day, JSON.stringify(saved));
+  }
+
+  function showSavedDay(saved) {
+    state.savedAt = saved.jobsAt || null;
+    state.staleNote = 'updating…';
+    takeMe(saved.me);
+    takeJobs(saved.jobs);
+    renderAll();
   }
 
   // ── The working day ───────────────────────────────────────────────────
@@ -948,6 +1023,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   function useOrder(value) {
     state.order = value;
+    state.orderChosen = true;
     if (isDistance(value)) state.tripMode = value;
     renderOrderPicker();
 
@@ -982,8 +1058,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
   function keysText(jobs) { return jobs.map(function (job) { return job.key; }).join(', '); }
 
-  function loadJobs(changedByDispatcher) {
-    var params = ['order=' + encodeURIComponent(state.order)];
+  function loadJobs(changedByDispatcher, opening) {
+    // On opening the server uses the technician's saved order.
+    var params = opening ? [] : ['order=' + encodeURIComponent(state.order)];
     if (state.lastFix) {
       params.push('lat=' + encodeURIComponent(state.lastFix.latitude), 'lon=' + encodeURIComponent(state.lastFix.longitude));
       if (typeof state.lastFix.accuracy === 'number') params.push('acc=' + encodeURIComponent(Math.round(state.lastFix.accuracy)));
@@ -995,32 +1072,15 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     var before = {};
     state.jobs.forEach(function (job) { before[job.key] = job; });
 
-    return api('GET', '/api/jobs?' + params.join('&')).then(function (data) {
+    return api('GET', '/api/jobs' + (params.length ? '?' + params.join('&') : '')).then(function (data) {
+      // The technician picked another order meanwhile: that list is coming.
+      if (opening && state.orderChosen) return;
       var hadJobs = state.jobs.length > 0 || changedByDispatcher;
-      var after = {};
-      state.jobs = data.jobs || [];
-      state.jobs.forEach(function (job) { after[job.key] = job; });
-      state.done = (data.doneToday || []).slice().sort(function (a, b) { return String(a.doneAt).localeCompare(String(b.doneAt)); });
-      state.version = data.version;
-      state.plannedAt = data.plannedAt;
-      if (data.order) state.order = data.order;
-      state.trip = data.trip || null;
-      // The round trip's pick stays until the technician changes it; the
-      // server says what it is now (gone if its location was removed).
-      if (state.order === 'round' && state.trip) state.roundTrip = state.trip.picked || null;
-      renderOrderPicker();
-      state.onSiteMinutes = typeof data.onSiteMinutes === 'number' ? data.onSiteMinutes : null;
-      state.loaded = true;
-
-      // The job the technician recorded arriving at, on this or another device.
-      var current = data.currentJob;
-      if (!state.activeKey && current && after[current.key]) setActive(current.key);
-      state.arrivedAt = current && current.key === state.activeKey ? current.arrivedAt : null;
-
-      if (state.activeKey && !after[state.activeKey]) {
-        setActive(null);
-      }
-
+      var after = takeJobs(data);
+      state.fresh = true;
+      state.savedAt = null;
+      state.staleNote = '';
+      saveDay('jobs', data);
       var added = state.jobs.filter(function (job) { return !before[job.key]; });
       var removed = Object.keys(before).filter(function (key) { return !after[key]; }).map(function (key) { return before[key]; });
       var doneKeys = {};
@@ -1047,8 +1107,46 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
       renderAll();
     }).catch(function (error) {
+      if (!state.token) return;
+      if (opening && state.savedAt) {
+        // No connection: the saved list stays, saying how old it is.
+        var savedAt = timeText(new Date(state.savedAt));
+        state.staleNote = 'saved ' + savedAt;
+        renderDay();
+        banner('warn', 'Cannot reach the server right now. This is your list from ' + savedAt + '.');
+        return;
+      }
       banner('error', error.message);
     });
+  }
+
+  // Take a job list answer (from /api/jobs, or the copy saved on this
+  // phone) into the page's state. Returns the jobs by key.
+  function takeJobs(data) {
+    var after = {};
+    state.jobs = data.jobs || [];
+    state.jobs.forEach(function (job) { after[job.key] = job; });
+    state.done = (data.doneToday || []).slice().sort(function (a, b) { return String(a.doneAt).localeCompare(String(b.doneAt)); });
+    state.version = data.version;
+    state.plannedAt = data.plannedAt;
+    if (data.order) state.order = data.order;
+    state.trip = data.trip || null;
+    // The round trip's pick stays until the technician changes it; the
+    // server says what it is now (gone if its location was removed).
+    if (state.order === 'round' && state.trip) state.roundTrip = state.trip.picked || null;
+    renderOrderPicker();
+    state.onSiteMinutes = typeof data.onSiteMinutes === 'number' ? data.onSiteMinutes : null;
+    state.loaded = true;
+
+    // The job the technician recorded arriving at, on this or another device.
+    var current = data.currentJob;
+    if (!state.activeKey && current && after[current.key]) setActive(current.key);
+    state.arrivedAt = current && current.key === state.activeKey ? current.arrivedAt : null;
+
+    if (state.activeKey && !after[state.activeKey]) {
+      setActive(null);
+    }
+    return after;
   }
 
   // Cheap check (no Jira call) for changes made while the page was hidden.
@@ -1306,7 +1404,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     // reads as an issue in that project. Hidden until a key is known.
     var anyKey = (jobs[0] && jobs[0].key) || (done[0] && done[0].key) || '';
     var project = anyKey.indexOf('-') > 0 ? anyKey.slice(0, anyKey.indexOf('-')) : '';
-    $('dayCrumb').textContent = project ? project + ' · your day' : '';
+    var crumb = project ? project + ' · your day' : '';
+    if (state.staleNote) crumb = crumb ? crumb + ' · ' + state.staleNote : state.staleNote;
+    $('dayCrumb').textContent = crumb;
     // The big figure is the share of today's jobs that are done, as Jira
     // shows it on a parent issue ("20% done"); the count sits beside it.
     var percent = total === 0 ? 0 : Math.round(100 * done.length / total);
@@ -1350,7 +1450,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       : '';
 
     // Off duty, starting the day is the one thing to do.
-    show($('startBox'), Boolean(state.token) && !state.onDuty);
+    show($('startBox'), Boolean(state.token) && state.meConfirmed && !state.onDuty);
     show($('endBox'), state.onDuty);
   }
 

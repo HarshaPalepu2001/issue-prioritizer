@@ -121,7 +121,7 @@ function Lozenge({ tone = '', children }) {
 // No reds or oranges: on this page red and amber mean an SLA at risk.
 const AVATAR_COLOURS = ['#6E5DC6', '#0C66E4', '#1F845A', '#206A83', '#5E4DB2', '#943D73', '#0055CC', '#227D9B'];
 
-function Avatar({ name }) {
+export function Avatar({ name }) {
   const text = (name || '?').trim();
   const initials = text.split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase();
   let hash = 0;

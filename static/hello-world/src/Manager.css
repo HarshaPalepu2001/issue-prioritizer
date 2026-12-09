@@ -1,0 +1,162 @@
+/* Field Trip manager page: the plan. Same Atlassian Design System colours
+   as the queue page (App.css defines the variables, buttons, avatars and
+   section messages this file reuses). Numbers carry the page: every figure
+   is set in tabular numerals so columns line up. Brand blue is kept for the
+   suggestion and the Assign actions; red only for visits waiting too long. */
+
+.mgr { padding: 24px 32px 48px; color: var(--text); font-size: 14px; line-height: 20px; }
+.mgr ::selection { background: #CCE0FF; }
+.mgr :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+.mgr .num { font-variant-numeric: tabular-nums; }
+.mgr h1 { font-size: 24px; line-height: 28px; font-weight: 653; letter-spacing: -0.01em; margin: 0; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Header: title, space, refresh */
+.mgr-head { display: flex; align-items: center; gap: 12px; }
+.mgr-head h1 { margin-right: auto; }
+.space-name { color: var(--text-subtle); font-weight: 500; }
+.space-select { font: inherit; font-weight: 500; height: 32px; padding: 0 8px; border-radius: 3px; border: 0;
+                background: var(--neutral-hover); color: var(--text); cursor: pointer; }
+.btn.icon { width: 32px; padding: 0; display: inline-grid; place-items: center; }
+.btn.icon.subtle { background: none; }
+.btn.icon.subtle:hover, .btn.icon.subtle[aria-expanded="true"] { background: var(--neutral-hover); }
+.refresh-icon { width: 16px; height: 16px; fill: none; stroke: var(--text-subtle); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.more-icon { width: 16px; height: 16px; fill: var(--text-subtle); }
+
+/* Counts: one row, each visit count opens its visits in Jira; the team on the right */
+.counts { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 40px; margin: 20px 0 0; padding-bottom: 10px; border-bottom: 2px solid var(--border); }
+.count { font: inherit; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; color: var(--text); }
+.count b { display: block; font-size: 22px; line-height: 26px; font-weight: 653; margin: 0; }
+.count span { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-subtle); }
+.count:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.count.risk b { color: var(--danger-text); }
+.count.team { cursor: default; margin-left: auto; padding-left: 40px; border-left: 1px solid var(--border); }
+.count.team:hover span { text-decoration: none; }
+/* When the counts would wrap, the team count joins the row instead of hanging on the right. */
+@media (max-width: 1060px) {
+  .count.team { margin-left: 0; padding-left: 0; border-left: 0; }
+}
+.count.team small { font-size: 14px; font-weight: 500; color: var(--text-subtlest); }
+.count .team-bar { display: flex; gap: 2px; width: 168px; height: 6px; margin: 5px 0 3px; }
+.team-bar i { display: block; height: 100%; flex-basis: 0; border-radius: 2px; }
+.team-bar .free { background: var(--text); }
+.team-bar .assigned { background: #44546F; }
+.team-bar .road { background: #8590A2; }
+.team-bar .site { background: var(--border-strong); }
+.team-bar .off { background: var(--border); }
+
+/* Scope: region tabs on the left; "needs you" and Assign all on the right */
+.scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 16px 0 4px; min-height: 32px; }
+.region-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.region-tab { font: inherit; font-weight: 500; height: 32px; padding: 0 10px; border: 0; border-radius: 3px; background: none; color: var(--text-subtle); cursor: pointer; }
+.region-tab b { font-weight: 653; margin-left: 6px; color: var(--text); }
+.region-tab:hover { background: var(--neutral-hover); }
+.region-tab.on { background: var(--selected); color: var(--brand); }
+.region-tab.on b { color: var(--brand); }
+.scope-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.needs-filter { font: inherit; font-size: 13px; font-weight: 500; height: 32px; padding: 0 10px; border: 0; border-radius: 3px; background: none; color: var(--text-subtle); cursor: pointer; }
+.needs-filter:hover { background: var(--neutral-hover); }
+.needs-filter.on { background: var(--neutral-pressed); color: var(--text); }
+
+/* The list */
+.grid-wrap { overflow-x: auto; transition: opacity .15s; scrollbar-color: var(--border-strong) transparent; }
+.grid-wrap.busy { opacity: .6; }
+.grid { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; min-width: 760px; }
+.grid col.c-visit { width: 272px; }
+/* Technician columns share what the visit column leaves, 150 to 240 px each. */
+.grid col.c-tech { width: clamp(150px, calc((100vw - 64px - 272px - 44px) / 3), 240px); }
+.grid col.c-more { width: 44px; }
+.grid th, .grid td { text-align: left; vertical-align: middle; font-weight: 400; padding: 0 6px; }
+.grid thead th { height: 40px; font-size: 12px; font-weight: 600; color: var(--text-subtlest); border-bottom: 1px solid var(--border); }
+.grid thead th.visit { padding-left: 0; }
+.grid tbody td, .grid tbody th { height: 52px; border-bottom: 1px solid #F1F2F4; }
+.grid tbody th.visit { padding-left: 0; }
+.grid tr.picked th, .grid tr.picked td { border-bottom-color: transparent; }
+
+.visit-line { display: flex; align-items: center; gap: 8px; }
+.issue-key { font: inherit; font-weight: 600; background: none; border: 0; padding: 0; color: var(--text); cursor: pointer; }
+.issue-key:hover { color: var(--brand); text-decoration: underline; text-underline-offset: 3px; }
+.age { color: var(--text-subtlest); font-weight: 500; }
+.late { color: var(--danger-text); font-weight: 600; }
+.visit-line .avatar { width: 20px; height: 20px; font-size: 9px; }
+.visit-sub { font-size: 13px; line-height: 16px; color: var(--text-subtlest); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.needs { font-size: 11px; line-height: 16px; font-weight: 700; color: var(--text); background: var(--neutral-pressed); border-radius: 3px; padding: 0 4px; }
+.ask-rovo { display: block; font: inherit; font-size: 12px; line-height: 16px; font-weight: 500; margin: 2px 0 0; padding: 0; border: 0; background: none; color: var(--brand); cursor: pointer; white-space: nowrap; }
+.ask-rovo:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* A technician: avatar, name, km. Hover or focus turns it into Assign. */
+.cell { box-sizing: border-box; font: inherit; width: 100%; height: 38px; display: flex; align-items: center; gap: 6px;
+        padding: 0 12px 0 8px; border: 0; border-radius: 6px; background: none; color: var(--text); text-align: left;
+        container: cell / inline-size; }
+button.cell { cursor: pointer; transition: background-color .15s, color .15s; }
+.cell .avatar { width: 22px; height: 22px; font-size: 9px; flex: none; }
+.cell-name { font-size: 13px; font-weight: 500; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cell-km { margin-left: auto; padding-left: 4px; font-size: 17px; font-weight: 600; }
+.cell-act { display: none; font-size: 13px; font-weight: 600; }
+.cell .state-icon { color: var(--text-subtlest); }
+.state-icon { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.tag { font-size: 11px; font-weight: 600; font-style: normal; line-height: 16px; color: var(--text-subtlest); background: var(--neutral-hover); border-radius: 3px; padding: 0 4px; flex: none; }
+
+.cell.pick { background: var(--selected); box-shadow: inset 0 0 0 1px var(--brand); color: var(--brand); }
+.cell.pick .cell-name { color: var(--brand); font-weight: 600; }
+.cell.taken { color: var(--text-subtlest); }
+.cell.taken .avatar { opacity: .4; }
+.cell.taken .cell-km { color: #8590A2; font-weight: 500; }
+.cell.far .cell-km { color: #8590A2; font-weight: 500; }
+.cell.mine { box-shadow: inset 0 0 0 1.5px var(--text); }
+.cell.chosen { background: #CCE0FF; box-shadow: inset 0 0 0 2px var(--brand); color: var(--brand-pressed); }
+button.cell:hover:not(:disabled), button.cell:focus-visible { background: var(--brand); color: #fff; box-shadow: none; }
+button.cell:hover:not(:disabled) .cell-name, button.cell:focus-visible .cell-name,
+button.cell:hover:not(:disabled) .cell-km, button.cell:focus-visible .cell-km,
+button.cell:hover:not(:disabled) .state-icon, button.cell:focus-visible .state-icon { color: #fff; }
+button.cell:hover:not(:disabled) .avatar, button.cell:focus-visible .avatar { opacity: 1; }
+button.cell:hover:not(:disabled) .tag, button.cell:focus-visible .tag { display: none; }
+button.cell:hover:not(:disabled) .cell-act, button.cell:focus-visible .cell-act { display: inline; }
+button.cell:disabled { cursor: default; }
+/* A narrow cell keeps the name: first the visit tag goes, then the state
+   icon (both stay in the cell's title and label; the grey km still says busy). */
+@container cell (max-width: 201px) {
+  .tag { display: none; }
+}
+@container cell (max-width: 146px) {
+  .state-icon { display: none; }
+}
+
+/* "More": the next technicians and anyone else, under the row */
+.grid tr.more-row td { height: auto; padding: 0 0 12px; }
+.more-panel { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 8px; border-radius: 6px; background: var(--surface-sunken); }
+.more-panel .cell { width: 176px; background: var(--surface); }
+.field.someone { margin-left: auto; }
+
+.grid tr.group th { height: 44px; padding: 16px 0 0; font-size: 12px; font-weight: 700; color: var(--text-subtle); border-bottom: 1px solid var(--border); }
+.grid tr.more td { height: 40px; padding-left: 0; }
+.grid tr.quiet td { height: 52px; padding-left: 0; color: var(--text-subtlest); }
+
+/* The assignment bar: opens under the row of the clicked technician */
+.grid tr.assign-row td { height: auto; padding: 0 0 12px; border-bottom: 1px solid var(--border); }
+.assign-bar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; padding: 12px 16px; border-radius: 6px; background: var(--surface-sunken); }
+.assign-bar .who { display: inline-flex; align-items: center; gap: 8px; height: 32px; }
+.assign-bar .actions { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 0 auto; }
+.assign-error { color: var(--danger-text); max-width: 420px; font-size: 13px; line-height: 16px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-subtle); }
+.field select, .field input { font: inherit; font-size: 14px; font-weight: 400; height: 32px; min-width: 160px; padding: 0 8px; border-radius: 3px;
+                              border: 1px solid var(--border-input, #8590A2); background: var(--surface); color: var(--text); }
+.field select[multiple] { height: auto; min-height: 64px; padding: 4px; }
+
+/* Key under the list */
+.key { display: flex; gap: 20px; margin-top: 14px; font-size: 12px; color: var(--text-subtlest); align-items: center; }
+.key .tag { margin-right: 6px; }
+.swatch { display: inline-block; width: 16px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -2px; }
+.swatch.pick { background: var(--selected); box-shadow: inset 0 0 0 1px var(--brand); }
+.swatch.mine { box-shadow: inset 0 0 0 1.5px var(--text); }
+
+/* Empty, error and loading states */
+.mgr .empty { margin: 24px 0 0; color: var(--text-subtle); max-width: 60ch; }
+.mgr .retry { margin-top: 12px; }
+.skeleton { margin-top: 24px; display: flex; flex-direction: column; gap: 16px; }
+.skeleton .bar { height: 36px; border-radius: 6px; background: var(--surface-sunken); }
+.skeleton .bar.wide { height: 48px; background: var(--neutral); opacity: .5; }
+
+@media (prefers-reduced-motion: reduce) {
+  .grid-wrap, button.cell { transition: none; }
+}

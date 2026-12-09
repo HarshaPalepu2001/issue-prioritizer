@@ -17,6 +17,7 @@ import api from '@forge/api';
 import { OLA_MAPS_SETTINGS } from './config.js';
 import {
   buildDistanceMatrixUrl,
+  groupPairsByDestination,
   groupPairsByOrigin,
   pairKey,
   parseDistanceMatrixResponse,
@@ -136,13 +137,16 @@ export async function fetchDistanceMatrix(origins, destinations, options = {}) {
  * Road distance and drive time for a list of `{ from, to }` pairs, when only
  * some combinations matter (for example each ticket's few nearest
  * technicians). Pairs are grouped by starting point so each request has one
- * origin and up to 50 destinations. Returns the same Map as
- * fetchDistanceMatrix, or null.
+ * origin and up to 50 destinations, or with `byDestination` by end point
+ * (up to 50 origins each). Returns the same Map as fetchDistanceMatrix, or
+ * null.
  */
 export async function fetchPairs(pairs, options = {}) {
-  const requests = groupPairsByOrigin(pairs).flatMap(({ origin, destinations }) =>
-    splitMatrix([origin], destinations)
-  );
+  // byDestination: one request per end point (many origins to one visit),
+  // fewer requests when a few visits are measured from many technicians.
+  const requests = options.byDestination
+    ? groupPairsByDestination(pairs).flatMap(({ destination, origins }) => splitMatrix(origins, [destination]))
+    : groupPairsByOrigin(pairs).flatMap(({ origin, destinations }) => splitMatrix([origin], destinations));
 
   return runRequests(requests, options.basic);
 }

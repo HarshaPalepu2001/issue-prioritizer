@@ -8,6 +8,35 @@ modules:
         function: resolver
       title: Distance Prioritizer
 
+  # Manager page in Jira's Apps menu: a suggested technician for every
+  # waiting visit (nearest on duty, nobody twice), each visit's nearest
+  # technicians in road km, Assign one or the whole plan (src/dispatch.js).
+  # It shares the queue page's Custom UI bundle;
+  # static/hello-world/src/index.js picks the page by module key.
+  jira:globalPage:
+    - key: field-trip-manager
+      resource: main
+      resolver:
+        function: manager-resolver
+      title: Field Trip
+      layout: blank
+
+  # "Let Rovo decide" widget for a field visit space's Summary page (and
+  # dashboards): unassigned visits with the app's pick and Rovo's ranked
+  # picks, pushed live as the Dispatcher hands them back; Assign re-checks
+  # the technician is not on a trip. Shares the manager page's bundle and
+  # resolver. Design: docs/superpowers/specs/2026-12-09-rovo-decides-widget-design.md.
+  jira:dashboardGadget:
+    - key: field-trip-rovo-board
+      title: "Field Trip: Let Rovo decide"
+      description: Rovo picks the best technicians for every unassigned field visit, with Field Trip's road distances.
+      thumbnail: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      resource: main
+      resolver:
+        function: manager-resolver
+      edit:
+        resource: main
+
   # Technician web app: the page technicians open on their phone, its "Sign
   # in with Atlassian" callback, and the JSON API it calls. Web trigger URLs
   # are public; every API call needs a signed-in session.
@@ -45,19 +74,247 @@ modules:
         rating when the customer was reached.
       function: workflow-validator-fn
 
+  # Field Trip Dispatcher: Rovo's judgement beside the manager page (the
+  # page's "Brief me" and "Ask Dispatcher" open it). Facts come from the
+  # actions below (src/rovo-actions.js), the same numbers the page shows; it
+  # recommends and assigns only when the manager says yes, as the manager.
+  # Design: docs/manager-screen-design.md.
+  rovo:agent:
+    - key: field-trip-dispatcher
+      name: Field Trip Dispatcher
+      description: >-
+        Recommends who should take each field visit from Field Trip's live
+        road distances and SLA clocks, and assigns a visit only when you say yes.
+      icon: resource:rovo-prompts;dispatcher-icon.svg
+      prompt: resource:rovo-prompts;dispatcher-prompt.md
+      conversationStarters:
+        - What needs me now?
+        - Who should take the visit that has waited longest?
+        - A technician is off sick. Who takes their visits?
+        - Are we short of technicians anywhere?
+        - How did we do in the last 7 days?
+      actions:
+        - get-needs-attention
+        - get-dispatch-brief
+        - put-rovo-picks
+        - get-visit-candidates
+        - get-technician-day
+        - assign-visit
+        - get-visit-trail
+        - get-period-summary
+
+  # Field Trip's tools for other Rovo agents (Rovo Studio's Field Visit
+  # Auditor): read-only. assign-visit stays with the Dispatcher.
+  rovo:mcp:
+    - key: field-trip-mcp
+      name: Field Trip
+      tools:
+        - get-visit-trail
+        - get-period-summary
+        - get-needs-attention
+        - get-visit-candidates
+        - get-technician-day
+
+  # Every action reads and writes Jira as the person asking (asUser) and
+  # never returns a coordinate (src/rovo-actions.js).
+  action:
+    - key: get-needs-attention
+      name: Get what needs the manager now
+      function: rovo-needs-fn
+      actionVerb: GET
+      description: >-
+        What needs the field service manager now in one field visit space:
+        visits needing them and why, SLA clocks at risk, trips under way,
+        free technicians per region, the page plan ready to assign.
+      inputs:
+        space:
+          title: Space key
+          type: string
+          required: false
+          description: Key of the field visit space, such as FV. Leave empty for the manager's first space.
+    # "Let Rovo decide" (docs/superpowers/specs/2026-12-09-rovo-decides-widget-design.md):
+    # the widget opens the Dispatcher with a run id; Rovo reads the brief,
+    # then hands back its ranked picks per visit, which appear in the widget.
+    - key: get-dispatch-brief
+      name: Get the facts for a Let Rovo decide run
+      function: rovo-brief-fn
+      actionVerb: GET
+      description: >-
+        For a "Let Rovo decide" run started from the Field Trip widget: the
+        oldest unassigned visits, each with its SLA clocks and the available
+        technicians (logged in, not on the way) with road km and minutes and
+        what they are doing now.
+      inputs:
+        runId:
+          title: Run ID
+          type: string
+          required: true
+          description: The run id from the message, such as r-abc123def456.
+    - key: put-rovo-picks
+      name: Show my picks for a visit
+      function: rovo-picks-fn
+      actionVerb: TRIGGER
+      description: >-
+        Shows the agent's ranked technicians for one visit of a "Let Rovo
+        decide" run in the manager's Field Trip widget. Changes nothing in Jira.
+      inputs:
+        runId:
+          title: Run ID
+          type: string
+          required: true
+          description: The run id from the message.
+        issueKey:
+          title: Visit key
+          type: string
+          required: true
+          description: The visit's key from get-dispatch-brief, such as FV-23.
+        picks:
+          title: Ranked picks
+          type: string
+          required: true
+          description: >-
+            A JSON array, best first, up to 15, of the visit's candidates:
+            [{"accountId":"...","reason":"one line, at most 120 characters"}].
+    - key: get-visit-candidates
+      name: Get technicians for a visit
+      function: rovo-candidates-fn
+      actionVerb: GET
+      description: >-
+        For one visit waiting for a technician or assigned with its trip not
+        started: the visit's facts, the page's suggestion and the nearest
+        logged-in technicians with road km and minutes and what they are doing.
+      inputs:
+        issueKey:
+          title: Visit key
+          type: string
+          required: true
+          description: The visit's work item key, such as FV-23.
+    - key: get-technician-day
+      name: Get a technician's day
+      function: rovo-tech-day-fn
+      actionVerb: GET
+      description: >-
+        One technician's day: logged in or off, what they are doing now by
+        visit key, their visits not yet done, which can be reassigned and
+        which are locked to them, and visits done today in the app.
+      inputs:
+        technician:
+          title: Technician
+          type: string
+          required: true
+          description: The technician's name (or part of it) or Atlassian account ID.
+        space:
+          title: Space key
+          type: string
+          required: false
+          description: Key of the field visit space, such as FV. Leave empty for the manager's first space.
+    - key: assign-visit
+      name: Assign a visit
+      function: rovo-assign-fn
+      actionVerb: UPDATE
+      description: >-
+        Assigns one field visit (Open or Assigned only) to a technician, as
+        the manager, with Jira's checks. Run only after the manager said yes
+        to this technician for this visit.
+      inputs:
+        issueKey:
+          title: Visit key
+          type: string
+          required: true
+          description: The visit's work item key, such as FV-23.
+        technicianAccountId:
+          title: Technician account ID
+          type: string
+          required: true
+          description: The technician's accountId as get-visit-candidates returned it.
+        expectedAssigneeAccountId:
+          title: Current assignee
+          type: string
+          required: false
+          description: The visit's assigneeAccountId as get-visit-candidates returned it ('none' when nobody). The assignment stops if it changed.
+    - key: get-visit-trail
+      name: Get a visit's audit trail
+      function: rovo-trail-fn
+      actionVerb: GET
+      description: >-
+        One field visit's audit trail from Field Trip's records: the 8 audit
+        answers (technician, assigned, trip start, arrival, completed, proof,
+        closed, feedback), trip readings, refused trip taps, audit flags.
+      inputs:
+        issueKey:
+          title: Visit key
+          type: string
+          required: true
+          description: The visit's work item key, such as FV-12.
+    - key: get-period-summary
+      name: Get a period summary
+      function: rovo-period-fn
+      actionVerb: GET
+      description: >-
+        Counts for the field visits created in a period: outcomes, SLAs met
+        and missed, median travel and on-site minutes, ratings, feedback
+        calls, audit flags, and per technician. Optional region or technician.
+      inputs:
+        space:
+          title: Space key
+          type: string
+          required: false
+          description: Key of the field visit space, such as FV. Needed only when there are several.
+        from:
+          title: From date
+          type: string
+          required: false
+          description: First day, YYYY-MM-DD. Default 6 days before the end date.
+        to:
+          title: To date
+          type: string
+          required: false
+          description: Last day, YYYY-MM-DD, included. Default today.
+        region:
+          title: Region
+          type: string
+          required: false
+          description: A Visit Region name, such as North.
+        technician:
+          title: Technician
+          type: string
+          required: false
+          description: A technician's name or Atlassian account ID.
+
   function:
     - key: resolver
       handler: index.handler
+    - key: manager-resolver
+      handler: index.managerHandler
     - key: workflow-validator-fn
       handler: index.validateVisit
     - key: technician-app-fn
       handler: index.technicianApp
     - key: issue-events-fn
       handler: index.issueEvents
+    - key: rovo-needs-fn
+      handler: rovo-actions.rovoNeedsAttention
+    - key: rovo-brief-fn
+      handler: rovo-actions.rovoDispatchBrief
+    - key: rovo-picks-fn
+      handler: rovo-actions.rovoPutPicks
+    - key: rovo-candidates-fn
+      handler: rovo-actions.rovoVisitCandidates
+    - key: rovo-tech-day-fn
+      handler: rovo-actions.rovoTechnicianDay
+    - key: rovo-assign-fn
+      handler: rovo-actions.rovoAssignVisit
+    - key: rovo-trail-fn
+      handler: rovo-actions.rovoVisitTrail
+    - key: rovo-period-fn
+      handler: rovo-actions.rovoPeriodSummary
 
 resources:
   - key: main
     path: static/hello-world/build
+  # The Field Trip Dispatcher's instructions and icon (rovo:agent).
+  - key: rovo-prompts
+    path: rovo
 
 permissions:
   scopes:
@@ -93,6 +350,16 @@ permissions:
           inScopeEUD: true
 
 app:
+  # TODO before 5 Jan 2027: with rovo:mcp, Forge will require app.rovo (how
+  # Rovo and other AI agents find Field Trip's tools). Forge CLI 14.1 rejects
+  # it; after `npm install -g @forge/cli@latest`, uncomment:
+  # rovo:
+  #   tag: ftrip
+  #   description: Field service visits in Jira - audit trails, period counts, who should take a visit
+  #   keywords:
+  #     - field-service
+  #     - dispatch
+  #     - visit-audit
   runtime:
     name: nodejs24.x
     memoryMB: 256

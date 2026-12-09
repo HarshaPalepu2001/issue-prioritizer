@@ -1,0 +1,677 @@
+// What Field Trip's Rovo actions hand to Rovo (the Field Trip Dispatcher
+// agent, and Field Visit Auditor through rovo:mcp). Facts made by code:
+// Rovo explains and recommends from them, and never works out its own
+// distances, times or counts (docs/manager-screen-design.md).
+//
+// Never a coordinate. Technicians' positions stay on the server (the
+// manager page gets distances and times only, src/dispatch.js), and a Rovo
+// chat is kept outside the app. Trip readings go out as times, GPS accuracy
+// and distance to the site.
+//
+// No Forge imports: unit tested with plain Node.
+
+import { adfToText } from './adf.js';
+import { summarizeSla } from './sla.js';
+import { localDate } from './technician-status.js';
+import { jqlField } from './tickets.js';
+
+export const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+
+/**
+ * The visit key from the action's input ("fv-23" is accepted), else the
+ * ticket Rovo was opened on (payload.context.jira.issueKey), else null.
+ */
+export function issueKeyFrom(payload) {
+  const typed = String(payload?.issueKey ?? '').trim().toUpperCase();
+  if (ISSUE_KEY.test(typed)) return typed;
+  const fromTicket = payload?.context?.jira?.issueKey;
+  return typeof fromTicket === 'string' && ISSUE_KEY.test(fromTicket) ? fromTicket : null;
+}
+
+/** "free", "on the way to FV-17", "on site at FV-12" (technicianStates). */
+export function stateText(state) {
+  if (state?.kind === 'road') return `on the way to ${state.key}`;
+  if (state?.kind === 'site') return `on site at ${state.key}`;
+  return 'free';
+}
+
+/** Why the plan leaves a visit to the manager (buildPlan row.needs). */
+export function needsText(needs, reachKm) {
+  switch (needs) {
+    case 'location':
+      return 'The site has no location yet, so there are no distances.';
+    case 'nobody':
+      return 'Nobody is on duty.';
+    case 'far':
+      return `Nobody on duty is within ${reachKm} km.`;
+    case 'busy':
+      return 'Everyone within reach already has a visit waiting for them.';
+    default:
+      return null;
+  }
+}
+
+/**
+ * The Dispatcher's answer for one visit, from the manager page's grid
+ * (src/dispatch.js loadDispatchGrid): the same rows and numbers the page
+ * shows. Null when the visit is not one of the grid's rows (not waiting for
+ * a technician, or its trip has started).
+ */
+export function candidatesAnswer(grid, issueKey) {
+  const rows = [
+    ...(grid?.plan?.waiting || []).map((row) => ({ row, waiting: true })),
+    ...(grid?.plan?.assigned || []).map((row) => ({ row, waiting: false }))
+  ];
+  const found = rows.find(({ row }) => row.key === issueKey);
+  if (!found) return null;
+
+  const { row, waiting } = found;
+  const options = row.options || [];
+  const suggested = options.find((option) => option.accountId === row.suggested) || null;
+
+  return {
+    visit: {
+      key: row.key,
+      summary: row.summary || null,
+      address: row.address || null,
+      waitingSince: row.created || null,
+      region: row.region || null,
+      assignee: row.assignee?.displayName || null,
+      // For assign-visit's expectedAssigneeAccountId ('none' when nobody):
+      // Field Trip refuses if someone changed the visit in the meantime.
+      assigneeAccountId: row.assignee?.accountId || 'none',
+      stage: waiting ? 'waiting for a technician' : 'assigned, trip not started',
+      slaClocks: (row.slas || []).map(({ name, state, dueAt }) => ({ name, state, dueAt: dueAt || null }))
+    },
+    // The manager page's own suggestion: the nearest technician on duty who
+    // has no other visit waiting, the longest-waiting visit choosing first.
+    pageSuggestion: suggested ? { name: suggested.displayName, accountId: suggested.accountId } : null,
+    needsManager: needsText(row.needs, grid.reachKm),
+    // Logged-in technicians only, nearest first. Logged-off technicians have
+    // no position and are never listed.
+    technicians: options.map((option) => ({
+      name: option.displayName,
+      accountId: option.accountId,
+      roadKm: option.km,
+      roadMinutes: option.minutes,
+      measuredBy: option.byRoad ? 'Ola Maps road route, asked just now' : 'road estimate',
+      now: stateText(option.state),
+      alreadyWaitingForThem: option.busyWith || null,
+      isAssignee: option.mine === true
+    })),
+    reachKm: grid.reachKm,
+    measuredAt: grid.measuredAt || null
+  };
+}
+
+/** For a visit that is not on the grid: why it can't be assigned here. */
+export function notOnGridAnswer(issueKey, statusName) {
+  return {
+    visit: { key: issueKey, status: statusName || null },
+    note: `${issueKey} is not waiting for a technician (status: ${statusName || 'unknown'}). From Start trip on, the technician can no longer change.`
+  };
+}
+
+// Keys that hold or point at a place. Dropped from everything a trail hands
+// to Rovo, at any depth. ("site" is the pin a route was measured to.)
+const PLACE_KEY = /^site$|lat|lng|lon|coord|point|pin|map|altitude|heading/i;
+
+/** `value` without any key that holds or points at a place. */
+export function withoutPlaces(value) {
+  if (Array.isArray(value)) return value.map(withoutPlaces);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !PLACE_KEY.test(key))
+      .map(([key, entry]) => [key, withoutPlaces(entry)])
+  );
+}
+
+/** A Jira field value as plain text or number: a user's name, an option. */
+function plain(value) {
+  if (value === undefined || value === null) return null;
+  if (Array.isArray(value)) return value.map(plain);
+  if (typeof value === 'object') return value.displayName ?? value.value ?? value.name ?? null;
+  return value;
+}
+
+const round = (value) => (Number.isFinite(value) ? Math.round(value) : null);
+
+/** One trip reading (issue property fieldtrip.capture.start|end), no place. */
+function captureFacts(record) {
+  if (!record || typeof record !== 'object') return null;
+  return {
+    source: record.source || null,
+    capturedAt: record.capturedAt || null,
+    gpsAccuracyM: round(record.accuracy),
+    phoneClock: record.deviceTime || null,
+    mockLocation: typeof record.mock === 'boolean' ? record.mock : null,
+    route: record.route ? withoutPlaces(record.route) : null
+  };
+}
+
+/**
+ * A visit's audit trail for Field Visit Auditor: the visit's stamps as
+ * Jira holds them, the two trip readings and the refused trip taps.
+ *   issue      GET /issue/{key} with the space's visit fields
+ *   space      its entry in src/spaces.js
+ *   capture    { start, end } issue properties fieldtrip.capture.*
+ *   refusals   issue property fieldtrip.refusals ({ count, entries })
+ */
+export function trailAnswer({ issue, space, capture = {}, refusals = null }) {
+  const fields = issue?.fields || {};
+  const ids = space?.visit?.fields || {};
+  const field = (name) => (ids[name] ? plain(fields[ids[name]]) : null);
+  const entries = Array.isArray(refusals?.entries) ? refusals.entries : [];
+
+  return {
+    visit: {
+      key: issue?.key || null,
+      summary: fields.summary || null,
+      status: fields.status?.name || null,
+      technician: plain(fields.assignee),
+      created: fields.created || null,
+      resolved: fields.resolutiondate || null
+    },
+    // The 8 audit questions, in order (docs/fv-handoff.md "Goal"): who,
+    // assigned when, trip started, arrived (trip ended), completed, proof
+    // submitted, closed (the resolved date), feedback.
+    timeline: {
+      technicianAssignedAt: field('technicianAssignedAt'),
+      dispatchedBy: field('dispatchedBy'),
+      tripStartedAt: field('tripStartedAt'),
+      tripEndedAt: field('tripEndedAt'),
+      visitCompletedAt: field('visitCompletedAt'),
+      completedBy: field('completedBy'),
+      proofSubmittedAt: field('proofSubmittedAt'),
+      closedAt: fields.resolutiondate || null,
+      feedbackCallOutcome: field('feedbackCallOutcome'),
+      customerRating: field('customerRating'),
+      customerFeedback: ids.customerFeedback ? adfToText(fields[ids.customerFeedback], 1000) || null : null
+    },
+    audit: {
+      flags: ids.auditFlags ? plain(fields[ids.auditFlags]) || [] : [],
+      notes: ids.auditNotes ? adfToText(fields[ids.auditNotes], 1500) || null : null
+    },
+    trip: {
+      dispatchTimeMin: field('dispatchTime'),
+      travelDistanceKm: field('travelDistance'),
+      travelTimeMin: field('travelTime'),
+      arrivalDistanceFromCustomerM: field('arrivalDistance'),
+      startGpsAccuracyM: field('tripStartGpsAccuracy'),
+      endGpsAccuracyM: field('tripEndGpsAccuracy')
+    },
+    readings: { start: captureFacts(capture.start), end: captureFacts(capture.end) },
+    refusedTripTaps: {
+      count: Number.isFinite(refusals?.count) ? refusals.count : entries.length,
+      latest: entries.map((entry) => ({
+        at: entry.at || null,
+        trip: entry.action || null,
+        failedChecks: Array.isArray(entry.checks) ? entry.checks : [],
+        distanceFromSiteM: round(entry.distanceFromSiteM),
+        gpsAccuracyM: round(entry.accuracyM)
+      }))
+    }
+  };
+}
+
+/** The Jira fields trailAnswer reads for a space. */
+export function trailFields(space) {
+  const ids = space?.visit?.fields || {};
+  const wanted = [
+    'technicianAssignedAt',
+    'dispatchedBy',
+    'tripStartedAt',
+    'tripEndedAt',
+    'completedBy',
+    'visitCompletedAt',
+    'proofSubmittedAt',
+    'feedbackCallOutcome',
+    'customerRating',
+    'customerFeedback',
+    'auditFlags',
+    'auditNotes',
+    'dispatchTime',
+    'travelDistance',
+    'travelTime',
+    'arrivalDistance',
+    'tripStartGpsAccuracy',
+    'tripEndGpsAccuracy'
+  ];
+  return ['summary', 'status', 'assignee', 'created', 'resolutiondate', ...wanted.map((name) => ids[name]).filter(Boolean)];
+}
+
+// ── What needs me now (get-needs-attention) ──────────────────────────────
+
+/** An SLA clock counts as at risk this many minutes before it runs out (as on the page). */
+export const SLA_SOON_MINUTES = 30;
+/** Longest lists handed to Rovo; the rest are counted. */
+const LIST_LIMIT = { needsYou: 15, slaAtRisk: 15, readyToAssign: 10, tripsUnderWay: 20 };
+
+const minutesBetween = (from, to) => {
+  const start = typeof from === 'number' ? from : Date.parse(from || '');
+  const end = typeof to === 'number' ? to : Date.parse(to || '');
+  return Number.isFinite(start) && Number.isFinite(end) ? Math.round((end - start) / 60000) : null;
+};
+
+/** A list cut to `limit`, with how many were left off. */
+function capped(items, limit) {
+  return items.length > limit ? { items: items.slice(0, limit), more: items.length - limit } : { items, more: 0 };
+}
+
+const slaClocks = (slas) => (slas || []).map(({ name, state, dueAt }) => ({ name, state, dueAt: dueAt || null }));
+
+/** The clocks of `slas` that have run out or run out within SLA_SOON_MINUTES. */
+function clocksAtRisk(slas, now) {
+  return (slas || [])
+    .filter((sla) => sla.state === 'breached' || sla.state === 'running')
+    .map((sla) => ({ sla, minutesLeft: minutesBetween(now, sla.dueAt) }))
+    .filter(({ sla, minutesLeft }) => sla.state === 'breached' || (minutesLeft !== null && minutesLeft <= SLA_SOON_MINUTES));
+}
+
+const BY_ROAD = 'Ola Maps road route, asked just now';
+
+/**
+ * The Dispatcher's "what needs me now", from the manager page's grid
+ * (src/dispatch.js loadDispatchGrid) for one space: the page's own rows and
+ * numbers, never a coordinate or an account id.
+ *   needsYou        waiting visits the plan leaves to the manager, and why
+ *   slaAtRisk       every SLA clock run out or running out within
+ *                   SLA_SOON_MINUTES, waiting, assigned or under way
+ *   readyToAssign   the page's suggestions, ready for "Assign N suggested"
+ *   tripsUnderWay   on the way first, then on site, minutes since Start trip
+ *   regions         per region: waiting visits against free technicians
+ */
+export function needsAttentionAnswer(grid, now = Date.now()) {
+  if (!grid?.space) {
+    return { error: "You can't assign visits in any field visit space, so Field Trip has nothing to show you." };
+  }
+  const waiting = grid.plan?.waiting || [];
+  const assigned = grid.plan?.assigned || [];
+  const underWay = grid.underWay || [];
+
+  const needsYou = waiting
+    .filter((row) => row.needs)
+    .map((row) => ({
+      key: row.key,
+      summary: row.summary || null,
+      region: row.region || null,
+      waitingSince: row.created || null,
+      waitingMinutes: minutesBetween(row.created, now),
+      why: needsText(row.needs, grid.reachKm),
+      slaClocks: slaClocks(row.slas)
+    }));
+
+  const stageRows = [
+    ...waiting.map((row) => ({ row, stage: 'waiting for a technician', technician: null })),
+    ...assigned.map((row) => ({ row, stage: 'assigned, trip not started', technician: row.assignee?.displayName || null })),
+    ...underWay.map((row) => ({ row, stage: row.kind === 'site' ? 'on site' : 'on the way', technician: row.technician || null }))
+  ];
+  const slaAtRisk = stageRows
+    .flatMap(({ row, stage, technician }) =>
+      clocksAtRisk(row.slas, now).map(({ sla, minutesLeft }) => ({
+        key: row.key,
+        stage,
+        technician,
+        sla: sla.name,
+        state: sla.state,
+        dueAt: sla.dueAt || null,
+        minutesLeft
+      }))
+    )
+    .sort((a, b) => (a.minutesLeft ?? -Infinity) - (b.minutesLeft ?? -Infinity) || a.key.localeCompare(b.key));
+
+  const ready = waiting
+    .filter((row) => row.suggested)
+    .map((row) => {
+      const option = (row.options || []).find((entry) => entry.accountId === row.suggested) || {};
+      return {
+        key: row.key,
+        suggested: option.displayName || null,
+        roadKm: option.km ?? null,
+        roadMinutes: option.minutes ?? null,
+        measuredBy: option.byRoad ? BY_ROAD : 'road estimate'
+      };
+    });
+
+  const trips = [...underWay.filter((row) => row.kind !== 'site'), ...underWay.filter((row) => row.kind === 'site')].map((row) => ({
+    key: row.key,
+    summary: row.summary || null,
+    technician: row.technician || null,
+    now: row.kind === 'site' ? 'on site' : 'on the way',
+    tripStartedAt: row.tripStartedAt || null,
+    minutesSinceStart: minutesBetween(row.tripStartedAt, now),
+    region: row.region || null,
+    slaClocks: slaClocks(row.slas)
+  }));
+
+  // Regions: the space's own (freeByRegion), plus any a visit names that has no centre.
+  const free = new Map((grid.freeByRegion?.regions || []).map(({ region, free: count }) => [region, count]));
+  const names = [...free.keys()];
+  for (const row of waiting) if (row.region && !free.has(row.region) && !names.includes(row.region)) names.push(row.region);
+  const regions = names.map((region) => {
+    const here = waiting.filter((row) => row.region === region);
+    const freeTechnicians = free.has(region) ? free.get(region) : null;
+    return {
+      region,
+      waiting: here.length,
+      waitingNeedYou: here.filter((row) => row.needs).length,
+      freeTechnicians,
+      short: freeTechnicians !== null && here.length > freeTechnicians
+    };
+  });
+
+  const lists = {
+    needsYou: capped(needsYou, LIST_LIMIT.needsYou),
+    slaAtRisk: capped(slaAtRisk, LIST_LIMIT.slaAtRisk),
+    ready: capped(ready, LIST_LIMIT.readyToAssign),
+    trips: capped(trips, LIST_LIMIT.tripsUnderWay)
+  };
+  const more = Object.fromEntries(Object.entries(lists).filter(([, list]) => list.more).map(([name, list]) => [name, list.more]));
+
+  return {
+    space: grid.space.key,
+    measuredAt: grid.measuredAt || null,
+    team: grid.team || null,
+    phonesNotReporting: grid.notReporting || 0,
+    needsYou: lists.needsYou.items,
+    slaAtRisk: lists.slaAtRisk.items,
+    readyToAssign: { count: ready.length, visits: lists.ready.items },
+    tripsUnderWay: lists.trips.items,
+    regions,
+    waitingWithoutRegion: waiting.filter((row) => !row.region).length,
+    ...(grid.waitingCapped ? { moreWaitingThanRead: true } : {}),
+    ...(Object.keys(more).length ? { notListed: more } : {}),
+    ...(grid.spaces?.length > 1 ? { otherSpaces: grid.spaces.filter((entry) => entry.id !== grid.space.id).map((entry) => entry.key) } : {})
+  };
+}
+
+// ── A technician's day (get-technician-day) ───────────────────────────────
+
+/**
+ * One person from `people` ([{ accountId, displayName }]) for what was
+ * typed: an account id, a full name, or part of one, case-blind. Returns
+ * { person }, { choices } when several match, or { none: true }.
+ */
+export function pickPerson(people, typed) {
+  const wanted = String(typed ?? '').trim().toLowerCase();
+  if (!wanted) return { none: true };
+  const list = people || [];
+  const byId = list.find((person) => person.accountId === String(typed).trim());
+  if (byId) return { person: byId };
+  const exact = list.filter((person) => String(person.displayName || '').toLowerCase() === wanted);
+  if (exact.length === 1) return { person: exact[0] };
+  const words = wanted.split(/\s+/);
+  const partial = list.filter((person) => {
+    const name = String(person.displayName || '').toLowerCase();
+    return words.every((word) => name.includes(word));
+  });
+  if (partial.length === 1) return { person: partial[0] };
+  if (partial.length > 1) return { choices: partial.slice(0, 10) };
+  return { none: true };
+}
+
+const visitFacts = (ticket) => ({
+  key: ticket.key,
+  summary: ticket.summary || null,
+  region: ticket.region || null,
+  tripStartedAt: ticket.tripStartedAt || null,
+  slaClocks: slaClocks(ticket.slas)
+});
+
+/**
+ * One technician's day for the Dispatcher ("Ravi is off sick: who takes
+ * his visits?"):
+ *   person    { accountId, displayName }
+ *   status    their status record (src/sessions.js getTechnicianStatus):
+ *             onDuty, dayStartedAt, dayEndedAt, doneToday; null when they
+ *             never used the app
+ *   visits    their visits not yet done (tickets, lib/tickets.js), read as
+ *             the manager
+ *   statuses  dispatchStatuses(space)
+ * No position: logged in or off, and what they are doing by visit key.
+ */
+export function technicianDayAnswer({ person, status, visits = [], statuses, now = Date.now() }) {
+  const inStatus = (ids) => visits.filter((ticket) => ids.includes(String(ticket.statusId)));
+  const onTheWay = inStatus([statuses.enRoute]);
+  const onSite = inStatus([statuses.inProgress]);
+  const notStarted = inStatus(statuses.assignable);
+  const loggedIn = status?.onDuty === true;
+
+  let doing = 'free';
+  if (!loggedIn) doing = 'logged off';
+  else if (onSite.length) doing = `on site at ${onSite[0].key}`;
+  else if (onTheWay.length) {
+    doing = `on the way to ${onTheWay[0].key}${onTheWay[0].tripStartedAt ? ` since ${onTheWay[0].tripStartedAt}` : ''}`;
+  }
+
+  const locked = [...onTheWay, ...onSite].map((ticket) => ticket.key);
+  return {
+    technician: person.displayName,
+    accountId: person.accountId,
+    loggedIn,
+    ...(loggedIn ? { dayStartedAt: status?.dayStartedAt || null } : { dayEndedAt: status?.dayEndedAt || null }),
+    now: doing,
+    visits: {
+      onTheWay: onTheWay.map(visitFacts),
+      onSite: onSite.map((ticket) => ({ ...visitFacts(ticket), minutesSinceTripStart: minutesBetween(ticket.tripStartedAt, now) })),
+      assignedTripNotStarted: notStarted.map(visitFacts),
+      doneTodayInApp: (status?.doneToday || []).map(({ key, summary, doneAt }) => ({ key, summary: summary || null, doneAt: doneAt || null }))
+    },
+    canBeReassigned: notStarted.map((ticket) => ticket.key),
+    lockedToThem: locked,
+    ...(locked.length
+      ? {
+          lockNote: `From Start trip on, the assignee is locked: ${locked.join(', ')} stay with ${person.displayName}. What to do with such a visit is the manager's decision.`
+        }
+      : {}),
+    ...(status ? {} : { note: `${person.displayName} has never signed in to the Field Trip app, so there is no duty record.` })
+  };
+}
+
+// ── Period summary (get-period-summary) ───────────────────────────────────
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 86400000;
+/** Longest period one summary covers. */
+export const PERIOD_MAX_DAYS = 92;
+
+const dayNumber = (date) => {
+  if (!DATE.test(date || '')) return null;
+  const [year, month, day] = date.split('-').map(Number);
+  const ms = Date.UTC(year, month - 1, day);
+  const back = new Date(ms);
+  return back.getUTCFullYear() === year && back.getUTCMonth() === month - 1 && back.getUTCDate() === day ? ms / DAY_MS : null;
+};
+const dateOf = (number) => new Date(number * DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * The period a summary covers, as local dates (both days included):
+ * { from, to } or { error }. Default: the last 7 days up to today in
+ * `timeZone`; only `from` given runs to today.
+ */
+export function periodWindow({ from, to } = {}, now = Date.now(), timeZone = 'UTC') {
+  const today = dayNumber(localDate(now, timeZone));
+  const toDay = to ? dayNumber(String(to).trim()) : today;
+  const fromDay = from ? dayNumber(String(from).trim()) : toDay - 6;
+  if (fromDay === null || toDay === null) return { error: 'Give dates as YYYY-MM-DD, for example 2026-12-01.' };
+  if (fromDay > toDay) return { error: 'The start date must be on or before the end date.' };
+  if (toDay - fromDay + 1 > PERIOD_MAX_DAYS) return { error: `A summary covers at most ${PERIOD_MAX_DAYS} days at a time.` };
+  return { from: dateOf(fromDay), to: dateOf(toDay) };
+}
+
+const ACCOUNT_ID = /^[A-Za-z0-9:_-]+$/;
+
+/**
+ * JQL for the visits of a period: created on those days (Jira reads the
+ * dates in the asking person's time zone), optionally with that Visit
+ * Region and that technician as assignee. The region must be one of the
+ * space's (src/spaces.js) and the account id plain, so nothing typed
+ * reaches the JQL raw.
+ */
+export function periodJql(space, window, { region, accountId } = {}) {
+  const parts = [
+    `project = ${Number(space.id)}`,
+    `created >= "${window.from}"`,
+    `created < "${dateOf(dayNumber(window.to) + 1)}"`
+  ];
+  if (region) {
+    const regions = space.visit?.regions;
+    const centre = (regions?.centres || []).find((entry) => entry.name.toLowerCase() === String(region).trim().toLowerCase());
+    if (!centre || !regions.field) throw new Error(`Unknown region "${region}". Regions: ${(regions?.centres || []).map((entry) => entry.name).join(', ')}.`);
+    parts.push(`${jqlField(regions.field)} = "${centre.name}"`);
+  }
+  if (accountId) {
+    if (!ACCOUNT_ID.test(accountId)) throw new Error('Unexpected technician.');
+    parts.push(`assignee = "${accountId}"`);
+  }
+  return `${parts.join(' AND ')} ORDER BY created ASC`;
+}
+
+/** The Jira fields periodSummaryAnswer reads for a space. */
+export function periodFields(space) {
+  const ids = space?.visit?.fields || {};
+  const wanted = ['travelTime', 'tripStartedAt', 'tripEndedAt', 'visitCompletedAt', 'customerRating', 'feedbackCallOutcome', 'auditFlags'];
+  return [
+    'status',
+    'assignee',
+    'created',
+    'resolutiondate',
+    ...(space?.slaFields || []).map((sla) => sla.id),
+    ...wanted.map((name) => ids[name]).filter(Boolean)
+  ];
+}
+
+const median = (values) => {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return Math.round(sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2);
+};
+const ratingOf = (value) => {
+  const match = /^\s*([1-5])\b/.exec(String((typeof value === 'object' && value ? value.value : value) ?? ''));
+  return match ? Number(match[1]) : null;
+};
+const average = (values) => (values.length ? Math.round((values.reduce((sum, v) => sum + v, 0) / values.length) * 10) / 10 : null);
+const countInto = (counts, key) => {
+  if (key === null || key === undefined || key === '') return;
+  counts[key] = (counts[key] || 0) + 1;
+};
+
+/**
+ * A period's numbers, counted by code from the visits' Jira fields (the
+ * Auditor and the Dispatcher explain them, never count tickets themselves):
+ *   issues    raw Jira issues with periodFields(space)
+ *   window    periodWindow(...)
+ *   filters   { region, technician } as asked, for the answer's heading
+ *   complete  false when more visits matched than were read
+ * Travel minutes: Travel Time, else Trip Started At → Trip Ended At.
+ * On-site minutes: Trip Ended At → Visit Completed At.
+ */
+export function periodSummaryAnswer({ issues = [], space, window, filters = {}, complete = true }) {
+  const ids = space.visit?.fields || {};
+  const statuses = space.visit?.stages || {};
+  const doneIds = Object.keys(statuses).filter((id) => ['complete', 'close'].includes(statuses[id]));
+
+  const byStatus = {};
+  const ratingsByStars = {};
+  const feedbackCalls = {};
+  const auditFlags = {};
+  const slaCounts = new Map((space.slaFields || []).map((sla) => [sla.id, { name: sla.name, met: 0, missed: 0, runningOnTime: 0, runningBreached: 0 }]));
+  const people = new Map();
+  const travel = [];
+  const onSite = [];
+  const ratings = [];
+  let completed = 0;
+  let unassigned = 0;
+
+  for (const issue of issues) {
+    const fields = issue?.fields || {};
+    countInto(byStatus, fields.status?.name || 'Unknown');
+    const done = doneIds.includes(String(fields.status?.id));
+    if (done) completed += 1;
+
+    let missedHere = 0;
+    for (const [id, counts] of slaCounts) {
+      const sla = summarizeSla(fields[id], counts.name);
+      if (!sla) continue;
+      if (sla.state === 'met') counts.met += 1;
+      else if (sla.state === 'missed') counts.missed += 1;
+      else if (sla.state === 'breached') counts.runningBreached += 1;
+      else counts.runningOnTime += 1;
+      if (sla.state === 'missed' || sla.state === 'breached') missedHere += 1;
+    }
+
+    const travelField = Number(fields[ids.travelTime]);
+    const travelMinutes = Number.isFinite(travelField) && fields[ids.travelTime] !== null ? travelField : minutesBetween(fields[ids.tripStartedAt], fields[ids.tripEndedAt]);
+    const onSiteMinutes = minutesBetween(fields[ids.tripEndedAt], fields[ids.visitCompletedAt]);
+    if (Number.isFinite(travelMinutes)) travel.push(travelMinutes);
+    if (Number.isFinite(onSiteMinutes)) onSite.push(onSiteMinutes);
+
+    const rating = ratingOf(fields[ids.customerRating]);
+    if (rating !== null) {
+      ratings.push(rating);
+      countInto(ratingsByStars, rating);
+    }
+    countInto(feedbackCalls, plain(fields[ids.feedbackCallOutcome]));
+    const flags = (Array.isArray(fields[ids.auditFlags]) ? fields[ids.auditFlags] : []).map(plain).filter(Boolean);
+    for (const flag of flags) countInto(auditFlags, flag);
+
+    const assignee = fields.assignee;
+    if (!assignee?.accountId) {
+      unassigned += 1;
+      continue;
+    }
+    const person = people.get(assignee.accountId) || {
+      technician: assignee.displayName || 'Someone',
+      visits: 0,
+      completed: 0,
+      slaMissed: 0,
+      travel: [],
+      onSite: [],
+      ratings: [],
+      auditFlags: 0
+    };
+    person.visits += 1;
+    if (done) person.completed += 1;
+    person.slaMissed += missedHere;
+    if (Number.isFinite(travelMinutes)) person.travel.push(travelMinutes);
+    if (Number.isFinite(onSiteMinutes)) person.onSite.push(onSiteMinutes);
+    if (rating !== null) person.ratings.push(rating);
+    person.auditFlags += flags.length;
+    people.set(assignee.accountId, person);
+  }
+
+  const byTechnician = [...people.values()]
+    .sort((a, b) => b.visits - a.visits || b.completed - a.completed || a.technician.localeCompare(b.technician))
+    .slice(0, 25)
+    .map((person) => ({
+      technician: person.technician,
+      visits: person.visits,
+      completed: person.completed,
+      slaMissed: person.slaMissed,
+      medianTravelMinutes: median(person.travel),
+      medianOnSiteMinutes: median(person.onSite),
+      averageRating: average(person.ratings),
+      auditFlags: person.auditFlags
+    }));
+
+  return {
+    space: space.key,
+    period: window,
+    filters,
+    visits: issues.length,
+    complete,
+    byStatus,
+    completed,
+    unassigned,
+    slas: [...slaCounts.values()].filter((counts) => counts.met + counts.missed + counts.runningOnTime + counts.runningBreached > 0),
+    travelMinutes: { median: median(travel), visits: travel.length },
+    onSiteMinutes: { median: median(onSite), visits: onSite.length },
+    ratings: { average: average(ratings), rated: ratings.length, byStars: ratingsByStars },
+    feedbackCalls,
+    auditFlags,
+    byTechnician,
+    countedBy: 'Field Trip, from the visits\' Jira fields; visits created in the period'
+  };
+}

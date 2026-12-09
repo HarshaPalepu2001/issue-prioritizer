@@ -7,13 +7,37 @@ import {
   parseJsonBody,
   jsonResponse,
   htmlResponse,
-  redirectResponse
+  redirectResponse,
+  scriptResponse
 } from '../src/lib/http.js';
 
 test('matchRoute serves the page at the root', () => {
   assert.deepEqual(matchRoute('GET', ''), { name: 'page', issueKey: null });
   assert.deepEqual(matchRoute('GET', '/'), { name: 'page', issueKey: null });
   assert.deepEqual(matchRoute('GET', undefined), { name: 'page', issueKey: null });
+});
+
+test('matchRoute serves the service worker beside the page', () => {
+  assert.deepEqual(matchRoute('GET', '/sw.js'), { name: 'serviceWorker', issueKey: null });
+  assert.equal(matchRoute('POST', '/sw.js').name, 'methodNotAllowed');
+});
+
+test('scriptResponse serves the service worker so it may look after the page', () => {
+  const response = scriptResponse('self.x = 1;');
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.body, 'self.x = 1;');
+  assert.deepEqual(response.headers['Content-Type'], ['text/javascript; charset=utf-8']);
+  // The page lives at /x1/<id>, one level above the worker's own folder.
+  assert.deepEqual(response.headers['Service-Worker-Allowed'], ['/']);
+  // Never cached by the browser: a fixed worker reaches phones on the next open.
+  assert.deepEqual(response.headers['Cache-Control'], ['no-store']);
+});
+
+test('the page may start its own service worker and nothing else', () => {
+  const csp = htmlResponse('<p>').headers['Content-Security-Policy'][0];
+  assert.match(csp, /worker-src 'self'/);
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /script-src 'unsafe-inline';/);
 });
 
 test('matchRoute recognises sign-in and API routes', () => {

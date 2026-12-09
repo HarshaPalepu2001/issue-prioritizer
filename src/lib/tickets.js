@@ -89,7 +89,22 @@ function jobDoneStatusIds(space) {
  * technician's job is over (a field visit at Visit Complete).
  */
 export function isOpenJob(ticket, spaces) {
-  if (!ticket?.assignee?.accountId || !ticket.address || ticket.statusCategory === 'done') return false;
+  return Boolean(ticket?.assignee?.accountId) && isOpenTicket(ticket, spaces);
+}
+
+/**
+ * True when a field visit's site is kept located (Site Coordinates from its
+ * address): a ticket of a space with field visits, with an address, and not
+ * over by the same rule as isOpenJob. Unlike isOpenJob it needs no assignee:
+ * the site is located from creation on, before anyone is assigned.
+ */
+export function isOpenVisit(ticket, spaces) {
+  return Boolean(spaceById(ticket?.projectId, spaces)?.visit) && isOpenTicket(ticket, spaces);
+}
+
+/** With an address, not done, and not at a status where its space's jobs are over. */
+function isOpenTicket(ticket, spaces) {
+  if (!ticket?.address || ticket.statusCategory === 'done') return false;
   return !jobDoneStatusIds(spaceById(ticket.projectId, spaces)).includes(String(ticket.statusId));
 }
 

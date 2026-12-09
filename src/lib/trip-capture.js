@@ -257,6 +257,7 @@ const reply = (status, body) => ({ status, body });
  *       getRoute(from, to) → { distanceKm, source, requestId, askedAt, site } | null (throws when
  *       the route service can't answer), lock(key) → boolean, unlock(key),
  *       saveCapture(key, action, record), deleteCapture(key, action),
+ *       registerStart(projectId, accountId, key), unregisterEnd(projectId, accountId, key),
  *       updateFields(key, fields), transition(key, transitionId),
  *       recordRefusal(key, entry), saveForensics(key, action, record),
  *       afterTrip(key), now(), log
@@ -308,7 +309,7 @@ export function createTripCapture(deps) {
   }
 
   async function record(context) {
-    const { issueKey, action, space, trip, settings, issue } = context;
+    const { issueKey, action, accountId, space, trip, settings, issue } = context;
     let capture = context.capture;
 
     // Every rule except "a route exists" first, so a refused tap costs no
@@ -332,6 +333,18 @@ export function createTripCapture(deps) {
     const writes = tripFields(space, capture, issue.fields);
     const failures = check(space, settings, issue, capture, writes);
     if (failures.length) return refuse(context, failures);
+
+    // Register before Jira can advance. A timeout or failed cache refresh
+    // must not hide a trip that Jira accepted. A leftover registration
+    // after a refused start is harmless: dispatch confirms Jira status.
+    if (action === 'start') {
+      try {
+        await deps.registerStart(space.id, accountId, issueKey);
+      } catch (error) {
+        log.error('Registering the trip failed', { issueKey, error: error?.message });
+        return reply(503, { error: 'Could not register the trip. Try Start trip again in a moment.' });
+      }
+    }
 
     // Commit. The validator reads the capture record during the transition.
     const previous = previousValues(writes, issue.fields);
@@ -366,7 +379,8 @@ export function createTripCapture(deps) {
     const after = await Promise.allSettled([
       deps.deleteCapture(issueKey, action),
       deps.saveForensics(issueKey, action, forensicRecord(capture, context.device)),
-      deps.afterTrip(issueKey)
+      deps.afterTrip(issueKey),
+      ...(action === 'end' ? [deps.unregisterEnd(space.id, accountId, issueKey)] : [])
     ]);
     for (const result of after) {
       if (result.status === 'rejected') {

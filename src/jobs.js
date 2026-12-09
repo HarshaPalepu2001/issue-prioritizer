@@ -24,7 +24,7 @@ import { getOpenJobsFor, getProjectIssue } from './jira.js';
 import { locateTickets } from './geo.js';
 import { syncSiteCoordinates } from './visit-jira.js';
 import { tripFor } from './lib/trip-capture.js';
-import { isOpenJob } from './lib/tickets.js';
+import { isOpenJob, isOpenVisit } from './lib/tickets.js';
 import { SPACES } from './spaces.js';
 import { visitSpaceFor } from './field-visit-config.js';
 import { JOB_RESYNC_HOURS } from './config.js';
@@ -135,7 +135,7 @@ async function inBatches(items, run) {
 }
 
 /** Every cached job for one technician (no Jira call). */
-async function readCachedJobs(accountId) {
+export async function readCachedJobs(accountId) {
   const jobs = [];
   let cursor;
 
@@ -220,7 +220,9 @@ export async function isAssignedTo(accountId, issueKey) {
 /**
  * Re-read one issue from Jira and put it on the right technician's list
  * (or take it off). Used by Jira events and right after a technician changes
- * a job, so the cache is correct before the event arrives.
+ * a job, so the cache is correct before the event arrives. Also keeps an
+ * open field visit's Site Coordinates in step with its address, assigned or
+ * not (visit-jira.js syncSiteCoordinates).
  */
 export async function refreshJob(issueKey) {
   const [ticket, previousOwner] = await Promise.all([
@@ -237,6 +239,10 @@ export async function refreshJob(issueKey) {
 
   if (!owner) {
     if (previousOwner) await kvs.delete(ownerKey(issueKey));
+    // "Site located" (on create and on Site Address change) does not wait
+    // for an assignee. Cost: two storage reads; a geocode only for a new or
+    // changed address; a Jira write only when Site Coordinates change.
+    if (isOpenVisit(ticket, SPACES)) await syncSiteCoordinates(await locateTickets([ticket], 1));
     return null;
   }
 

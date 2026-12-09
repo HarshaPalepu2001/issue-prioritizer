@@ -9,6 +9,7 @@
 // Storage keys:
 //   visit:capture:<issueKey>:<action>  capture record (field-visit-config.js), 10 min TTL
 //   visit:lock:<issueKey>              trip lock, 60 s TTL
+//   visit:active:<projectId>:<accountId>  issue keys registered before Start trip
 //   visit:site:<issueKey>              { address, coordinates } Site Coordinates the app wrote
 //   visit:settings:<projectId>         per-space thresholds (admin page, later)
 //
@@ -127,14 +128,36 @@ async function setProperty(issueKey, propertyKey, value) {
  * Take the trip lock. Atomic: storage refuses a second writer while the
  * key exists, and the TTL frees it if this function dies mid-trip.
  */
-async function lock(issueKey) {
+async function takeLock(key) {
   try {
-    await kvs.set(lockKey(issueKey), { at: Date.now() }, { keyPolicy: 'FAIL_IF_EXISTS', ttl: LOCK_TTL });
+    await kvs.set(key, { at: Date.now() }, { keyPolicy: 'FAIL_IF_EXISTS', ttl: LOCK_TTL });
     return true;
   } catch (error) {
     const taken = error?.responseDetails?.status === 409 || /exist|conflict/i.test(String(error?.code || ''));
     if (taken) return false;
     throw error;
+  }
+}
+
+const activeTripsKey = (projectId, accountId) => `visit:active:${projectId}:${accountId}`;
+
+/** Read by key: KVS get is strongly consistent, unlike the job-cache query. */
+export async function readRegisteredTrips(projectId, accountId) {
+  return (await kvs.get(activeTripsKey(projectId, accountId))) ?? [];
+}
+
+async function updateRegisteredTrips(projectId, accountId, issueKey, starting) {
+  const key = activeTripsKey(projectId, accountId);
+  const mutex = `${key}:lock`;
+  // Two visits for the same technician have different issue locks. Protect
+  // this shared list too, so concurrent updates cannot lose a visit key.
+  if (!(await takeLock(mutex))) throw new Error('The technician trip list is being updated. Try again.');
+  try {
+    const visits = await readRegisteredTrips(projectId, accountId);
+    if (starting && !visits.includes(issueKey)) await kvs.set(key, [...visits, issueKey]);
+    if (!starting && visits.includes(issueKey)) await kvs.set(key, visits.filter((visit) => visit !== issueKey));
+  } finally {
+    await kvs.delete(mutex).catch((error) => console.error('Releasing the technician trip-list lock failed', error?.message));
   }
 }
 
@@ -238,7 +261,7 @@ export const captureTrip = createTripCapture({
   getIssue: getVisitIssue,
   getSettings: async (projectId) => (await kvs.get(visitSettingsKey(projectId))) ?? null,
   getRoute,
-  lock,
+  lock: (issueKey) => takeLock(lockKey(issueKey)),
   unlock: (issueKey) => kvs.delete(lockKey(issueKey)),
   saveCapture: (issueKey, action, record) => kvs.set(captureKey(issueKey, action), record, { ttl: CAPTURE_TTL }),
   deleteCapture: (issueKey, action) => kvs.delete(captureKey(issueKey, action)),
@@ -247,6 +270,8 @@ export const captureTrip = createTripCapture({
   recordRefusal: async (issueKey, entry) =>
     setProperty(issueKey, 'fieldtrip.refusals', appendRefusal(await getProperty(issueKey, 'fieldtrip.refusals'), entry)),
   saveForensics: (issueKey, action, record) => setProperty(issueKey, `fieldtrip.capture.${action}`, record),
+  registerStart: (projectId, accountId, issueKey) => updateRegisteredTrips(projectId, accountId, issueKey, true),
+  unregisterEnd: (projectId, accountId, issueKey) => updateRegisteredTrips(projectId, accountId, issueKey, false),
   afterTrip: (issueKey) => refreshJob(issueKey),
   now: () => Date.now(),
   log: console

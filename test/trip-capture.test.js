@@ -92,6 +92,8 @@ function world({ status = STATUS.ASSIGNED, fields = {}, route = ROUTE, fail = {}
     unlock: async (key) => {
       locks.delete(key);
     },
+    registerStart: async () => { maybeFail('registerStart'); },
+    unregisterEnd: async () => { maybeFail('unregisterEnd'); },
     saveCapture: async (key, action, record) => {
       maybeFail('saveCapture');
       kvs.set(captureKey(key, action), record);
@@ -388,11 +390,19 @@ test('transition went through but the reply was lost: treated as recorded', asyn
   assert.equal(w.issue.fields[F.tripStartCoordinates], formatCoordinates(FAR_AWAY), 'not rolled back');
 });
 
+test('Start trip cannot advance Jira when the visit could not be registered', async () => {
+  const w = world({ fail: { registerStart: true } });
+  const result = await startTrip(w);
+  assert.equal(result.status, 503);
+  assert.ok(!w.calls.includes('transition'));
+});
+
 test('tidy-up failures after a recorded trip do not undo it', async () => {
   const w = world({ fail: { saveForensics: true, afterTrip: true } });
   const result = await startTrip(w);
   assert.equal(result.status, 200);
   assert.equal(w.issue.fields.status.id, STATUS.EN_ROUTE);
+  assert.ok(w.calls.indexOf('registerStart') < w.calls.indexOf('transition'));
 });
 
 test('logs never carry coordinates', async () => {

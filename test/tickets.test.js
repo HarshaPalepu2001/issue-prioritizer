@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SPACES } from '../src/spaces.js';
-import { hasAddressJql, isOpenJob, jqlField, openJobsJql, spaceTicketsJql, ticketFields, toTicket } from '../src/lib/tickets.js';
+import { hasAddressJql, isOpenJob, isOpenVisit, jqlField, openJobsJql, spaceTicketsJql, ticketFields, toTicket } from '../src/lib/tickets.js';
 import { combineSpaceAccess } from '../src/lib/oauth.js';
 import { matchRoute } from '../src/lib/http.js';
 
@@ -52,6 +52,23 @@ test('a field visit leaves the technician\'s list at Visit Complete; other jobs 
   assert.equal(isOpenJob({ ...visit('10005'), assignee: null }, SPACES), false, 'no assignee');
   assert.equal(isOpenJob({ ...visit('10005'), address: '' }, SPACES), false, 'no address');
   assert.equal(isOpenJob(null, SPACES), false);
+});
+
+test('an open field visit has its site located whether or not anyone is assigned', () => {
+  const visit = (statusId, statusCategory = 'indeterminate', assignee = null) =>
+    ({ projectId: '11924', assignee, address: 'Site', statusId, statusCategory });
+
+  // FV-19..FV-28 (8 Dec 2026): created Open with nobody assigned, and no
+  // Site Coordinates were written until someone ran Assign technician.
+  assert.equal(isOpenVisit(visit('1', 'new'), SPACES), true, 'Open, nobody assigned');
+  assert.equal(isOpenVisit(visit('10842', 'indeterminate', { accountId: '712020:abc' }), SPACES), true, 'Assigned');
+  assert.equal(isOpenVisit(visit('10005'), SPACES), true, 'In Progress, assignee cleared');
+  assert.equal(isOpenVisit(visit('10894'), SPACES), false, 'Visit Complete: the visit is over');
+  assert.equal(isOpenVisit(visit('10035', 'done'), SPACES), false, 'Cancelled');
+  assert.equal(isOpenVisit({ ...visit('1', 'new'), address: '' }, SPACES), false, 'no address');
+  assert.equal(isOpenVisit({ ...visit('1', 'new'), projectId: '11920' }, SPACES), false, 'a space without visits');
+  assert.equal(isOpenVisit({ ...visit('1', 'new'), projectId: '99999' }, SPACES), false, 'an unconfigured space');
+  assert.equal(isOpenVisit(null, SPACES), false);
 });
 
 test('an account id that could break out of the JQL string is refused', () => {

@@ -23,6 +23,10 @@
 //                    'exact' (the building) by default, because a street or
 //                    area point cannot prove a 50 m arrival rule
 //     settings       threshold overrides (see DEFAULT_VISIT_SETTINGS)
+//     regions        Visit Region: its field, and a centre per option name.
+//                    The manager page places a waiting visit in the region
+//                    of the nearest centre, shows regions as tabs and fills
+//                    Visit Region on Assign (lib/dispatch-grid.js)
 //
 // No Forge imports: unit tested with plain Node.
 
@@ -91,10 +95,31 @@ export const SPACES = {
         completedBy: 'customfield_13678',
         feedbackCallOutcome: 'customfield_13664',
         customerRating: 'customfield_13665',
+        // Read only by the Rovo actions (src/rovo-actions.js) for the audit
+        // trail and the period summary. Visit Completed At is stamped by the
+        // workflow's own post function on Complete visit.
+        visitCompletedAt: 'customfield_13658',
+        proofSubmittedAt: 'customfield_13679',
+        customerFeedback: 'customfield_13666',
+        auditFlags: 'customfield_13682',
+        auditNotes: 'customfield_13683',
       },
       reachedOption: { id: '19268', value: 'Reached' },
       checklistForm: 'On-site completion checklist',
       minSitePrecision: 'exact',
+      // PLACEHOLDERS: the real regions are an open decision (handoff), so
+      // these follow the field's placeholder options, with rough Bengaluru
+      // centres. Names must match the Visit Region options.
+      regions: {
+        field: 'customfield_13684',
+        centres: [
+          { name: 'North', latitude: 13.0358, longitude: 77.597 }, //    Hebbal
+          { name: 'South', latitude: 12.9063, longitude: 77.5857 }, //   JP Nagar
+          { name: 'East', latitude: 12.9698, longitude: 77.75 }, //      Whitefield
+          { name: 'West', latitude: 12.9719, longitude: 77.53 }, //      Vijayanagar
+          { name: 'Central', latitude: 12.9716, longitude: 77.5946 }, // MG Road
+        ],
+      },
       settings: {},
     },
   },

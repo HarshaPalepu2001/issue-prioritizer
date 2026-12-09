@@ -15,6 +15,7 @@
 //
 // Routes (relative to the web trigger URL):
 //   GET  /                            the page
+//   GET  /sw.js                       its service worker (keeps the page on the phone)
 //   GET  /auth/start?n=<nonce>        go to Atlassian sign-in
 //   GET  /auth/callback               back from Atlassian sign-in
 //   GET  /api/me                      who am I, am I on duty, my settings
@@ -95,7 +96,8 @@ import {
   jsonResponse,
   matchRoute,
   parseJsonBody,
-  redirectResponse
+  redirectResponse,
+  scriptResponse
 } from './lib/http.js';
 import {
   buildArrivalText,
@@ -114,6 +116,7 @@ import { fetchRouteMatrix } from './ola-maps.js';
 import { learnTraffic } from './traffic.js';
 import { describeProfile, trafficScale } from './lib/traffic.js';
 import { TECHNICIAN_PAGE_HTML } from './technician-page.js';
+import { SERVICE_WORKER_JS } from './service-worker.js';
 
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,100}$/;
 
@@ -124,6 +127,8 @@ export async function handleTechnicianRequest(request, context) {
   switch (match.name) {
     case 'page':
       return htmlResponse(TECHNICIAN_PAGE_HTML);
+    case 'serviceWorker':
+      return scriptResponse(SERVICE_WORKER_JS);
     case 'authStart':
       return handleAuthStart(request);
     case 'authCallback':

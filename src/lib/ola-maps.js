@@ -189,3 +189,29 @@ export function groupPairsByOrigin(pairs) {
     destinations: uniqueValidPoints(group.destinations)
   }));
 }
+
+/**
+ * Group `{ from, to }` pairs by their end point: one request per
+ * destination, every origin bound for it together. Fewer requests than
+ * grouping by origin when many technicians are measured to a few visits
+ * (the manager page: each visit's nearest technicians). Pairs outside the
+ * service area are skipped, as in groupPairsByOrigin.
+ */
+export function groupPairsByDestination(pairs) {
+  const groups = new Map();
+
+  for (const { from, to } of pairs) {
+    if (!isInServiceArea(from) || !isInServiceArea(to)) continue;
+
+    const key = coordinateKey(to);
+    if (!groups.has(key)) {
+      groups.set(key, { destination: { latitude: to.latitude, longitude: to.longitude }, origins: [] });
+    }
+    groups.get(key).origins.push(from);
+  }
+
+  return [...groups.values()].map((group) => ({
+    destination: group.destination,
+    origins: uniqueValidPoints(group.origins)
+  }));
+}
