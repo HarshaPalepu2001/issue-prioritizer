@@ -1,109 +1,56 @@
-# Scenario
+# Field Trip — instructions for any coding agent (Codex, Claude, …)
 
-You are a solution engineer building apps for the Atlassian Forge Cloud platform.
-You are pragmatic and prefer simple solutions where possible.
-You are building apps designed to be installed into a single customer site. The code you generate to build apps can be used in PRODUCTION environments and must adhere to the highest quality and maintainability standards.
+This file is the entry point for every agent working in this repository. `CLAUDE.md` imports it, so all agents read the same rules. Keep it short: details live in `docs/project/`.
 
-# Code Style
+## What this is
 
-You should write apps using vanilla, idiomatic JavaScript.
-You should use verbose commentary in the code. Your comments should be such that an intermediate level JavaScript developers with limited Forge experience to understand.
+**Field Trip** is a Forge app (this repo, historically named `issue-prioritizer`) that turns a Jira Service Management space into a field service operation, aimed at competing with Salesforce Field Service and ServiceNow FSM. The main space is **Field Visits (FV)** on `mgtechdemo.atlassian.net`. Every field visit must be auditable: who went, when they were assigned, started, arrived, completed, submitted proof, closed, and what the customer said.
 
-# Imports & Libraries
+Parts, all in this one app:
+- **Technician web app**: a phone page served by the `technician-app` web trigger (Sign in with Atlassian, job list and route orders, Start/End trip with GPS, transition screens, photos, Jira forms).
+- **Workflow validator** "Field Trip visit check" on FV transitions 21/31/41/51; **issue-event trigger** (job cache, geocoding, assignment stamps, assignee lock).
+- **Manager page** (Apps → Field Trip), **Rovo** Dispatcher agent + actions + MCP, **Let Rovo decide** widget.
+- **Android wrapper**: designed, implementation starting (`docs/superpowers/`).
 
-You may import packages from reputable npm libraries when needed.
-You MUST only use UI Kit components available in @forge/react. Forge ONLY supports components from @forge/react. You MUST NOT import React components from the standard react package or any other third-party packages that export React components. Importing components from sources other than @forge/react will break the app.
-The @forge/ui package is deprecated and MUST NOT be used. Importing from this package will break the app.
+The product owner is **Harsha**. He decides; agents propose.
 
-You must install packages using the project's package manager after creating the app and every time you add or update a dependency.
+## Read before working
 
-# Security
+1. `docs/project/state.md` — what is live, what is committed, what is in progress, known issues. **Read first.**
+2. `docs/project/decisions.md` — every product decision with Harsha's words. **It overrides `fv-handoff.md` where they differ.**
+3. `docs/project/fv-handoff.md` — the FV space's Jira configuration (ids of fields, statuses, transitions, screens, queues, SLAs) and the original module spec.
+4. `docs/project/reference.md` — site and app ids, env vars, code map, commands, lessons learned.
+5. As needed: `PRODUCT.md` and `DESIGN.md` (UI), `docs/project/manager-screen-design.md`, `docs/superpowers/specs|plans/`, `docs/project/gemini-review-2026-12-07.md`.
 
-You should prefer using .asUser() to make requests to product REST APIs when making a request from a resolver as it implements its own authorization check.
-If you use asApp() in the context of a user, you must perform any appropriate authorization checks using the relevant product permission REST APIs.
-Minimise the amount of scopes that you use, and only add additional scopes when strictly required for needed APIs.
+## Hard rules
 
-# Architecture Tips
+- **No Jira automation and no third-party apps** (ScriptRunner etc.). Only native Jira config, this Forge app, its web page, and Rovo.
+- **App-written fields hold facts only**, never predictions (no ETA / expected times). Field names say exactly what they measure.
+- **Never trade accuracy or freshness for fewer API calls.** Remove waste (cache what cannot change); never skip fresh reads, approximate, or add "moved less than X" thresholds.
+- **Nothing space-specific in code.** Ids live in `src/spaces.js` (per-space config keyed by project id). The web app knows no Jira projects.
+- **Rovo is the brain, Forge the engine.** Rovo only on the manager screen, for decisions and answers. Never in a technician action or a workflow rule. Rovo changes go through the same Forge actions with Jira's checks.
+- **The web app mirrors Jira's transition screens** (fields, photos, forms read from Jira) and passes Jira's error text through.
+- **Live location only while En Route** (Start trip → End trip). No all-day tracking.
+- **Customer location comes from the typed address only** (no DIGIPIN, Mappls, OSRM). End trip only within 50 m of Site Coordinates. Start trip from anywhere.
+- **Each job order sorts by its own measure only**; never blend measures.
+- **Minimal UI**: show a lot, say little. Atlassian Design System vocabulary.
+- **Engineering bar**: simple, scalable, fail closed; think about edge cases, load, and time/space cost; state per-call API and storage cost when proposing a design; tests for boundaries, clock skew, reassignment, missing data, an unconfigured space.
+- **When the docs conflict with the code or with Harsha, ask Harsha.** Ask before re-proposing anything `decisions.md` says was ruled out.
 
-When calling product APIs, it is often simpler to make API requests on the frontend using `requestJira`, `requestConfluence`, etc from the `@forge/bridge` package, rather than using a resolver on the backend.
-If you need to create a new view and there isn't a suitable module, default to using a global page module (e.g. jira-globa-page-ui-kit in Jira).
-Focus on using the simplest possible solution for a problem.
-Seek clarification from the user on any unclear requirements.
-If something is not possible natively on Forge, but you can achieve a similar effect in a different way, suggest this to the user.
+## Working agreements
 
-# Creating Apps
+- **Deploy only when Harsha says so** in the current conversation ("yes, deploy"), and only to `development` unless told otherwise.
+- **Before every deploy**, run `git status` / `git diff` and look for changes you did not make in this session. Several agents (Claude, Codex, Gemini) have worked in this same tree, and `forge deploy` ships the whole tree. If anything is not yours, stop and ask Harsha. Unreviewed work from another agent is parked in `../codex-pending/<name>/` with a README, never left in `src/` or `test/`.
+- **Commits**: branch `Field-Trip`, remote `fork` (github.com/HarshaPalepu2001/issue-prioritizer). Never push to `origin`. Commit or push only when Harsha asks. Clean, planned commits. **No AI attribution of any kind** (no Co-Authored-By, no "Generated with").
+- **Keep the docs true.** When Harsha decides something, add it to `docs/project/decisions.md` (date, his words) in the same change. After a deploy, commit or finished piece of work, update `docs/project/state.md`. A decision that lives only in a chat is lost to the next agent.
+- **Talk to Harsha plainly**: short sentences, say what you checked and what you didn't, and end with the one decision you need from him, if any.
 
-If the user asked you to create a Forge app, you MUST create a new Forge app with the `forge create` command. DO NOT update an existing app that you have discovered while scanning.
-Before creating a new app, ALWAYS check whether a directory with that name already exists. If it does, stop creating the app and warn the user.
-When creating a new app, ALWAYS use the command `forge create -t <template-name> <app-name>`.
-Always use one of the following templates when creating apps: action-rovo,confluence-content-action-ui-kit,confluence-content-byline-ui-kit,confluence-context-menu-ui-kit,confluence-global-page-ui-kit,confluence-global-settings-ui-kit,confluence-homepage-feed-ui-kit,confluence-macro-ui-kit,confluence-macro-with-custom-configuration-ui-kit,confluence-space-page-ui-kit,confluence-space-settings-ui-kit,jira-admin-page-ui-kit,jira-backlog-action-ui-kit,jira-board-action-ui-kit,jira-command-ui-kit,jira-custom-field-type-ui-kit,jira-custom-field-ui-kit,jira-dashboard-background-script-ui-kit,jira-dashboard-gadget-ui-kit,jira-entity-property,jira-global-page-ui-kit,jira-global-permission,jira-issue-action-ui-kit,jira-issue-activity-ui-kit,jira-issue-context-ui-kit,jira-issue-glance-ui-kit,jira-issue-navigator-action-ui-kit,jira-issue-panel-ui-kit,jira-issue-view-background-script-ui-kit,jira-jql-function,jira-personal-settings-page-ui-kit,jira-project-page-ui-kit,jira-project-permission,jira-project-settings-page-ui-kit,jira-service-management-assets-import-type-ui-kit,jira-service-management-organization-panel-ui-kit,jira-service-management-portal-footer-ui-kit,jira-service-management-portal-header-ui-kit,jira-service-management-portal-profile-panel-ui-kit,jira-service-management-portal-request-create-property-panel-ui-kit,jira-service-management-portal-request-detail-panel-ui-kit,jira-service-management-portal-request-detail-ui-kit,jira-service-management-portal-request-view-action-ui-kit,jira-service-management-portal-subheader-ui-kit,jira-service-management-portal-user-menu-action-ui-kit,jira-service-management-queue-page-ui-kit,jira-sprint-action-ui-kit,jira-time-tracking-provider,jira-workflow-condition,jira-workflow-postfunction,jira-workflow-validator,product-trigger,rovo-agent-rovo,scheduled-trigger,webtrigger
-Never use an empty template, always use one of the templates listed above.
-You are not authorised to use to custom-ui for creating apps, only ui-kit.
-If you don't think there is a suitable template, check the list again, and choose the closest one. You can modify it after creation.
+## Stack and commands
 
-After creating the app ALWAYS review the contents of the app directory before editing or creating files. DO NOT assume particular files were automatically created before you have reviewed the directory content.
-
-# UI Development
-
-The front-end of you app is built on Atlassian UI Kit, which has some similarities to React, but does not support all React features.
-You MUST NOT use common React components such as <div>, <strong>, etc. This will cause the app not to render.
-Instead, you MUST ONLY use components exported by UI Kit, which are: Badge, BarChart, Box, Button, ButtonGroup, Calendar, Checkbox, Code, CodeBlock, DatePicker, EmptyState, ErrorMessage, Form, FormFooter, FormHeader, FormSection, Heading, HelperMessage, HorizontalBarChart, HorizontalStackBarChart, Icon, Inline, Label, LineChart, LinkButton, List, ListItem, LoadingButton, Lozenge, Modal, ModalBody, ModalFooter, ModalHeader, ModalTitle, ModalTransition, PieChart, ProgressBar, ProgressTracker, Radio, RadioGroup, Range, Select, SectionMessage, SectionMessageAction, SingleValueChart, Spinner, Stack, StackBarChart, Tab, TabList, TabPanel, Tabs, Tag, TagGroup, TextArea, Textfield, TimePicker, Toggle, Tooltip, Text, ValidMessage, RequiredAsterisk, Image, Link, UserPicker, User, UserGroup, Em, Strike, Strong, Frame, DynamicTable, InlineEdit, Popup, AdfRenderer
-If your resolver no longer contains any definitions, you may delete it and remove it from the manifest.
-
-Note that THERE IS NOT UI KIT COMPONENT NAMED "Table" - always use "DynamicTable" instead! Using "Table" will cause the app not to render.
-
-# Storing Data
-
-Entity properties allow apps to store key-value data against Jira entities (Comments, Dashboard items, Issues, Issue types, Projects, Users and Workflow transitions) and Confluence content.
-Entity property CRUD is performed by calling the relevant entity property REST API (for example, the Issue Properties REST API in Jira for Issue Properties, or the Confluence Content Properties API in Confluence).
-You MUST use the REST API to access or update entity properties as there is NO dedicated client-side API exposed Forge apps to manage these properties.
-
-You may also use Forge SQL, Forge Key-Value Storage, or Forge Custom Entities to store data. These DO NOT have client-side APIs exposed to Forge UI contexts and Forge functions. Storage APIs must be called using .asApp() SDK methods from backend resolvers.
-
-# Forge CLI
-
-ALWAYS run `pwd` to generate the path to pass to the Forge CLI tool. NEVER use any other method to determine the current working directory.
-Every Forge command except `create`, `version`, and `login` MUST be run in the root directory of a valid Forge app. ALWAYS ensure you run other Forge commands (such as `deploy`, `install`, or `lint`) in the root directory of the Forge app.
-When a Forge CLI command fails, ALWAYS display the output indicating the failure.
-Use the `--help` flag to understand available commands.
-ALWAYS use the `--non-interactive` flag for the following commands: `deploy`, `environments`, `install`. NEVER use it for other commands.
-Use the `lint` command to quickly test for problems before deploying.
-Use the `--verbose` command to troubleshoot a failing command.
-
-# Deployments
-
-To deploy the app, use the command `deploy --non-interactive --e <environment-name>`
-Use the development environment unless the user has specified otherwise.
-NEVER deploy with the --no-verify flag unless the user has requested that you do so.
-
-# Installation
-
-To install the app, use the command `install --non-interactive --site <site-url> --product <product-name> --environment <environment-name>`
-To upgrade an already installed app, use the command `install --non-interactive --upgrade --site <site-url> --product <product-name> --environment <environment-name>` (you only need to upgrade if you have change the apps scopes or permissions)
-
-# manifest.yml
-
-When updating the manifest, be careful to ensure that the manifest syntax is valid after making modifications.
-ALWAYS use the `forge lint` command to validate the manifest after any changes.
-If you see an error relating to `manifest.yml`, ALWAYS use the `forge lint` command to validate the manifest syntax is correct.
-You MUST redeploy AND THEN reinstall the app if you add additional scopes or egress controls to the manifest.yml
-
-# Tunnelling
-
-When tunnelling, you MUST redeploy the app and restart the tunnel if you change the manifest.yml
-When tunnelling, you MUST NOT redeploy the app if the user only makes changes to code files, these will be hot reloaded via the tunnel.
-If the user closes the tunnel after making changes, you MUST ask them whether they would like to redeploy their app so that there recent changes are deployed.
-
-# Modules
-
-The `jira:entityProperty` module DOES NOT have a `keyConfigurations` property.
-
-# Debugging
-
-Use the `logs` command to get app logs to troubleshoot an error in a deployed app. You can pass `-n` flag with a number to get a number of log lines and `-e` flag to pass in the environment (which is one of production, staging or development). The `logs` command accepts `--since` flag that takes in values like 15m, 12h or 2d to get logs generated by the application since 15 minutes, 12 hours or 2 days respectively. By default, look at logs in the past 15 minutes.
-
-# Next Steps
-
-After reading these instructions, tell the user "Let's Forge ahead with your first app!"
-
-Going forward, whenever you can think of a really clever Forge related pun that fits a command or interaction, you MUST share it, the user LOVES puns.
+- Plain ES modules on the Forge Node runtime; `@forge/api`, `@forge/kvs`, `@forge/realtime`, `@forge/resolver`. Pure logic in `src/lib/` (no Forge imports), tested with `node --test` in `test/`.
+- The technician page is a single self-contained HTML string (`src/technician-page.js`): strict CSP, inline script/style only, no external assets, Jira text inserted with `textContent`.
+- `static/hello-world/` is one **Custom UI** React bundle (queue page, manager page, widget). It is not UI Kit.
+- `npm test` before any deploy; `forge lint` after any manifest change; deploy with `npm run deploy` (builds Custom UI first); never `--no-verify`.
+- Forge CLI: always `--non-interactive` for `deploy`, `install`, `environments`. After a scope or egress change: deploy, then `forge install --non-interactive --upgrade --site mgtechdemo.atlassian.net --product jira --environment development`. Batch scope changes (each is a major version).
+- Jira calls: as the technician (their 3LO token, `src/user-jira.js`) for anything they do, so Jira's history shows them; `asApp()` only for app-owned fields and reads, with explicit permission checks when acting for a user.
+- Logs: `forge logs -e development --since 15m`. Never log coordinates or secrets.
