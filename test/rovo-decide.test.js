@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptPicks, availablePool, briefAnswer, DECIDE_SETTINGS, decidePlanSettings, parsePicks, runVisits, waitingForMap } from '../src/lib/rovo-decide.js';
+import { acceptPicks, availablePool, briefAnswer, visitDispatchAnswer, DECIDE_SETTINGS, decidePlanSettings, parsePicks, runVisits, waitingForMap } from '../src/lib/rovo-decide.js';
 import { measureByRoad, PLAN_SETTINGS } from '../src/lib/dispatch-grid.js';
 
 const NOW = Date.parse('2026-12-09T10:00:00.000Z');
@@ -64,7 +64,9 @@ test('briefAnswer lists unassigned visits oldest first, 15 candidates at most, 2
     roadMinutes: 3,
     measuredBy: 'Ola Maps road route, asked just now',
     now: 'free',
-    alreadyWaitingForThem: null
+    alreadyWaitingForThem: null,
+    openVisits: null,
+    isAssignee: false
   });
   assert.equal(brief.visits[0].noneAvailable, false);
   assert.deepEqual(brief.visits[0].slaClocks, [{ name: 'Time to dispatch', state: 'running', dueAt: '2026-12-09T11:00:00.000Z' }]);
@@ -194,4 +196,43 @@ test('runVisits: the visits a run covers, and which have nobody Rovo may pick', 
   const brief = { visits: [{ key: 'FV-1', candidates: [{}], noneAvailable: false }, { key: 'FV-2', candidates: [], noneAvailable: true }] };
   assert.deepEqual(runVisits(brief), [{ key: 'FV-1', noneAvailable: false }, { key: 'FV-2', noneAvailable: true }]);
   assert.deepEqual(runVisits(null), []);
+});
+
+test('briefAnswer gives each candidate their open visits, 0 for none, null when not counted', () => {
+  const plan = { waiting: [row(1, [option(1), option(2), option(3, { mine: true })])] };
+  const counted = briefAnswer({ space: { key: 'FV' }, plan, now: NOW, openVisits: new Map([['acc-1', 2]]) });
+  assert.deepEqual(counted.visits[0].candidates.map((c) => c.openVisits), [2, 0, 0]);
+  assert.deepEqual(counted.visits[0].candidates.map((c) => c.isAssignee), [false, false, true]);
+  const uncounted = briefAnswer({ space: { key: 'FV' }, plan, now: NOW, openVisits: null });
+  assert.deepEqual(uncounted.visits[0].candidates.map((c) => c.openVisits), [null, null, null]);
+});
+
+test('briefAnswer says why a visit has nobody: no site location differs from nobody near', () => {
+  const unlocated = { ...row(1, []), located: false, needs: 'location' };
+  assert.equal(briefAnswer({ plan: { waiting: [unlocated] }, now: NOW }).visits[0].needs, 'location');
+  assert.equal(briefAnswer({ plan: { waiting: [row(2, [option(1)])] }, now: NOW }).visits[0].needs, null);
+});
+
+test('visitDispatchAnswer: one visit for the Field Trip panel, with the nearest free technician and the assignee', () => {
+  const plan = { waiting: [{ ...row(4, [option(1), option(2)]), suggested: 'acc-2', assignee: { accountId: 'acc-9', displayName: 'Tech 9' } }] };
+  const brief = briefAnswer({ space: { key: 'FV' }, plan, now: NOW, measuredAt: '2026-12-09T10:00:00.000Z' });
+  const answer = visitDispatchAnswer({ space: { id: '11924', key: 'FV' }, brief, plan });
+  assert.equal(answer.mode, 'dispatch');
+  assert.equal(answer.visit.key, 'FV-4');
+  assert.equal(answer.visit.region, 'East');
+  assert.equal(answer.nearestFree, 'acc-2');
+  assert.deepEqual(answer.assignee, { accountId: 'acc-9', displayName: 'Tech 9' });
+  assert.equal(answer.measuredAt, '2026-12-09T10:00:00.000Z');
+  assert.equal(answer.visit.candidates.length, 2);
+  assert.doesNotMatch(JSON.stringify(answer), /latitude|longitude|address/);
+});
+
+test('visitDispatchAnswer passes a measuring error on and is none without a row', () => {
+  const plan = { waiting: [row(4, [option(1)])] };
+  assert.deepEqual(visitDispatchAnswer({ space: { id: '11924', key: 'FV' }, brief: { error: 'Ola Maps could not measure' }, plan }), {
+    mode: 'dispatch',
+    space: { id: '11924', key: 'FV' },
+    error: 'Ola Maps could not measure'
+  });
+  assert.deepEqual(visitDispatchAnswer({ space: { id: '11924', key: 'FV' }, brief: { visits: [] }, plan: { waiting: [] } }), { mode: 'none' });
 });

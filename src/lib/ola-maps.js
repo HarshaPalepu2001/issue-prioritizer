@@ -165,6 +165,53 @@ export function splitMatrix(origins, destinations, maxPairs = MAX_PAIRS_PER_REQU
 }
 
 /**
+ * Requests for a technician's plan. Search orders need the full matrix;
+ * a fixed ticket order consumes only direct labels and consecutive legs.
+ * Cover those exact legs with rectangles (at most 7 × 7), choosing fewer
+ * HTTP calls first, then fewer pairs. Small lists retain the single full
+ * request instead of fanning each sparse leg out into its own call.
+ * Point limits match the existing full matrix in either strategy.
+ */
+export function routeMatrixRequests(origin, jobs, end = null, { orderedJobs = null, maxStops = 15 } = {}) {
+  if (!origin || !Array.isArray(jobs) || jobs.length === 0) return [];
+  const stops = uniqueValidPoints(jobs, maxStops);
+  if (!stops.length) return [];
+  const origins = uniqueValidPoints([origin, ...stops], maxStops + 1);
+  const destinations = uniqueValidPoints(end ? [...stops, end] : stops, maxStops + 1);
+  const full = splitMatrix(origins, destinations);
+  if (!Array.isArray(orderedJobs)) return full;
+
+  const fromKeys = new Set(origins.map(coordinateKey));
+  const toKeys = new Set(destinations.map(coordinateKey));
+  const direct = isInServiceArea(origin) ? splitMatrix([origin], stops) : [];
+  const coveredDirect = new Set(stops.map(stop => pairKey(origin, stop)));
+  const legs = new Map();
+  const add = (from, to) => {
+    if (!isInServiceArea(from) || !isInServiceArea(to) || !fromKeys.has(coordinateKey(from)) || !toKeys.has(coordinateKey(to))) return;
+    const key = pairKey(from, to);
+    if (!direct.length || !coveredDirect.has(key)) legs.set(key, { from, to });
+  };
+  let previous = origin;
+  for (const job of orderedJobs) {
+    // A missing pin does not move the travel chain. Outside-area pins do,
+    // exactly as travelPlan does, but their unavailable legs stay absent.
+    if (!job || !isValidCoordinate(job.latitude, job.longitude)) continue;
+    add(previous, job);
+    previous = job;
+  }
+  if (end) add(previous, end);
+
+  const sparse = [...direct], pairs = [...legs.values()];
+  const side = Math.floor(Math.sqrt(MAX_PAIRS_PER_REQUEST));
+  for (let i = 0; i < pairs.length; i += side) {
+    const chunk = pairs.slice(i, i + side);
+    sparse.push(...splitMatrix(uniqueValidPoints(chunk.map(p => p.from)), uniqueValidPoints(chunk.map(p => p.to))));
+  }
+  const pairCount = requests => requests.reduce((sum, r) => sum + r.origins.length * r.destinations.length, 0);
+  return sparse.length < full.length || (sparse.length === full.length && pairCount(sparse) < pairCount(full)) ? sparse : full;
+}
+
+/**
  * Group `{ from, to }` pairs by their starting point, so each starting point
  * can be sent to Ola Maps as one origin with all its destinations. Pairs with
  * a point outside Ola Maps' service area are skipped and repeated

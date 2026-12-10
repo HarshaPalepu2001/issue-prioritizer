@@ -37,6 +37,20 @@ modules:
       edit:
         resource: main
 
+  # The Field Trip panel on a visit (right side of the issue). What it shows
+  # follows the status: Open/Assigned, for someone who may assign visits in
+  # the space, who could take it (road km, open visits), Let Rovo decide for
+  # this visit and Assign; otherwise the technician's trip location. Shares
+  # the manager page's bundle and resolver (it needs the viewer's Assign
+  # checks); static/hello-world/src/index.js picks it by module key.
+  jira:issueContext:
+    - key: field-trip-live-location
+      title: Field Trip
+      label: Field Trip
+      resource: main
+      resolver:
+        function: manager-resolver
+
   # Technician web app: the page technicians open on their phone, its "Sign
   # in with Atlassian" callback, and the JSON API it calls. Web trigger URLs
   # are public; every API call needs a signed-in session.

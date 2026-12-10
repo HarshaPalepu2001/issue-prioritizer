@@ -30,7 +30,8 @@
 // The page loads on open, on coming back to the tab and on Refresh; it
 // never polls.
 
-import api, { route } from '@forge/api';
+import api, { NeedsAuthenticationError, route } from '@forge/api';
+import { requestJiraWithDeadline } from './lib/request.js';
 import { MAX_TICKETS, OLA_MAPS_SETTINGS } from './config.js';
 import { ensureOk } from './jira.js';
 import { readCachedJobs } from './jobs.js';
@@ -43,12 +44,13 @@ import { getTransitionRules } from './workflow-rules.js';
 import { SPACES, allSpaces, spaceById } from './spaces.js';
 import { ticketFields, toTicket } from './lib/tickets.js';
 import { buildTransitionFields, jiraErrorText } from './lib/transition-screen.js';
-import { availablePool, briefAnswer, DECIDE_SETTINGS, decidePlanSettings, waitingForMap } from './lib/rovo-decide.js';
+import { availablePool, briefAnswer, DECIDE_SETTINGS, decidePlanSettings, visitDispatchAnswer, waitingForMap } from './lib/rovo-decide.js';
 import {
   averageRating,
   buildPlan,
   countQueries,
   dispatchStatuses,
+  focusVisit,
   freeByRegion,
   GRID_LIMITS,
   gridQueries,
@@ -58,6 +60,7 @@ import {
   tripRefusal,
   regionOptionId,
   measureByRoad,
+  openVisitCounts,
   splitVisits,
   teamSummary,
   technicianStates,
@@ -77,14 +80,14 @@ const ACCOUNT_ID = /^[A-Za-z0-9:-]+$/;
 
 /** A Jira GET as the viewer; returns the parsed body (throws on non-2xx). */
 async function getAsUser(path, action) {
-  const response = await api.asUser().requestJira(path, { headers: { Accept: 'application/json' } });
+  const response = await requestJiraWithDeadline(api.asUser(), path, { headers: { Accept: 'application/json' } });
   await ensureOk(response, action);
   return response.json();
 }
 
 /** A Jira POST as the viewer with a JSON body; returns the parsed body. */
 async function postAsUser(path, body, action) {
-  const response = await api.asUser().requestJira(path, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
+  const response = await requestJiraWithDeadline(api.asUser(), path, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) });
   await ensureOk(response, action);
   return response.json();
 }
@@ -94,11 +97,11 @@ async function postAsUser(path, body, action) {
  * answers 404 for a project the viewer cannot see: that is a no.
  */
 async function viewerCanDispatch(space) {
-  const response = await api
-    .asUser()
-    .requestJira(route`/rest/api/3/mypermissions?projectId=${space.id}&permissions=BROWSE_PROJECTS,ASSIGN_ISSUES`, {
-      headers: { Accept: 'application/json' }
-    });
+  const response = await requestJiraWithDeadline(
+    api.asUser(),
+    route`/rest/api/3/mypermissions?projectId=${space.id}&permissions=BROWSE_PROJECTS,ASSIGN_ISSUES`,
+    { headers: { Accept: 'application/json' } }
+  );
   if (!response.ok) return false;
   const { permissions = {} } = await response.json();
   return permissions.BROWSE_PROJECTS?.havePermission === true && permissions.ASSIGN_ISSUES?.havePermission === true;
@@ -271,16 +274,30 @@ export async function loadDispatchGrid(requestedSpaceId) {
  * "Let Rovo decide" (src/rovo-actions.js get-dispatch-brief): for the
  * oldest unassigned visits of one space the viewer may dispatch in, the
  * available technicians (on duty, fresh position, not on the way), up to 15
- * each, every one measured by Ola road. Returns the brief
- * (lib/rovo-decide.js briefAnswer) or { error }.
+ * each, every one measured by Ola road. With `visitKey` (a run started from
+ * the Field Trip panel on that visit) the brief covers that one visit.
+ * Returns the brief (lib/rovo-decide.js briefAnswer) or { error }.
  */
-export async function loadDecideBrief(spaceId) {
+export async function loadDecideBrief(spaceId, { visitKey = null } = {}) {
   const spaces = await dispatchSpaces();
   const chosen = spaces.find((space) => space.id === String(spaceId));
   if (!chosen) return { error: "You can't assign visits in this space any more." };
-  const space = chosen.entry;
+  const { brief } = await decideFor(chosen.entry, { visitKey });
+  return brief;
+}
 
-  const { waitingRows, assignedRows, measurable, states } = await readSpace(space);
+/**
+ * The brief and its plan for `space` (an entry of src/spaces.js the viewer
+ * may dispatch in). For one visit: that visit is the only row, even when it
+ * is already assigned (the plan then offers who else could take it).
+ * Cost for one visit: the reads of readSpace with a one-issue search, and
+ * one Ola Maps request for at most DECIDE_SETTINGS.candidates pairs.
+ */
+async function decideFor(space, { visitKey = null } = {}) {
+  const { waitingRows, assignedRows, measurable, states, openVisits } = await readSpace(space, { visitKey });
+  if (visitKey && !waitingRows.length) {
+    return { brief: { error: `${visitKey} can't be assigned now: it is not waiting for a technician in ${space.key}.` }, plan: null };
+  }
   const pool = availablePool(measurable, states);
   const centres = space.visit.regions?.centres || [];
   const rows = waitingRows.slice(0, DECIDE_SETTINGS.visitsPerRun);
@@ -297,14 +314,38 @@ export async function loadDecideBrief(spaceId) {
   });
   await learnTraffic(travelMatrix);
 
-  return briefAnswer({
-    space: { key: chosen.key },
+  const brief = briefAnswer({
+    space: { key: space.key },
     plan,
     now: Date.now(),
     measuredAt: new Date().toISOString(),
     more: waitingRows.length - rows.length,
-    waitingFor: waitingForMap(assignedRows)
+    waitingFor: waitingForMap(assignedRows),
+    openVisits
   });
+  return { brief, plan };
+}
+
+/**
+ * The Field Trip panel on one visit (manager resolver getVisitDispatch):
+ * who could take it, measured by road, with the nearest free technician,
+ * for a viewer who may assign visits in its space. { mode: 'none' } for an
+ * issue outside a field visit space, a viewer who may not assign there, or
+ * a visit that can't be assigned any more (its trip has started): the
+ * panel then shows only the trip. Reads Jira as the viewer.
+ * Cost: 1 issue read and 1 permission check, then decideFor's reads; none
+ * of it for a status that can't be assigned.
+ */
+export async function loadVisitDispatch(issueKey) {
+  if (!ISSUE_KEY.test(issueKey || '')) return { mode: 'none' };
+  const issue = await getAsUser(route`/rest/api/3/issue/${issueKey}?fields=project,status`, `Loading ${issueKey}`);
+  const space = spaceById(issue.fields?.project?.id);
+  const statuses = dispatchStatuses(space);
+  if (!statuses || !statuses.assignable.includes(String(issue.fields?.status?.id))) return { mode: 'none' };
+  if (!(await viewerCanDispatch(space))) return { mode: 'none' };
+
+  const { brief, plan } = await decideFor(space, { visitKey: issueKey });
+  return visitDispatchAnswer({ space: { id: space.id, key: space.key }, brief, plan });
 }
 
 /**
@@ -313,21 +354,33 @@ export async function loadDecideBrief(spaceId) {
  * viewer may assign, and the technicians on duty with fresh positions and
  * what each is doing.
  */
-async function readSpace(space) {
+async function readSpace(space, { visitKey = null } = {}) {
   const statuses = dispatchStatuses(space);
   const grid = gridQueries(space);
+  // One visit (the Field Trip panel, a one-visit run): read only that one
+  // among the visits that may still be assigned, with or without assignee.
+  const waitingJql = visitKey
+    ? `project = ${Number(space.id)} AND key = ${visitKey} AND status IN (${statuses.assignable.map(Number).join(', ')})`
+    : grid.waiting;
+  if (visitKey && !ISSUE_KEY.test(visitKey)) throw new Error('Unexpected issue key.');
 
   const [waitingRead, committedRead, technicians, people] = await Promise.all([
-    searchVisits(grid.waiting, space, GRID_LIMITS.waitingRows),
+    searchVisits(waitingJql, space, visitKey ? 1 : GRID_LIMITS.waitingRows),
     searchVisits(grid.committed, space, GRID_LIMITS.committedVisits),
-    listTechnicianLocations(),
+    listTechnicianLocations({ projectId: space.id }),
     assignablePeople(space)
   ]);
   if (!committedRead.complete) {
     console.warn(`Field Trip page: more than ${GRID_LIMITS.committedVisits} committed visits in ${space.key}; technician states may be incomplete.`);
   }
 
-  const { waiting, assigned, active } = splitVisits([...waitingRead.tickets, ...committedRead.tickets], statuses);
+  const split = splitVisits([...waitingRead.tickets, ...committedRead.tickets], statuses);
+  const { active } = split;
+  const { waiting, assigned } = visitKey
+    ? focusVisit(waitingRead.tickets.find((ticket) => ticket.key === visitKey) || null, split)
+    : split;
+  // Each technician's open visits, counted only from a complete read.
+  const openVisits = openVisitCounts(committedRead.tickets, statuses, committedRead.complete);
 
   // Rows without Site Coordinates use the geocode of their address (cached,
   // plus a few new ones per load, as on the queue page).
@@ -348,7 +401,7 @@ async function readSpace(space) {
   const measurable = withFreshPositions(onDuty, Date.now());
   const states = technicianStates(active, statuses);
 
-  return { waitingRead, waitingRows, assignedRows, active, statuses, people, known, onDuty, measurable, states };
+  return { waitingRead, waitingRows, assignedRows, active, statuses, people, known, onDuty, measurable, states, openVisits };
 }
 
 /**
@@ -367,7 +420,7 @@ async function assignContext(issueKey) {
 
   const statusId = String(issue.fields?.status?.id);
   const assignee = issue.fields?.assignee || null;
-  if (!statuses.open.includes(statusId)) return { space, statuses, assignee, plan: planAssign({ statusId, statuses }) };
+  if (!statuses.open.includes(statusId) && statusId !== statuses.assigned) return { space, statuses, assignee, plan: planAssign({ statusId, statuses }) };
 
   const [transitionData, rules] = await Promise.all([
     getAsUser(route`/rest/api/3/issue/${issueKey}/transitions?expand=transitions.fields`, `Reading ${issueKey} transitions`),
@@ -424,7 +477,7 @@ const defaultTripDeps = {
   readRegisteredTrips,
   readCachedJobs,
   async readIssue(keyOrId) {
-    const response = await api.asUser().requestJira(route`/rest/api/3/issue/${keyOrId}?fields=project,status,assignee`, {
+    const response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${keyOrId}?fields=project,status,assignee`, {
       headers: { Accept: 'application/json' }
     });
     // A cached visit may have been deleted or may not be visible to this dispatcher.
@@ -580,21 +633,26 @@ export async function assignVisit(issueKey, accountId, values, region, { fromPla
   }
 
   let response;
-  if (plan.mode === 'reassign') {
-    response = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/assignee`, {
-      method: 'PUT',
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ accountId })
-    });
-  } else {
-    // Only the fields the plan asked for are taken from the page.
-    const built = buildTransitionFields(plan.fields, withRegion(plan.fields, values, space, region));
-    if (!built.ok) return { ok: false, error: built.error };
-    response = await api.asUser().requestJira(route`/rest/api/3/issue/${issueKey}/transitions`, {
-      method: 'POST',
-      headers: JSON_HEADERS,
-      body: JSON.stringify({ transition: { id: plan.transitionId }, fields: { ...built.fields, assignee: { accountId } } })
-    });
+  try {
+    if (plan.mode === 'reassign') {
+      response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}/assignee`, {
+        method: 'PUT',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ accountId })
+      });
+    } else {
+      // Only the fields the plan asked for are taken from the page.
+      const built = buildTransitionFields(plan.fields, withRegion(plan.fields, values, space, region));
+      if (!built.ok) return { ok: false, error: built.error };
+      response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}/transitions`, {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ transition: { id: plan.transitionId }, fields: { ...built.fields, assignee: { accountId } } })
+      });
+    }
+  } catch (error) {
+    if (error instanceof NeedsAuthenticationError) throw error;
+    return { ok: false, error: error?.message || 'Assigning could not reach Jira in time.' };
   }
 
   if (response.ok) return { ok: true };

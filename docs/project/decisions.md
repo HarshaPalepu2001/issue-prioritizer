@@ -1,15 +1,39 @@
 # Decision log
 
-Everything Harsha (the product owner) has decided across the Claude Code sessions of 23 Nov – 9 Dec 2026, newest rules first within each topic. Quotes are Harsha's own words. Where a decision supersedes `fv-handoff.md`, it says so: **this file wins over the handoff**.
+Everything Harsha (the product owner) has decided across the Claude Code sessions of 23 Nov – 10 Dec 2026, newest rules first within each topic. Quotes are Harsha's own words. Where a decision supersedes `fv-handoff.md`, it says so: **this file wins over the handoff**.
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 10 December 2026 — Manager assignment (the "Manager Assignment Plan" PDF)
+
+- A PDF plan (JSM fields → Jira Automation + external ranking endpoint writing "Suggested Technician / Reason" fields → Forge panel) was measured against the app. Its Automation, external service and suggestion fields are **ruled out** (hard rules 1 and 2; the 9 Dec spec's anti-goal "a recommendation written into a Jira field").
+- **Scope of the exception: the manager screen only.** Harsha (10 Dec): "this is only for manager screen.. Not for anything related to technician details, issue fields, and audit details and other things." Rovo ranking technicians is allowed only to fill the manager's distance grid with people: across the batch of open visits (manager page, widget) and, for one visit, in that visit's Field Trip panel. Everything else stays under the hard rules: technician actions, issue fields and audit data hold facts only, with no Rovo in their path.
+- **Rovo chooses, Forge computes.** Harsha: "the distance between the technician and the open job is pure math, the sla is math, priority and other fields explain itself based on all this data the dispatcher agent will rank the technicians and pick top 5". Rovo's picks are shown where the manager works, never stored in a Jira field.
+- **Per-visit picks live in the Field Trip side panel** on the visit (the existing `jira:issueContext`), chosen 10 Dec. What it shows follows the status: Open/Assigned → the app's facts per technician, Let Rovo decide for this one visit, Assign on each name; En Route/In Progress → the live trip. Only people with Assign permission in the space see the picks, so the panel counts as a manager screen for "Rovo on the manager screen only".
+- **Workload is shown, not blended** (10 Dec, "Show it, don't blend"): each candidate shows their open visits (Assigned + En Route + In Progress) as a fact. The app's own order stays by road distance; Rovo weighs workload with the rest.
+- **Assigning is a transition, never just a field** (10 Dec): "assignning a technician means not populating that field, it means we have to move a transition state with right details, the technician chosen and the region the visit belongs". A **Reassign technician** transition (id 71, Assigned → Assigned, same screen, validator and Dispatched By post function as 11) was added to the FV workflow (v14). The app runs it for an Assigned visit; only a space whose workflow has no such transition falls back to changing the assignee.
+- **Native Jira config, chosen 10 Dec:** a Field Technician project role scopes Assignable User (Harsha names the members); the Unassigned visits queue gains a Visit Region column; the five disabled "FV: …" automation flows are deleted (rather than fixing the placeholder account id in "FV: Audit field changed by a person"). Each change is made with Harsha's go-ahead at the time. Go-ahead given 10 Dec for the queue column only ("Queue column only"): the disabled flows stay for now; the role waits for its members.
+
+## 10 December 2026 — Trip tracking has no separate stop control
+
+- Harsha: "I am able to stop sharing, just don't put that there. There is no reason to pause live sharing as long as the trip is on, we shouldn't show it only."
+- Harsha: "by clicking the start trip just let them start and in the background we can live track ... while starting the trip itself we are explictly calling out".
+- Start trip remains the disclosed action that starts trip-scoped tracking automatically. Remove the routine sharing panel and manual Stop sharing / release controls from the technician page. End trip is the normal stop action. Ending the day and signing out must not stop an unfinished trip.
+- Keep system permissions and Android's foreground-service notification. Browser tracking still requires the page to stay open and active; interruption, overdue updates and pending operation recovery must remain visible. This supersedes earlier optional Stop sharing / manual release UI in the Android wrapper design.
+
 ## 9 December 2026 — Android wrapper implementation
+
+- **Latest clarification: browser and Android are both supported.** Harsha: "its more likely an option app or browser version both work the same, we recommend app because that will run in background as well, if you browser then you keep that wide open all the time (that's the trade off). This way we don't have to worry". This supersedes the app-required proposal in `android-app.md` decision 12. There is no app-only cut-over or requirement to migrate existing browser trips. Both clients use trip-scoped tracking; a browser page must remain visible, while Android continues in the background.
 
 - Harsha confirmed: "wrapper app is what we thought" and "let's keep it simple and reliable is the goal". Reuse the existing technician web UI; add native Android trip tracking.
 - Tracking requirement: "we will purposefully live track location of the technician from start trip to end trip, that can be for any issue they choose in app". The selected issue identifies the trip. Jira can read its latest reported position, with age/accuracy and an honest stale state when updates stop.
 - Existing screens, forms and completion remain in scope: "rest all will be absolutely there just that this additional thing will be added".
 - The design was approved in this chat; implementation and local APK verification are authorized. No deployment, commit or publication has been requested.
+- **The app is required for field-visit trips** (9 Dec, Claude session; Harsha's answer: "Require the app") — **[Superseded by "Latest clarification: browser and Android are both supported" above]**. He chose it knowing that:
+  - a browser trip has no live location and no fake-GPS check;
+  - technicians on iPhones then cannot start or end visit trips until an iOS app exists.
+
+  Start trip and End trip on a configured visit must come from the Android app. The browser keeps everything else. Not built yet; see `docs/project/android-app.md` §5 and §10.
 
 ## 1. Product direction
 
@@ -41,7 +65,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 - **Why a hosted page, not Forge UI:** Forge Custom UI iframes don't allow `geolocation` (23 Nov). The page is served by the app's web trigger.
 - **Rovo is the brain, Forge is the engine** (8 Dec): "Forge code for the rules and records, Rovo for the decisions and answers: lovely." Forge = GPS capture, mock-location check, 50 m rule, validator, Jira writes, assignee lock, positions, Ola road times, the live board (instant, same every time, no Rovo credits). Rovo = decisions and answers on the **manager screen only**. Never put Rovo in the path of a technician action or a workflow rule. Anything Rovo changes goes through the same Forge actions, as the manager, with Jira's checks.
 - **Rovo must act, not chat** (9 Dec): "we don't want chat bot. We want actual agents that move / ship work"; a side chat hides the data. Decided: a **Let Rovo decide** button; Rovo ranks the top 5 available technicians per unassigned visit (Next 5 for more); picks show in a Field Trip widget; the app's own pick stays alongside; the manager clicks Assign, which re-checks the technician is not on a trip. "Rovo, panel is ok" (Rovo's panel opens; picks come back through a hand-back action + Forge Realtime). Autonomy: Rovo proposes, manager approves ("option 1"); auto-assigning clear cases is separate, later work. Spec: `docs/superpowers/specs/2026-12-09-rovo-decides-widget-design.md`.
-- **Android app** (8–9 Dec): a wrapper around the existing technician web app, adding native live tracking during a trip. Spec and plan in `docs/superpowers/` (status: design for review / plan; not built).
+- **Android app** (8–9 Dec): a wrapper around the existing technician web app, adding native live tracking during a trip. "wrapper app is what we thought"; "yes wrapper app is the first thought, let's keep it simple and reliable is the goal" (9 Dec). Its purpose: "the whole point of app is JIRA can understand the location of the technician whenever it want" (9 Dec). Native Kotlin screens and a Trusted Web Activity were ruled out. Goal, vision and every decision with Harsha's words: `docs/project/android-app.md`. Spec and plan (approved 9 Dec): `docs/superpowers/`.
 
 ## 4. FV workflow and fields (supersedes parts of `fv-handoff.md`)
 
@@ -65,6 +89,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 - **Stack** (30 Nov–1 Dec): Geoapify geocode (India only) checked against the address's 6-digit PIN code; Ola geocode as second opinion; mismatch → "Location uncertain", not used. Road distance and time from Ola Distance Matrix (≤ 50 pairs per call). "accurate (almost) and free."
 - **One pin per request, absolute consistency** (1 Dec): the same pin drives every distance, the manager's map and Navigate. Most precise match inside the PIN code (building > street > area; the house number must be one the customer wrote; "Near X" landmarks don't count). Harsha does not expect approximate pins: "if a site has a way to approximately pin the location of customer then only its there, else its not there."
 - **Live location only En Route** (8 Dec): "My manager wants to know where am I only from en-route to in-progress … Not 24 hrs." En Route = live position; In Progress = the customer's Site Coordinates (End trip proved ≤ 50 m); between visits = last customer site. "Start my day" becomes a log in / log off availability toggle with no location. Availability should become something Rovo can act on (where it lives is open). Supersedes the handoff's "captured at two moments only, never tracked"; the trip sheet text still says "It is not tracked" and must be updated. HR/legal sign-off still open.
+- **Live tracking from Start trip to End trip, for any issue** (9 Dec): "we will purposefully live track location of the technician from start trip to end trip, that can be for any issue they choose in app, the moment they click start trip it will send what jira wants and also live tracks his location until he ends the trip, rest all will be absolutely there just that this additional thing will be added." This is what the Android app's native service does. Consent and work only: "we are storing location upon consent and only work related apart from that we don't save right, same way" (8 Dec). Built in `v6.28.0` for both Android (native background service) and browser (foreground while page stays open); Start/End day no longer collects or shares location (superseded the earlier "not built yet" / all-day browser status; see 9 Dec and 10 Dec decisions above). Details: `docs/project/android-app.md`.
 - **Route matrix** (8 Dec): site-to-site legs are cached forever (sites don't move); each refresh asks Ola only technician → each open job (n pairs, not (n+1)·n), always fresh. "THAT'S IT, Simple right."
 
 ## 6. Technician app: job orders
@@ -93,6 +118,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 
 - Gemini review D1–D4 (`docs/project/gemini-review-2026-12-07.md`): one writer per field; implausible-speed flag; whether the app sweeps history; who may set the site pin.
 - Customer sign-off method (one-time code / drawn signature / Yes-No).
+- Android: Play Store release and Play Integrity; iOS native background tracking remains future work (iPhone/browser technicians use foreground browser trips while the page stays open, per the 9 Dec clarification above that supersedes app-only). See `docs/project/android-app.md` §11.
 - Rename Work Summary → Work Done; "Parts needed" when Revisit = Yes.
 - Real Visit Region values and region centres (placeholders today).
 - Thresholds: late proof, travel-time flag (its basis was dropped).

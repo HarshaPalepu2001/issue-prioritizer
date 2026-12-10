@@ -26,12 +26,15 @@ import { fetchPairs } from './ola-maps.js';
 import { learnTraffic } from './traffic.js';
 import { listTechnicianLocations } from './sessions.js';
 import { getAppUrl } from './atlassian-auth.js';
+import { allSpaces } from './spaces.js';
 import { handleIssueEvent } from './jobs.js';
 import { stampAssignment } from './visit-jira.js';
 import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
 import { handleTechnicianRequest } from './technician-app.js';
 import { forDispatcher } from './lib/technician-status.js';
-import { assignVisit, dispatchSpaces, loadAssignForm, loadDispatchGrid } from './dispatch.js';
+import { assignVisit, dispatchSpaces, loadAssignForm, loadDispatchGrid, loadVisitDispatch } from './dispatch.js';
+import { getLiveTrip } from './live-trip.js';
+import { withRequestBudget } from './lib/request.js';
 import { createRun, getRun, latestRun, readPicks, RUN_REFUSAL, subscribeToken } from './rovo-runs.js';
 import { runVisits } from './lib/rovo-decide.js';
 
@@ -68,68 +71,77 @@ function queueProjectKey(req) {
 }
 
 // Tickets for the queue page, with cached coordinates and nearest technician.
-resolver.define('getProjectTickets', async (req) => {
-  try {
-    const projectKey = queueProjectKey(req);
-    const [tickets, technicians] = await Promise.all([
-      getTickets({ projectKey }).then(attachLocations),
-      listTechnicianLocations()
-    ]);
+resolver.define('getProjectTickets', (req) =>
+  withRequestBudget(async () => {
+    try {
+      const projectKey = queueProjectKey(req);
+      const [tickets, technicians] = await Promise.all([
+        getTickets({ projectKey }).then(attachLocations),
+        listTechnicianLocations({ projectId: allSpaces().find((space) => space.key === projectKey)?.id })
+      ]);
 
-    // Only technicians currently on duty can be sent to a ticket.
-    const onDuty = technicians.filter((tech) => tech.onDuty);
-    // Road distances from Ola Maps: for each open ticket with a location
-    // (newest first, up to maxDispatcherTickets), ask only about its few
-    // closest technicians in a straight line. Without an Ola Maps key, or if
-    // Ola Maps fails, travelMatrix is null and the road estimate is used
-    // (lib/distance.js travelBetween, the same as the technician app).
-    const locatedOpen = tickets
-      .filter((ticket) => !ticket.isResolved && isValidCoordinate(ticket.latitude, ticket.longitude))
-      .slice(0, OLA_MAPS_SETTINGS.maxDispatcherTickets);
-    const travelMatrix = await fetchPairs(
-      candidatePairs(locatedOpen, onDuty, OLA_MAPS_SETTINGS.techniciansPerTicket)
-    );
-    // These drive times are also a sample of the city's traffic at this
-    // hour, for planning technicians' days (src/traffic.js).
-    await learnTraffic(travelMatrix);
+      // Only technicians currently on duty can be sent to a ticket.
+      const onDuty = technicians.filter((tech) => tech.onDuty);
+      // Road distances from Ola Maps: for each open ticket with a location
+      // (newest first, up to maxDispatcherTickets), ask only about its few
+      // closest technicians in a straight line. Without an Ola Maps key, or if
+      // Ola Maps fails, travelMatrix is null and the road estimate is used
+      // (lib/distance.js travelBetween, the same as the technician app).
+      const locatedOpen = tickets
+        .filter((ticket) => !ticket.isResolved && isValidCoordinate(ticket.latitude, ticket.longitude))
+        .slice(0, OLA_MAPS_SETTINGS.maxDispatcherTickets);
+      const travelMatrix = await fetchPairs(
+        candidatePairs(locatedOpen, onDuty, OLA_MAPS_SETTINGS.techniciansPerTicket)
+      );
+      // These drive times are also a sample of the city's traffic at this
+      // hour, for planning technicians' days (src/traffic.js).
+      await learnTraffic(travelMatrix);
 
-    return {
-      success: true,
-      project: projectKey,
-      count: tickets.length,
-      distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
-      pendingGeocoding: tickets.filter((t) => t.address && t.locationStatus === WAITING).length,
-      tickets: withNearestTechnician(tickets, onDuty, travelMatrix)
-    };
-  } catch (error) {
-    console.error('Error retrieving Jira tickets:', error, error.details || '');
-    return { success: false, message: error.message || 'Could not retrieve Jira tickets.', tickets: [] };
-  }
-});
+      return {
+        success: true,
+        project: projectKey,
+        count: tickets.length,
+        distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
+        pendingGeocoding: tickets.filter((t) => t.address && t.locationStatus === WAITING).length,
+        tickets: withNearestTechnician(tickets, onDuty, travelMatrix)
+      };
+    } catch (error) {
+      if (error instanceof NeedsAuthenticationError) throw error;
+      console.error('Error retrieving Jira tickets:', error, error.details || '');
+      return { success: false, message: error.message || 'Could not retrieve Jira tickets.', tickets: [] };
+    }
+  })
+);
 
 // Geocode up to GEOCODING_BATCH_SIZE new or changed addresses.
-resolver.define('geocodePendingTickets', async (req) => {
-  try {
-    const located = await attachLocations(await getTickets({ projectKey: queueProjectKey(req) }));
-    const { processed, remaining, results } = await geocodePending(located);
-    return { success: true, processed, remaining, results };
-  } catch (error) {
-    console.error('Geocoding process failed:', error);
-    return { success: false, message: error.message || 'Geocoding failed.', processed: 0, remaining: 0, results: [] };
-  }
-});
+resolver.define('geocodePendingTickets', (req) =>
+  withRequestBudget(async () => {
+    try {
+      const located = await attachLocations(await getTickets({ projectKey: queueProjectKey(req) }));
+      const { processed, remaining, results } = await geocodePending(located);
+      return { success: true, processed, remaining, results };
+    } catch (error) {
+      if (error instanceof NeedsAuthenticationError) throw error;
+      console.error('Geocoding process failed:', error);
+      return { success: false, message: error.message || 'Geocoding failed.', processed: 0, remaining: 0, results: [] };
+    }
+  })
+);
 
 // Last known position of every technician, for the dispatcher view.
-resolver.define('listTechnicians', async () => {
-  try {
-    // Positions are shown only for technicians who are on duty.
-    const technicians = await listTechnicianLocations();
-    return { success: true, technicians: technicians.map(forDispatcher) };
-  } catch (error) {
-    console.error('Listing technicians failed:', error);
-    return { success: false, message: error.message, technicians: [] };
-  }
-});
+resolver.define('listTechnicians', (req) =>
+  withRequestBudget(async () => {
+    try {
+      // Positions are shown only for technicians who are on duty.
+      const technicians = await listTechnicianLocations({ projectId: allSpaces().find((space) => space.key === queueProjectKey(req))?.id });
+      return { success: true, technicians: technicians.map(forDispatcher) };
+    } catch (error) {
+      if (error instanceof NeedsAuthenticationError) throw error;
+      console.error('Listing technicians failed:', error);
+      return { success: false, message: error.message, technicians: [] };
+    }
+  })
+);
 
 // The technician web app's address, for the dispatcher to share. Technicians
 // open it on their phone and sign in with Atlassian; no personal link needed.
@@ -148,7 +160,7 @@ export const handler = resolver.getDefinitions();
 // ── Field Trip global page: the manager's plan ────────────────────────────
 // A resolver function of its own: a global page opens for everyone with
 // Jira access, so it must not reach the queue page's resolvers above (they
-// answer with technicians' live positions). These three check the viewer's
+// answer with technicians' live positions). Each checks the viewer's
 // Jira permissions themselves (src/dispatch.js).
 //
 // They read and write Jira as the viewer. The first time someone opens the
@@ -164,63 +176,97 @@ function pageError(error, action) {
 }
 
 // The plan for one field visit space (the viewer's first when none is given).
-managerResolver.define('getDispatchGrid', async (req) => {
-  try {
-    return { success: true, ...(await loadDispatchGrid(req.payload?.spaceId)) };
-  } catch (error) {
-    return pageError(error, 'Loading the plan');
-  }
-});
+managerResolver.define('getDispatchGrid', (req) =>
+  withRequestBudget(async () => {
+    try {
+      return { success: true, ...(await loadDispatchGrid(req.payload?.spaceId)) };
+    } catch (error) {
+      return pageError(error, 'Loading the plan');
+    }
+  })
+);
 
 // What Assign needs for one visit: the screen fields still empty, if any,
 // Visit Region starting at the region the page placed the visit in.
-managerResolver.define('getAssignForm', async (req) => {
-  try {
-    return { success: true, ...(await loadAssignForm(req.payload?.issueKey, req.payload?.region)) };
-  } catch (error) {
-    return pageError(error, 'Loading the assignment');
-  }
-});
+managerResolver.define('getAssignForm', (req) =>
+  withRequestBudget(async () => {
+    try {
+      return { success: true, ...(await loadAssignForm(req.payload?.issueKey, req.payload?.region)) };
+    } catch (error) {
+      return pageError(error, 'Loading the assignment');
+    }
+  })
+);
 
 // Assign a visit to a technician, as the viewer. The page sends who it
 // showed as the assignee (expectedAssignee, null for nobody); "Assign all
 // suggested" sends one per visit with fromPlan. The server checks both
 // right before the write (src/dispatch.js changedSince).
-managerResolver.define('assignVisit', async (req) => {
-  try {
-    const { issueKey, accountId, values, region, fromPlan, expectedAssignee, notOnTrip } = req.payload || {};
-    const expected = typeof expectedAssignee === 'string' || expectedAssignee === null ? expectedAssignee : undefined;
-    return {
-      success: true,
-      ...(await assignVisit(issueKey, accountId, values, region, {
-        fromPlan: fromPlan === true,
-        expectedAssignee: expected,
-        // From the "Let Rovo decide" widget: refuse if the technician has
-        // started a trip meanwhile (for any widget choice).
-        notOnTrip: notOnTrip === true
-      }))
-    };
-  } catch (error) {
-    return pageError(error, 'Assigning');
-  }
-});
+managerResolver.define('assignVisit', (req) =>
+  withRequestBudget(async () => {
+    try {
+      const { issueKey, accountId, values, region, fromPlan, expectedAssignee, notOnTrip } = req.payload || {};
+      const expected = typeof expectedAssignee === 'string' || expectedAssignee === null ? expectedAssignee : undefined;
+      return {
+        success: true,
+        ...(await assignVisit(issueKey, accountId, values, region, {
+          fromPlan: fromPlan === true,
+          expectedAssignee: expected,
+          // From the "Let Rovo decide" widget: refuse if the technician has
+          // started a trip meanwhile (for any widget choice).
+          notOnTrip: notOnTrip === true
+        }))
+      };
+    } catch (error) {
+      return pageError(error, 'Assigning');
+    }
+  })
+);
 
-// "Let Rovo decide" (the Field Trip widget): start a run for one space the
-// viewer may dispatch in. The widget subscribes to the viewer's own
-// Realtime channel with the token, then opens the Dispatcher with `prompt`.
-managerResolver.define('startRovoRun', async (req) => {
-  try {
-    const accountId = req.context?.accountId;
-    const spaces = await dispatchSpaces();
-    const space = spaces.find((entry) => entry.id === String(req.payload?.spaceId));
-    if (!accountId || !space) return { success: false, message: "You can't assign visits in this space." };
-    const { runId } = await createRun({ accountId, spaceId: space.id });
-    const live = await subscribeToken(accountId);
-    return { success: true, runId, prompt: `Let Rovo decide run ${runId}`, ...live };
-  } catch (error) {
-    return pageError(error, 'Starting Let Rovo decide');
-  }
-});
+// The Field Trip panel on a visit (jira:issueContext): the visit comes from
+// Forge's signed module context, never the payload.
+//   getVisitDispatch  who could take this visit ({ mode: 'none' } when the
+//                     viewer may not assign it or it can't be assigned now)
+//   getLiveTrip       the technician's trip location (src/live-trip.js)
+const panelIssueKey = (req) => req.context?.extension?.issue?.key || null;
+
+managerResolver.define('getVisitDispatch', (req) =>
+  withRequestBudget(async () => {
+    try {
+      const issueKey = panelIssueKey(req);
+      if (!issueKey) return { success: true, mode: 'none' };
+      return { success: true, ...(await loadVisitDispatch(issueKey)) };
+    } catch (error) {
+      return pageError(error, 'Loading who could take this visit');
+    }
+  })
+);
+
+managerResolver.define('getLiveTrip', (req) => withRequestBudget(() => getLiveTrip(req)));
+
+// "Let Rovo decide": start a run for one space the viewer may dispatch in
+// (the widget), or for one visit of it (the Field Trip panel, `visitKey`
+// taken from the panel's own issue). The caller subscribes to the viewer's
+// own Realtime channel with the token, then opens the Dispatcher with
+// `prompt`.
+managerResolver.define('startRovoRun', (req) =>
+  withRequestBudget(async () => {
+    try {
+      const accountId = req.context?.accountId;
+      const spaces = await dispatchSpaces();
+      const space = spaces.find((entry) => entry.id === String(req.payload?.spaceId));
+      if (!accountId || !space) return { success: false, message: "You can't assign visits in this space." };
+      const visitKey = req.payload?.forThisVisit === true ? panelIssueKey(req) : null;
+      if (req.payload?.forThisVisit === true && !visitKey) return { success: false, message: 'Open Let Rovo decide on a visit.' };
+      const { runId } = await createRun({ accountId, spaceId: space.id, visitKey });
+      const live = await subscribeToken(accountId);
+      const prompt = visitKey ? `Let Rovo decide run ${runId} for ${visitKey}` : `Let Rovo decide run ${runId}`;
+      return { success: true, runId, prompt, ...live };
+    } catch (error) {
+      return pageError(error, 'Starting Let Rovo decide');
+    }
+  })
+);
 
 // A run as the widget shows it: the visits it covers and the picks Rovo has
 // handed back so far, for a widget that missed a push or was reloaded.
@@ -230,7 +276,9 @@ managerResolver.define('getRovoRun', async (req) => {
   try {
     const accountId = req.context?.accountId;
     const asked = req.payload?.runId;
-    const found = asked ? { runId: asked, run: await getRun(asked, accountId) } : await latestRun(accountId);
+    // The panel asks for its own visit's latest run; the widget for the space run.
+    const visitKey = req.payload?.forThisVisit === true ? panelIssueKey(req) : null;
+    const found = asked ? { runId: asked, run: await getRun(asked, accountId) } : await latestRun(accountId, visitKey);
     if (!asked && !found) return { success: true, runId: null };
     if (!found?.run) return { success: false, message: RUN_REFUSAL };
     const { runId, run } = found;
@@ -257,8 +305,10 @@ export const technicianApp = handleTechnicianRequest;
 // Trigger: Jira issue created / updated / assigned / deleted in a
 // configured space (src/spaces.js).
 export async function issueEvents(event) {
-  await handleIssueEvent(event);
-  await stampAssignment(event);
+  return withRequestBudget(async () => {
+    await handleIssueEvent(event);
+    await stampAssignment(event);
+  });
 }
 
 // Workflow validator: one validator for every checked transition of a field

@@ -22,6 +22,9 @@
 .rb-label { display: inline-block; width: 44px; flex: none; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-subtlest); padding-top: 6px; }
 .rb-app, .rb-picks { display: flex; align-items: flex-start; gap: 8px; }
 .rb-picks.waiting { padding-left: 52px; color: var(--text-subtle); font-style: italic; }
+/* The Field Trip panel labels its list "Nearest", wider than the widget's "App". */
+.rb-panel .rb-label { width: 60px; }
+.rb-panel .rb-picks.waiting { padding-left: 68px; }
 
 .rb-list { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; flex: 1; }
 .rb-pick { display: inline-flex; align-items: flex-start; gap: 8px; font: inherit; text-align: left; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; cursor: pointer; min-height: 32px; }

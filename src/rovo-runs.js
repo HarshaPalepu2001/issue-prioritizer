@@ -5,13 +5,18 @@
 // pushed to that manager's widget with Forge Realtime.
 //
 // KVS keys (TTL 60 minutes):
-//   rovorun:<runId>                 { owner, spaceId, createdAt, brief }
+//   rovorun:<runId>                 { owner, spaceId, visitKey, createdAt, brief }
+//                                   (visitKey null for a whole-space run)
 //   rovorun:<runId>:<visitKey>      { revision, at, picks }   one per visit, so
 //                                   picks handed back at the same time never
 //                                   overwrite each other, and replacements bump
 //                                   a per-visit revision
 //   rovorun-latest:<accountId>      runId           the manager's latest run,
 //                                   so a reloaded widget picks it up again
+//   rovorun-latest:<accountId>:<visitKey>
+//                                   runId           the latest run for one visit,
+//                                   from the Field Trip panel on that visit; kept
+//                                   apart so it never replaces the widget's run
 //
 // Realtime events on the owner's channel:
 //   { runId, visits: [{ key, noneAvailable }] }          Rovo has read the brief
@@ -45,20 +50,28 @@ export function channelFor(accountId) {
 }
 
 const runKey = (runId) => `rovorun:${runId}`;
-export const latestRunKey = (accountId) => `rovorun-latest:${accountId}`;
+export const latestRunKey = (accountId, visitKey = null) =>
+  visitKey ? `rovorun-latest:${accountId}:${visitKey}` : `rovorun-latest:${accountId}`;
 const picksKey = (runId, visitKey) => `rovorun:${runId}:${visitKey}`;
 
-export async function createRun({ accountId, spaceId }) {
+/** A new run for one space, or for one visit of it (`visitKey`, from the Field Trip panel). */
+export async function createRun({ accountId, spaceId, visitKey = null }) {
+  if (visitKey !== null && !ISSUE_KEY.test(visitKey)) throw new Error('Unexpected visit key.');
   const runId = newRunId();
-  await kvs.set(runKey(runId), { owner: accountId, spaceId: String(spaceId), createdAt: new Date().toISOString(), brief: null }, TTL);
-  await kvs.set(latestRunKey(accountId), runId, TTL);
+  await kvs.set(
+    runKey(runId),
+    { owner: accountId, spaceId: String(spaceId), visitKey, createdAt: new Date().toISOString(), brief: null },
+    TTL
+  );
+  await kvs.set(latestRunKey(accountId, visitKey), runId, TTL);
   return { runId };
 }
 
-/** The manager's latest run that is still kept: { runId, run } or null. */
-export async function latestRun(accountId) {
+/** The manager's latest run (for one visit when `visitKey` is given) that is still kept: { runId, run } or null. */
+export async function latestRun(accountId, visitKey = null) {
   if (!accountId) return null;
-  const runId = await kvs.get(latestRunKey(accountId));
+  if (visitKey !== null && !ISSUE_KEY.test(visitKey)) return null;
+  const runId = await kvs.get(latestRunKey(accountId, visitKey));
   const run = await getRun(runId, accountId);
   return run ? { runId, run } : null;
 }

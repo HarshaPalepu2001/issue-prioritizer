@@ -8,6 +8,7 @@
 // records the technician as the author.
 
 import api, { route } from '@forge/api';
+import { requestJiraWithDeadline } from './lib/request.js';
 import { DESCRIPTION_MAX_CHARS, MAX_TICKETS } from './config.js';
 import { SPACES, spaceByKey } from './spaces.js';
 import { openJobsJql, spaceTicketsJql, ticketFields, toTicket } from './lib/tickets.js';
@@ -30,7 +31,7 @@ const ticketOf = (issue) => toTicket(issue, SPACES, DESCRIPTION_MAX_CHARS);
 
 /** Run a JQL search as the app and return tickets of configured spaces. */
 async function searchTickets(jql, action) {
-  const response = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/search/jql`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify({ jql, maxResults: MAX_TICKETS, fields: TICKET_FIELDS })
@@ -58,9 +59,7 @@ export async function getTickets({ projectKey = 'DIST', openOnly = false } = {})
  * exist or is not in a configured space.
  */
 export async function getProjectIssue(issueKey) {
-  const response = await api
-    .asApp()
-    .requestJira(route`/rest/api/3/issue/${issueKey}?fields=${TICKET_FIELDS.join(',')}`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}?fields=${TICKET_FIELDS.join(',')}`, {
       headers: { Accept: 'application/json' }
     });
 

@@ -74,3 +74,9 @@ test('without an API key nothing is sent and the result is null', async () => {
   assert.equal(await fetchRouteMatrix(point(0), [point(1)]), null);
   assert.equal(calls.length, 0);
 });
+
+test('technician route planning preserves throttling so the client can retry rather than show a guessed plan', async () => {
+  process.env.OLA_MAPS_API_KEY = 'test';
+  api.fetch = async () => ({ ok: false, status: 429, headers: { get: () => '60' }, text: async () => 'provider unavailable' });
+  await assert.rejects(fetchRouteMatrix(point(0), [point(1)]), error => error.status === 429 && error.retryAfterMs === 60000);
+});

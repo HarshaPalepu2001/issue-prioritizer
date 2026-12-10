@@ -21,10 +21,12 @@ import {
   groupPairsByOrigin,
   pairKey,
   parseDistanceMatrixResponse,
+  routeMatrixRequests,
   splitMatrix,
   uniqueValidPoints
 } from './lib/ola-maps.js';
 import { parseOlaGeocodeResults } from './lib/geocoding.js';
+import { requestWithDeadline } from './lib/request.js';
 
 const OLA_GEOCODE_URL = 'https://api.olamaps.io/places/v1/geocode';
 
@@ -36,11 +38,11 @@ const PARALLEL_REQUESTS = 3;
  * Send one Distance Matrix request (at most 50 pairs). Returns a Map of the
  * legs Ola Maps answered (see parseDistanceMatrixResponse), or null on error.
  */
-async function requestMatrix({ origins, destinations }, apiKey, basic) {
+async function requestMatrix({ origins, destinations }, apiKey, basic, strict = false) {
   const url = buildDistanceMatrixUrl({ origins, destinations, apiKey, basic });
 
   try {
-    const response = await api.fetch(url, {
+    const response = await requestWithDeadline(api.fetch.bind(api), url, {
       method: 'GET',
       headers: {
         'X-Request-Id': crypto.randomUUID()
@@ -48,14 +50,15 @@ async function requestMatrix({ origins, destinations }, apiKey, basic) {
     });
 
     if (!response.ok) {
-      console.error(`Ola Maps Distance Matrix returned ${response.status}: ${await response.text()}`);
+      console.error(`Ola Maps Distance Matrix returned ${response.status}.`);
       return null;
     }
 
     return parseDistanceMatrixResponse(await response.json(), origins, destinations);
   } catch (error) {
-    // Log only the message: the request URL carries the API key.
-    console.error('Ola Maps Distance Matrix request failed:', error?.message || error);
+    if (strict && ['RATE_LIMITED', 'UPSTREAM_TIMEOUT'].includes(error?.code)) throw error;
+    // Provider errors can contain request URLs, coordinates and API keys.
+    console.error('Ola Maps Distance Matrix request failed:', error?.code || error?.name || 'Error');
     return null;
   }
 }
@@ -65,7 +68,7 @@ async function requestMatrix({ origins, destinations }, apiKey, basic) {
  * a time, and merge every leg that came back into one Map. Returns null when
  * the API key is missing or no leg came back at all.
  */
-async function runRequests(requests, basic = OLA_MAPS_SETTINGS.useBasicMatrix) {
+async function runRequests(requests, basic = OLA_MAPS_SETTINGS.useBasicMatrix, { strict = false } = {}) {
   const apiKey = process.env.OLA_MAPS_API_KEY;
   if (!apiKey || requests.length === 0) {
     return null;
@@ -75,7 +78,7 @@ async function runRequests(requests, basic = OLA_MAPS_SETTINGS.useBasicMatrix) {
 
   for (let i = 0; i < requests.length; i += PARALLEL_REQUESTS) {
     const batch = requests.slice(i, i + PARALLEL_REQUESTS);
-    const results = await Promise.all(batch.map((request) => requestMatrix(request, apiKey, basic)));
+    const results = await Promise.all(batch.map((request) => requestMatrix(request, apiKey, basic, strict)));
 
     for (const legs of results) {
       if (!legs) continue;
@@ -107,8 +110,9 @@ export async function fetchRoadDistance(from, to, options = {}) {
 
   let response;
   try {
-    response = await api.fetch(url, { method: 'GET', headers: { 'X-Request-Id': requestId } });
-  } catch {
+    response = await requestWithDeadline(api.fetch.bind(api), url, { method: 'GET', headers: { 'X-Request-Id': requestId } });
+  } catch (error) {
+    if (['RATE_LIMITED', 'UPSTREAM_TIMEOUT'].includes(error?.code)) throw error;
     // Not the error itself: the request URL carries the API key.
     throw new Error('Ola Maps could not be reached.');
   }
@@ -158,22 +162,11 @@ export async function fetchPairs(pairs, options = {}) {
  * ETAs. With `end` (a round trip's base), the legs from each job back to it
  * are asked too.
  */
-export async function fetchRouteMatrix(origin, jobs, end = null) {
-  if (!origin || !Array.isArray(jobs) || jobs.length === 0) {
-    return null;
-  }
-
-  const stops = uniqueValidPoints(jobs, OLA_MAPS_SETTINGS.maxMatrixPoints);
-  if (stops.length === 0) {
-    return null;
-  }
-
-  const origins = uniqueValidPoints([origin, ...stops], OLA_MAPS_SETTINGS.maxMatrixPoints + 1);
-  const destinations = uniqueValidPoints(end ? [...stops, end] : stops, OLA_MAPS_SETTINGS.maxMatrixPoints + 1);
-  return fetchDistanceMatrix(origins, destinations, {
-    maxOrigins: OLA_MAPS_SETTINGS.maxMatrixPoints + 1,
-    maxDestinations: OLA_MAPS_SETTINGS.maxMatrixPoints + 1
-  });
+export async function fetchRouteMatrix(origin, jobs, end = null, options = {}) {
+  return runRequests(routeMatrixRequests(origin, jobs, end, {
+    orderedJobs: options.orderedJobs,
+    maxStops: OLA_MAPS_SETTINGS.maxMatrixPoints
+  }), OLA_MAPS_SETTINGS.useBasicMatrix, { strict: true });
 }
 
 /**
@@ -192,20 +185,20 @@ export async function geocodeWithOla(address) {
   url.searchParams.set('api_key', apiKey);
 
   try {
-    const response = await api.fetch(url.toString(), {
+    const response = await requestWithDeadline(api.fetch.bind(api), url.toString(), {
       method: 'GET',
       headers: { 'X-Request-Id': crypto.randomUUID() }
     });
 
     if (!response.ok) {
-      console.error(`Ola Maps Geocode returned ${response.status}: ${await response.text()}`);
+      console.error(`Ola Maps Geocode returned ${response.status}.`);
       return [];
     }
 
     return parseOlaGeocodeResults(await response.json());
   } catch (error) {
     // Log only the message: the request URL carries the API key.
-    console.error('Ola Maps Geocode request failed:', error?.message || error);
+    console.error('Ola Maps Geocode request failed:', error?.code || error?.name || 'Error');
     return [];
   }
 }

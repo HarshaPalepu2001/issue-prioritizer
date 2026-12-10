@@ -5,8 +5,10 @@ import {
   buildPlan,
   countQueries,
   dispatchStatuses,
+  focusVisit,
   freeByRegion,
   gridQueries,
+  openVisitCounts,
   planAssign,
   tripRefusal,
   ratingJql,
@@ -127,6 +129,42 @@ test('technicianStates: on site wins over on the way', () => {
   assert.deepEqual(states.get('a'), { kind: 'site', key: 'FV-5' });
   assert.deepEqual(states.get('b'), { kind: 'road', key: 'FV-8' });
   assert.equal(states.get('c'), undefined);
+});
+
+test('openVisitCounts: Assigned, En Route and In Progress visits per technician', () => {
+  const counts = openVisitCounts(
+    [
+      ticket('FV-2', '10842', { assignee: person('a', 'Ravi K') }),
+      ticket('FV-4', '10893', { assignee: person('a', 'Ravi K') }),
+      ticket('FV-5', '10005', { assignee: person('a', 'Ravi K') }),
+      ticket('FV-8', '10893', { assignee: person('b', 'Meena S') }),
+      ticket('FV-7', '10894', { assignee: person('b', 'Meena S') }), // complete: not open
+      ticket('FV-6', '1', { assignee: person('c', 'Arun J') }), // Open with an assignee: not counted
+      ticket('FV-9', '10842') // nobody assigned
+    ],
+    statuses,
+    true
+  );
+  assert.equal(counts.get('a'), 3);
+  assert.equal(counts.get('b'), 1);
+  assert.equal(counts.get('c'), undefined);
+  assert.equal(counts.size, 2);
+});
+
+test('openVisitCounts is null when the committed read was cut short, so no count is shown wrong', () => {
+  assert.equal(openVisitCounts([ticket('FV-2', '10842', { assignee: person('a', 'Ravi K') })], statuses, false), null);
+  assert.deepEqual([...openVisitCounts([], statuses, true)], []);
+  assert.equal(openVisitCounts([], null, true), null);
+});
+
+test('focusVisit: the one visit as the only row, and never also among the assigned', () => {
+  const target = ticket('FV-3', '10842', { assignee: person('a', 'Ravi K') });
+  const split = { waiting: [ticket('FV-1', '1')], assigned: [target, ticket('FV-2', '10842', { assignee: person('b', 'Meena S') })] };
+  const focused = focusVisit(target, split);
+  assert.deepEqual(focused.waiting.map((t) => t.key), ['FV-3']);
+  assert.deepEqual(focused.assigned.map((t) => t.key), ['FV-2']);
+  // Not found, or no longer assignable: no row at all.
+  assert.deepEqual(focusVisit(null, split), { waiting: [], assigned: split.assigned });
 });
 
 test('visitPoint prefers Site Coordinates, then the geocode, else null', () => {
@@ -374,7 +412,14 @@ test('planAssign: Open runs Assign technician and asks only for empty required f
   assert.deepEqual(filled.fields, []);
 });
 
-test('planAssign: Assigned only changes the assignee', () => {
+test('planAssign: Assigned runs the workflow\'s Reassign technician transition when there is one', () => {
+  const reassign = { ...assignTransition, id: '71' };
+  const plan = planAssign({ statusId: '10842', statuses, transitions: [cancelTransition, reassign], rules, issueFields: { customfield_13684: { id: '1', value: 'East' } } });
+  assert.equal(plan.mode, 'transition');
+  assert.equal(plan.transitionId, '71');
+});
+
+test('planAssign: Assigned without such a transition only changes the assignee', () => {
   assert.deepEqual(planAssign({ statusId: '10842', statuses }), { mode: 'reassign' });
 });
 

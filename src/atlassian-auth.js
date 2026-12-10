@@ -39,6 +39,7 @@ import {
 import { OAUTH_SCOPES } from './config.js';
 import { allSpaces } from './spaces.js';
 import { createSession } from './sessions.js';
+import { requestWithDeadline } from './lib/request.js';
 
 const STATE_TTL_MINUTES = 10;
 
@@ -72,7 +73,7 @@ function getClient() {
 }
 
 /** Step 1: remember the nonce and return the Atlassian sign-in URL. */
-export async function startSignIn(nonce) {
+export async function startSignIn(nonce, mobileChallenge = null) {
   const client = getClient();
 
   if (!client) {
@@ -83,7 +84,7 @@ export async function startSignIn(nonce) {
 
   await kvs.set(
     `signin:${hashToken(state)}`,
-    { nonce, createdAt: Date.now() },
+    { nonce, mobileChallenge, createdAt: Date.now() },
     { ttl: { value: STATE_TTL_MINUTES, unit: 'MINUTES' } }
   );
 
@@ -96,7 +97,7 @@ export async function startSignIn(nonce) {
 }
 
 async function postToken(body) {
-  return api.fetch(TOKEN_URL, {
+  return requestWithDeadline(api.fetch.bind(api), TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(body)
@@ -104,7 +105,7 @@ async function postToken(body) {
 }
 
 async function getJsonWithToken(url, accessToken) {
-  const response = await api.fetch(url, {
+  const response = await requestWithDeadline(api.fetch.bind(api), url, {
     headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` }
   });
 
@@ -174,13 +175,15 @@ export async function finishSignIn({ code, state, installContext }) {
     siteUrl: site.url
   });
 
-  return { sessionToken, nonce: pending.nonce };
+  return { sessionToken, nonce: pending.nonce, mobileChallenge: pending.mobileChallenge || null };
 }
 
 /**
  * A valid Atlassian access token for this technician, refreshing it when it
  * is about to expire. Null when they need to sign in again.
  */
+const refreshes = new Map();
+
 export async function getUserAccessToken(accountId) {
   const key = `oauth:${accountId}`;
   const tokens = await kvs.getSecret(key);
@@ -191,6 +194,49 @@ export async function getUserAccessToken(accountId) {
   const client = getClient();
   if (!client || !tokens.refreshToken) return null;
 
+  // Rotating refresh tokens must not be consumed by concurrent requests in
+  // this runtime. Other Forge invocations still use encrypted shared storage.
+  const existing = refreshes.get(accountId);
+  if (existing) return existing.promise;
+  const entry = { cancelled: false };
+  entry.promise = refreshAccessToken(accountId, key, tokens, client, entry);
+  refreshes.set(accountId, entry);
+  try { return await entry.promise; }
+  finally { if (refreshes.get(accountId) === entry) refreshes.delete(accountId); }
+}
+
+async function takeRefreshLock(accountId) {
+  const lockKey = `oauth-refresh:${accountId}`;
+  try {
+    await kvs.set(lockKey, true, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 60, unit: 'SECONDS' } });
+  } catch (error) {
+    if (error?.responseDetails?.status !== 409 && !/exist|conflict/i.test(error?.code || '')) throw error;
+    const busy = new Error('Atlassian sign-in is being refreshed. Please try again shortly.');
+    busy.status = 503;
+    busy.code = 'TOKEN_REFRESH_BUSY';
+    busy.retryable = true;
+    busy.retryAfterMs = 1000;
+    throw busy;
+  }
+  return lockKey;
+}
+
+async function refreshAccessToken(accountId, key, tokens, client, entry) {
+  const lockKey = await takeRefreshLock(accountId);
+  try {
+    // A competing invocation may have refreshed between the first secret
+    // read and this lock acquisition. Never replay its old rotating grant.
+    const current = await kvs.getSecret(key);
+    if (!current) return null;
+    if (!needsRefresh(current)) return current.accessToken;
+    if (!current.refreshToken) return null;
+    return await exchangeRefreshToken(key, current, client, entry);
+  } finally {
+    await kvs.delete(lockKey);
+  }
+}
+
+async function exchangeRefreshToken(key, tokens, client, entry) {
   const response = await postToken({
     grant_type: 'refresh_token',
     client_id: client.clientId,
@@ -199,20 +245,26 @@ export async function getUserAccessToken(accountId) {
   });
 
   if (!response.ok) {
-    // The grant was revoked or expired (e.g. 90 days unused): sign in again.
-    if (response.status >= 400 && response.status < 500) {
-      console.warn(`Refreshing the Atlassian token for ${accountId} returned ${response.status}.`);
+    // Only a definitive rejection of this refresh grant revokes sign-in.
+    // Throttling, invalid client configuration and transient 4xx/5xx preserve
+    // the rotating credential so the next request can recover.
+    const failure = await response.json().catch(() => ({}));
+    if ([400, 401].includes(response.status) && failure.error === 'invalid_grant') {
       await kvs.deleteSecret(key);
       return null;
     }
-    throw new Error(`Refreshing the Atlassian token returned ${response.status}`);
+    const error = new Error('Atlassian sign-in could not be refreshed right now.');
+    error.status = response.status >= 500 ? response.status : 503;
+    error.retryable = true;
+    throw error;
   }
 
   const fresh = toStoredTokens(await response.json());
-  if (!fresh) return null;
+  if (!fresh) { const error = new Error('Atlassian returned an incomplete token response.'); error.status = 503; throw error; }
 
   // Atlassian rotates refresh tokens; keep the old one if none was returned.
   fresh.refreshToken = fresh.refreshToken || tokens.refreshToken;
+  if (entry.cancelled) return null;
   await kvs.setSecret(key, fresh);
 
   return fresh.accessToken;
@@ -241,7 +293,7 @@ async function isTechnicianOnAnySpace(cloudId, accessToken) {
   const results = await Promise.all(
     allSpaces().map(async (space) => {
       try {
-        const response = await api.fetch(technicianPermissionsUrl(cloudId, space.key), {
+        const response = await requestWithDeadline(api.fetch.bind(api), technicianPermissionsUrl(cloudId, space.key), {
           headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` }
         });
         if (response.status === 401 || response.status === 403 || response.status === 404) return false;
@@ -258,5 +310,13 @@ async function isTechnicianOnAnySpace(cloudId, accessToken) {
 
 /** Forget a technician's Atlassian tokens. */
 export async function forgetUserTokens(accountId) {
-  await kvs.deleteSecret(`oauth:${accountId}`);
+  const pending = refreshes.get(accountId);
+  if (pending) {
+    pending.cancelled = true;
+    // Wait for a possible storage write already in flight, then delete it.
+    try { await pending.promise; } catch { /* the stored grant is still deleted */ }
+  }
+  const lockKey = await takeRefreshLock(accountId);
+  try { await kvs.deleteSecret(`oauth:${accountId}`); }
+  finally { await kvs.delete(lockKey); }
 }

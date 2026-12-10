@@ -59,6 +59,7 @@ import {
   addComment,
   addIssueForm,
   getIssueForm,
+  getIssueFields,
   listProjectFormTemplates,
   saveIssueForm,
   transitionIssue,
@@ -68,12 +69,14 @@ import { loadTransitionScreens } from './transition-screens.js';
 import { buildTransitionFields, jiraErrorText } from './lib/transition-screen.js';
 import { buildFormAnswers, describeForm } from './lib/forms.js';
 import { validateUpload } from './lib/validate.js';
-import { getCachedJob, getJobsVersion, isAssignedTo, listJobs, refreshJob } from './jobs.js';
+import { getCachedJob, getJobsVersion, listJobs, refreshJob } from './jobs.js';
+import { spaceById } from './spaces.js';
 import { getPreferences, saveJobOrder, saveRoundTripBase } from './preferences.js';
 import { forgetLocation, getSavedLocations, saveLocation } from './saved-locations.js';
 import {
   deleteSession,
   getSession,
+  bindNativeSession,
   getDuty,
   getTechnicianStatus,
   markSessionChecked,
@@ -84,7 +87,7 @@ import {
   updateTechnicianStatus
 } from './sessions.js';
 import { haversineKm, isValidCoordinate } from './lib/distance.js';
-import { isJobOrder, JOB_ORDERS, jobOrderFor, planJobs } from './lib/job-order.js';
+import { factsForJobs, isDistanceOrder, isJobOrder, JOB_ORDERS, jobOrderFor, planJobs } from './lib/job-order.js';
 import { roundTripBase, roundTripChoice, SET_OFF_BASE, validateLocationName, validatePlacePoint } from './lib/places.js';
 import { sessionNeedsRecheck, sessionPastGrace } from './lib/oauth.js';
 import {
@@ -117,8 +120,12 @@ import { learnTraffic } from './traffic.js';
 import { describeProfile, trafficScale } from './lib/traffic.js';
 import { TECHNICIAN_PAGE_HTML } from './technician-page.js';
 import { SERVICE_WORKER_JS } from './service-worker.js';
+import { handleMobileTrip, readMobileTrip } from './mobile-trips.js';
+import { mobileAuth } from './mobile-auth.js';
+import { withRequestBudget } from './lib/request.js';
 
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,100}$/;
+const unfinishedTrip = (trip) => ['starting', 'active', 'ending', 'interrupted'].includes(trip?.phase);
 
 /** Forge web trigger entry point (see `technician-app-fn` in manifest.yml). */
 export async function handleTechnicianRequest(request, context) {
@@ -130,15 +137,30 @@ export async function handleTechnicianRequest(request, context) {
     case 'serviceWorker':
       return scriptResponse(SERVICE_WORKER_JS);
     case 'authStart':
-      return handleAuthStart(request);
+      return withRequestBudget(() => handleAuthStart(request));
+    case 'mobileAuthStart': {
+      const challenge = getQueryParam(request, 'challenge');
+      if (!/^[A-Za-z0-9_-]{43}$/.test(challenge || '')) return errorResponse(400, 'Invalid sign-in challenge.');
+      return withRequestBudget(async () => redirectResponse(await startSignIn(challenge, challenge)));
+    }
+    case 'mobileAuthExchange': {
+      const parsed = parseJsonBody(request);
+      if (!parsed.ok || !/^[A-Za-z0-9_-]{43}$/.test(parsed.data.installationSecret || '')) return errorResponse(400, 'Invalid sign-in exchange.');
+      return withRequestBudget(async () => {
+        const sessionToken = await mobileAuth.exchange(parsed.data.code, parsed.data.verifier);
+        if (!sessionToken) return errorResponse(401, 'Sign-in expired or could not be verified. Try again.');
+        const deviceId = await bindNativeSession(sessionToken, parsed.data.installationSecret);
+        return jsonResponse(200, { sessionToken, deviceId });
+      });
+    }
     case 'authCallback':
-      return handleAuthCallback(request, context);
+      return withRequestBudget(() => handleAuthCallback(request, context));
     case 'notFound':
       return errorResponse(404, 'Not found.');
     case 'methodNotAllowed':
       return errorResponse(405, 'Method not allowed.');
     default:
-      return handleApi(match, request);
+      return withRequestBudget(() => handleApi(match, request));
   }
 }
 
@@ -169,11 +191,13 @@ async function handleAuthCallback(request, context) {
   }
 
   try {
-    const { sessionToken, nonce } = await finishSignIn({
+    const { sessionToken, nonce, mobileChallenge } = await finishSignIn({
       code: getQueryParam(request, 'code'),
       state: getQueryParam(request, 'state'),
       installContext: context?.installContext
     });
+
+    if (mobileChallenge) return redirectResponse(await mobileAuth.issue(sessionToken, mobileChallenge));
 
     // After `#`, so the token never reaches a server log.
     return redirectResponse(`${appUrl}#t=${sessionToken}&n=${nonce}`);
@@ -228,14 +252,26 @@ async function handleApi(match, request) {
 
   try {
     switch (match.name) {
+      case 'mobileTrip': {
+        const result = await handleMobileTrip(session, 'get');
+        return jsonResponse(result.status, result.body);
+      }
+      case 'mobileTripAction': {
+        const parsed = parseJsonBody(request, 50000);
+        if (!parsed.ok) return errorResponse(400, 'Invalid trip request.');
+        const result = await handleMobileTrip(session, match.issueKey, parsed.data);
+        if (result.status === 200) result.body.jobsVersion = await getJobsVersion(session.accountId);
+        return jsonResponse(result.status, result.body);
+      }
       case 'me':
         return await handleMe(session);
       case 'signOut':
+        if (unfinishedTrip(await readMobileTrip(session.accountId))) return errorResponse(409, 'End your trip before signing out.');
         // Signing out also forgets the Atlassian tokens, so nothing can act
         // as this technician until they sign in again. Their other devices
         // are asked to sign in again at their next access check.
-        await deleteSession(token);
         await forgetUserTokens(session.accountId);
+        await deleteSession(token);
         return jsonResponse(200, { signedOut: true });
       case 'savePreferences':
         return await handleSavePreferences(session, request);
@@ -281,9 +317,27 @@ async function handleApi(match, request) {
       return signInRequired('Your Atlassian sign-in has expired. Please sign in again.');
     }
 
-    // Log the details for `forge logs`, but do not send Jira's raw error body
-    // to the browser.
-    console.error(`Technician API ${match.name} failed:`, error, error.details || '');
+    // Never log upstream URLs/bodies: query strings and transports may carry
+    // credentials or precise location. Status/code are enough to classify it.
+    console.error(`Technician API ${match.name} failed:`, error.status || '', error.code || error.name || 'Error');
+
+    if (error.status === 429) {
+      const delay = error.retryAfterMs ?? 1000;
+      const response = jsonResponse(429, { error: 'Atlassian is busy. Please try again shortly.', code: 'RATE_LIMITED', retryable: true, retryAfterMs: delay });
+      response.headers['Retry-After'] = [String(Math.ceil(delay / 1000))];
+      return response;
+    }
+    if (error.status === 504 || error.code === 'UPSTREAM_TIMEOUT') {
+      return jsonResponse(504, { error: error.uncertain
+        ? 'The change is taking too long. Refresh to check whether it succeeded before trying again.'
+        : 'The request took too long. Please try again.', code: 'UPSTREAM_TIMEOUT', retryable: error.retryable !== false, uncertain: error.uncertain === true });
+    }
+    if (error.uncertain) return jsonResponse(502, { error: 'The connection was lost while saving. Refresh to check whether the change succeeded before trying again.', code: 'UPSTREAM_WRITE_UNCERTAIN', retryable: false, uncertain: true });
+    if (error.status === 503) {
+      const response = jsonResponse(503, { error: 'Atlassian is temporarily unavailable. Please try again shortly.', code: error.code || 'UPSTREAM_UNAVAILABLE', retryable: true, ...(error.retryAfterMs == null ? {} : { retryAfterMs: error.retryAfterMs }) });
+      if (error.retryAfterMs != null) response.headers['Retry-After'] = [String(Math.ceil(error.retryAfterMs / 1000))];
+      return response;
+    }
 
     if (error.status === 403) {
       return errorResponse(403, 'Jira did not allow this. Ask your Jira admin to check your permissions.');
@@ -312,6 +366,8 @@ async function handleMe(session) {
   ]);
 
   return jsonResponse(200, {
+    accountId: session.accountId,
+    trackingDeviceId: session.trackingDeviceId,
     displayName: session.displayName,
     siteUrl: session.siteUrl,
     sessionExpiresAt: new Date(session.expiresAt).toISOString(),
@@ -406,78 +462,44 @@ async function handleSavePreferences(session, request) {
   return jsonResponse(200, await saveJobOrder(session.accountId, body.data.jobOrder));
 }
 
-/** Optional `points` in a body: validated list, or [] when absent. */
-function optionalPoints(data) {
-  if (!Array.isArray(data.points) || data.points.length === 0) return { ok: true, value: [] };
-  return validateLocationBatch(data, MAX_POINTS_PER_UPLOAD);
-}
-
 async function handleDay(session, request, onDuty) {
+  if (!onDuty && unfinishedTrip(await readMobileTrip(session.accountId))) return errorResponse(409, 'End your trip before ending your day.');
   const body = parseJsonBody(request, 50000);
   if (!body.ok) return errorResponse(400, 'Send a JSON body.');
 
-  const points = optionalPoints(body.data);
-  if (!points.ok) return errorResponse(400, points.error);
-
-  // Starting: go on duty first, so the first points count as today's.
-  // Ending: keep the last points for audit only, then go off duty, which
-  // also removes the live position.
-  let duty;
-
-  if (onDuty) {
-    duty = await setDuty(session, true);
-    if (points.value.length > 0) await savePoints(session, points.value, { updatePosition: true });
-  } else {
-    if (points.value.length > 0) await savePoints(session, points.value, { updatePosition: false });
-    duty = await setDuty(session, false);
-  }
+  const duty = await setDuty(session, onDuty);
 
   return jsonResponse(200, { onDuty: duty.onDuty, dayStartedAt: duty.dayStartedAt || null });
 }
 
 async function handleSaveLocation(session, request) {
-  const body = parseJsonBody(request, 50000);
-  if (!body.ok) return errorResponse(400, 'Send a JSON body.');
-
-  const points = validateLocationBatch(body.data, MAX_POINTS_PER_UPLOAD);
-  if (!points.ok) return errorResponse(400, points.error);
-
-  // Location is only collected while on duty. Points arriving after the day
-  // ended (for example a late upload from another device) are not stored;
-  // the reply tells the page to stop tracking.
-  // If "end my day" lands while this upload is in flight, the position
-  // written here is ignored: it is only shown while on duty (see
-  // lib/technician-status.js), and this upload never changes the duty record.
-  const duty = await getDuty(session.accountId);
-  if (duty?.onDuty !== true) {
-    return jsonResponse(200, { saved: 0, onDuty: false, jobsVersion: null, jobsChanged: false });
-  }
-
-  const [, jobsVersion] = await Promise.all([
-    savePoints(session, points.value, { updatePosition: true }),
-    getJobsVersion(session.accountId)
-  ]);
-
-  return jsonResponse(200, {
-    saved: points.value.length,
-    onDuty: true,
-    jobsVersion,
-    // The page refreshes its job list only when this is true.
-    jobsChanged: jobsVersion !== null && jobsVersion !== body.data.jobsVersion
+  // Legacy browser clients may upload only into their own active trip.
+  // A day/route-planning request can never create a live location stream.
+  const parsed = parseJsonBody(request, 50000);
+  if (!parsed.ok) return errorResponse(400, 'Send a JSON body.');
+  const validated = validateLocationBatch(parsed.data, MAX_POINTS_PER_UPLOAD);
+  if (!validated.ok) return errorResponse(400, validated.error);
+  const trip = await readMobileTrip(session.accountId);
+  if (!trip || trip.phase !== 'active' || trip.deviceId !== session.trackingDeviceId) return errorResponse(409, 'Start a trip to share location. Reload Field Trip to use the trip controls.');
+  const result = await handleMobileTrip(session, 'points', {
+    deviceId: session.trackingDeviceId, tripId: trip.id,
+    points: validated.value.map((point, index) => ({ ...point, isMock: false, sequence: trip.sequence + index + 1 }))
   });
+  const jobsVersion = await getJobsVersion(session.accountId);
+  return jsonResponse(result.status, { ...result.body, onDuty: true, jobsVersion, jobsChanged: jobsVersion !== parsed.data.jobsVersion });
 }
 
 async function handleListJobs(session, request) {
-  const [status, preferences] = await Promise.all([
+  const [status, preferences, { version, jobs }] = await Promise.all([
     getTechnicianStatus(session.accountId),
-    getPreferences(session.accountId)
+    getPreferences(session.accountId),
+    listJobs(session.accountId)
   ]);
 
-  // Measure from the phone's fix when it is fresh, and save it as the live
-  // position so the dispatcher measures from the same point; otherwise from
-  // the newer of the fix and the stored position (lib/validate.js).
+  // Use a fresh planning fix or the newer stored trip position. Planning
+  // fixes never become shared live tracking positions.
   const query = (name) => getQueryParam(request, name);
-  const { origin, save } = chooseOrigin(
+  const { origin } = chooseOrigin(
     { lat: query('lat'), lon: query('lon'), acc: query('acc'), at: query('at') },
     status && isValidCoordinate(status.latitude, status.longitude) ? status : null
   );
@@ -485,11 +507,23 @@ async function handleListJobs(session, request) {
   // The page sends the order it is showing, so a change of order takes
   // effect at once even if saving the preference is still on its way.
   const order = jobOrderFor(getQueryParam(request, 'order')) || preferences.jobOrder;
+  const now = new Date();
+  const facts = factsForJobs(jobs, order, status?.currentJob?.key || null, now);
+  if (query('facts') === '1') {
+    // Cheap first response while precise GPS/road data is being acquired.
+    // Do not publish an uncomputed next-job suggestion to the dispatcher.
+    return jsonResponse(200, {
+      version, plannedAt: null, order, planning: true, trip: null,
+      distanceSource: null, traffic: null, origin: null,
+      onSiteMinutes: ROUTE_SETTINGS.onSiteMinutes,
+      doneToday: status?.doneToday || [], currentJob: status?.currentJob || null,
+      jobs: facts
+    });
+  }
 
   // A round trip comes back to the base the technician picked; it also
   // starts there when their position is not known. "Current location"
   // takes, on each new day, the first position known that day.
-  const now = new Date();
   const locations = order === 'round' ? await getSavedLocations(session.accountId) : [];
   const picked = order === 'round' ? roundTripChoice(preferences.roundTrip, locations) : null;
   const base = order === 'round'
@@ -500,11 +534,8 @@ async function handleListJobs(session, request) {
   }
   const start = origin || base;
 
-  const [{ version, jobs }] = await Promise.all([
-    listJobs(session.accountId),
-    save && status?.onDuty ? savePosition(session, origin) : null
-  ]);
-  const travelMatrix = start ? await fetchRouteMatrix(start, jobs, base) : null;
+  const travelMatrix = start ? await fetchRouteMatrix(start, jobs, base,
+    isDistanceOrder(order) ? {} : { orderedJobs: facts }) : null;
 
   // Ola's drive times are for traffic right now. Learn from them how
   // traffic changes through the day, then time each later leg for the hour
@@ -542,6 +573,7 @@ async function handleListJobs(session, request) {
     version,
     plannedAt,
     order: plan.order,
+    planning: false,
     // Where the plan starts ('you', 'base' or null) and, on a round trip,
     // the base, the way back to it and the whole loop (lib/job-order.js).
     trip: {
@@ -571,8 +603,11 @@ async function handleListJobs(session, request) {
   });
 }
 
-async function requireOwnJob(session, issueKey) {
-  return isAssignedTo(session.accountId, issueKey);
+async function requireOwnJob(session, issueKey, issueFields = null) {
+  // The event cache is display data, never mutation authority. Reuse a fresh
+  // screen read when available; other actions cost one small issue GET.
+  const fields = issueFields || await getIssueFields(session, issueKey, ['assignee', 'project']);
+  return spaceById(fields?.project?.id) && fields?.assignee?.accountId === session.accountId ? fields : null;
 }
 
 const NOT_YOUR_JOB = 'This job is not on your list any more. Refresh your jobs.';
@@ -587,12 +622,11 @@ function tripTransitionIds(job) {
 }
 
 async function handleListTransitions(session, issueKey) {
-  const job = await getCachedJob(session.accountId, issueKey);
-  if (!job) return errorResponse(404, NOT_YOUR_JOB);
-
   // Start trip and End trip have their own buttons, which record location.
-  const { transitions } = await loadTransitionScreens(session, issueKey, { hiddenIds: tripTransitionIds(job) });
-  return jsonResponse(200, { transitions });
+  const { transitions, issueFields } = await loadTransitionScreens(session, issueKey);
+  if (!(await requireOwnJob(session, issueKey, issueFields))) return errorResponse(404, NOT_YOUR_JOB);
+  const hiddenIds = tripTransitionIds({ projectId: issueFields.project.id });
+  return jsonResponse(200, { transitions: transitions.filter((transition) => !hiddenIds.has(String(transition.id))) });
 }
 
 /** Refresh the cache right away so the next job list is already correct. */
@@ -614,15 +648,14 @@ async function handleTransition(session, issueKey, request) {
 
   // The cached job also gives the summary to remember if this closes it.
   const job = await getCachedJob(session.accountId, issueKey);
-  if (!job) return errorResponse(404, NOT_YOUR_JOB);
-
-  if (tripTransitionIds(job).has(input.value.transitionId)) {
-    return errorResponse(409, 'Use the Start trip or End trip button: it records your location.');
-  }
 
   // The transition's screen, read fresh: only its fields are sent, and
   // required ones are checked here first so the message names them.
-  const { transitions, issueFields } = await loadTransitionScreens(session, issueKey, { hiddenIds: tripTransitionIds(job) });
+  const { transitions, issueFields } = await loadTransitionScreens(session, issueKey);
+  if (!(await requireOwnJob(session, issueKey, issueFields))) return errorResponse(404, NOT_YOUR_JOB);
+  if (tripTransitionIds({ projectId: issueFields.project.id }).has(input.value.transitionId)) {
+    return errorResponse(409, 'Use the Start trip or End trip button: it records your location.');
+  }
   const transition = transitions.find((entry) => entry.id === input.value.transitionId);
   if (!transition) return errorResponse(409, 'That status change is no longer available. Refresh and try again.');
 
@@ -642,7 +675,7 @@ async function handleTransition(session, issueKey, request) {
     if (status?.currentJob?.key === issueKey) {
       await updateTechnicianStatus(session, { currentJob: null });
     }
-    await recordJobDone(session, { key: issueKey, summary: job.summary });
+    await recordJobDone(session, { key: issueKey, summary: job?.summary || issueKey });
   }
 
   return jsonResponse(200, { updated: true, closed: !refreshed.failed && !refreshed.job });
@@ -673,11 +706,11 @@ async function handleAddForm(session, issueKey, request) {
   const templateId = String(body.data.templateId ?? '');
   if (!TEMPLATE_ID.test(templateId)) return errorResponse(400, 'templateId is required.');
 
-  const job = await getCachedJob(session.accountId, issueKey);
-  if (!job) return errorResponse(404, NOT_YOUR_JOB);
+  const fields = await requireOwnJob(session, issueKey);
+  if (!fields) return errorResponse(404, NOT_YOUR_JOB);
 
   // Only the job's own project's forms can be attached.
-  const templates = await listProjectFormTemplates(session, job.projectId);
+  const templates = await listProjectFormTemplates(session, fields.project.id);
   if (!templates.some((template) => String(template.id) === templateId)) {
     return errorResponse(404, 'That form is not available for this job.');
   }
@@ -735,14 +768,15 @@ async function handleArrive(session, issueKey, request) {
   }
 
   const job = await getCachedJob(session.accountId, issueKey);
-  if (!job) return errorResponse(404, NOT_YOUR_JOB);
+  const fields = await requireOwnJob(session, issueKey);
+  if (!fields) return errorResponse(404, NOT_YOUR_JOB);
 
-  if (job.visit) {
+  if (visitSpaceFor(fields.project.id)) {
     return errorResponse(409, 'This is a field visit: use End trip when you reach the customer.');
   }
 
   const arrivedAt = new Date().toISOString();
-  const distanceMeters = isValidCoordinate(job.latitude, job.longitude)
+  const distanceMeters = isValidCoordinate(job?.latitude, job?.longitude)
     ? haversineKm(location.value, job) * 1000
     : null;
 
@@ -760,7 +794,7 @@ async function handleArrive(session, issueKey, request) {
 
   await Promise.all([
     savePoints(session, [{ ...location.value, recordedAt: arrivedAt }], { updatePosition: duty?.onDuty === true }),
-    updateTechnicianStatus(session, { currentJob: { key: issueKey, summary: job.summary, arrivedAt } }),
+    updateTechnicianStatus(session, { currentJob: { key: issueKey, summary: job?.summary || issueKey, arrivedAt } }),
     transitionId ? refreshAfterChange(issueKey) : null
   ]);
 

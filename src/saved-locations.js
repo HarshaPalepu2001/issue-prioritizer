@@ -20,6 +20,7 @@
 
 import crypto from 'node:crypto';
 import api, { route } from '@forge/api';
+import { requestJiraWithDeadline } from './lib/request.js';
 import { kvs } from '@forge/kvs';
 import { setUserProperty } from './user-jira.js';
 import { LOCATIONS_PROPERTY, locationsValue, readLocations, removeLocation, upsertLocation } from './lib/places.js';
@@ -27,9 +28,7 @@ import { LOCATIONS_PROPERTY, locationsValue, readLocations, removeLocation, upse
 const copyKey = (accountId) => `locations:${accountId}`;
 
 async function readFromJira(accountId) {
-  const response = await api
-    .asApp()
-    .requestJira(route`/rest/api/3/user/properties/${LOCATIONS_PROPERTY}?accountId=${accountId}`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/user/properties/${LOCATIONS_PROPERTY}?accountId=${accountId}`, {
       headers: { Accept: 'application/json' }
     });
 

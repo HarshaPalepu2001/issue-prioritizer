@@ -210,8 +210,8 @@ test('mergeRunPicks and mergeVisitPicks prevent stale reads or late pushes from 
   assert.equal(afterSame, localNewer);
 });
 
-test('RovoBoard catchUp and listen merge picks by version instead of blind object spread', () => {
-  const source = readFileSync(new URL('../static/hello-world/src/RovoBoard.js', import.meta.url), 'utf8');
+test('Let Rovo decide runs (useRovoRun, shared by the widget and the panel) merge picks by version instead of blind object spread', () => {
+  const source = readFileSync(new URL('../static/hello-world/src/useRovoRun.js', import.meta.url), 'utf8');
   assert.match(source, /mergeRunPicks\(current,\s*found\.picks,\s*found\.revisions\)/);
   assert.match(source, /mergeVisitPicks\(current,\s*event\.visitKey,\s*event\.picks/);
   assert.doesNotMatch(source, /\{\s*\.\.\.found\.picks,\s*\.\.\.current\s*\}/);
@@ -229,4 +229,36 @@ test('findCurrentTrip discovers a registered start even when search and cache ha
     readIssue: async (key) => enRouteIssue(key)
   });
   assert.equal(trip.key, 'FV-31');
+});
+
+test('The Field Trip panel assigns with the same trip re-check as the widget', () => {
+  const source = readFileSync(new URL('../static/hello-world/src/FieldTripPanel.js', import.meta.url), 'utf8');
+  const bars = source.match(/<AssignBar\b[\s\S]*?\/>/g) || [];
+  assert.equal(bars.length, 1);
+  assert.match(bars[0], /\bassignOptions=\{WIDGET_ASSIGN_OPTIONS\}/);
+  // Its runs cover this visit only, and its visit comes from the panel's own context.
+  assert.match(source, /useRovoRun\(\{ forThisVisit: true \}\)/);
+});
+
+test('Rovo assign-visit re-checks that the technician has not started a trip, as the widget does', () => {
+  const source = readFileSync(new URL('../src/rovo-actions.js', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('export async function rovoAssignVisit'), source.indexOf('export async function rovoVisitTrail'));
+  assert.match(body, /assignVisit\(issueKey, accountId, \{\}, region, \{ expectedAssignee, notOnTrip: true \}\)/);
+});
+
+test('RovoBoardEdit handles a rejected or failed getDispatchGrid cleanly and renders .rb.flag.error', () => {
+  const source = readFileSync(new URL('../static/hello-world/src/RovoBoard.js', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('export function RovoBoardEdit'), source.indexOf('const WAITING_TEXT'));
+  assert.match(body, /invoke\('getDispatchGrid',\s*\{\s*\}\)/);
+  assert.match(body, /if \(grid\?\.success === false\)/);
+  assert.match(body, /\.catch\(\(caught\) => \{\s*if \(live\) setError\(caught\?\.message \|\| 'Could not load spaces\.'\);\s*\}\)/);
+  assert.match(body, /if \(error\) return <div className="rb flag error">\{error\}<\/div>;/);
+});
+
+test('Manager VisitRow resets AssignBar with key={picked.accountId} when switching picked technicians', () => {
+  const source = readFileSync(new URL('../static/hello-world/src/Manager.js', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('function VisitRow('), source.indexOf('function Skeleton('));
+  const bars = body.match(/<AssignBar\b[\s\S]*?\/>/g) || [];
+  assert.equal(bars.length, 1);
+  assert.match(bars[0], /\bkey=\{picked\.accountId\}/);
 });

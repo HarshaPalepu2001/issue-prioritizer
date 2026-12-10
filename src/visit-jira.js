@@ -18,6 +18,7 @@
 //   fieldtrip.refusals                 { count, entries } refused trip taps, newest 20
 
 import api, { route } from '@forge/api';
+import { requestJiraWithDeadline } from './lib/request.js';
 import { kvs } from '@forge/kvs';
 import { captureKey, visitFieldsToRead, visitSettingsKey, visitSpaceFor } from './field-visit-config.js';
 import { appendRefusal, createTripCapture, siteCoordinatesUpdate } from './lib/trip-capture.js';
@@ -38,7 +39,7 @@ const siteKey = (issueKey) => `visit:site:${issueKey}`;
 
 /** The visit with every field the trip rules read, or null when missing. */
 async function getVisitIssue(issueKey) {
-  const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}?fields=${TRIP_FIELDS}`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}?fields=${TRIP_FIELDS}`, {
     headers: { Accept: 'application/json' }
   });
   if (response.status === 404) return null;
@@ -53,7 +54,7 @@ async function getVisitIssue(issueKey) {
  */
 export async function updateVisitFields(issueKey, fields) {
   const send = (override) =>
-    api.asApp().requestJira(
+    requestJiraWithDeadline(api.asApp(),
       override
         ? route`/rest/api/3/issue/${issueKey}?overrideScreenSecurity=true`
         : route`/rest/api/3/issue/${issueKey}`,
@@ -83,7 +84,7 @@ export async function updateVisitFields(issueKey, fields) {
  * the error carries Jira's first message as `userMessage` for the phone.
  */
 async function transitionAsApp(issueKey, transitionId) {
-  const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/transitions`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}/transitions`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify({ transition: { id: String(transitionId) } })
@@ -107,7 +108,7 @@ async function transitionAsApp(issueKey, transitionId) {
 }
 
 async function getProperty(issueKey, propertyKey) {
-  const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`, {
     headers: { Accept: 'application/json' }
   });
   if (response.status === 404) return null;
@@ -116,7 +117,7 @@ async function getProperty(issueKey, propertyKey) {
 }
 
 async function setProperty(issueKey, propertyKey, value) {
-  const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`, {
     method: 'PUT',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(value)
@@ -183,7 +184,7 @@ async function getRoute(from, to) {
 async function getHistories(issueKey) {
   const histories = [];
   for (let startAt = 0; ; ) {
-    const response = await api.asApp().requestJira(
+    const response = await requestJiraWithDeadline(api.asApp(),
       route`/rest/api/3/issue/${issueKey}/changelog?startAt=${startAt}&maxResults=100`,
       { headers: { Accept: 'application/json' } }
     );
@@ -243,7 +244,7 @@ export async function stampAssignment(event) {
       assignment
     });
     if (restore !== undefined) {
-      const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/assignee`, {
+      const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}/assignee`, {
         method: 'PUT',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ accountId: restore })

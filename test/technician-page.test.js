@@ -62,3 +62,16 @@ test('Distance has a Best trip / Round trip toggle and the round trip can save a
   const body = TECHNICIAN_PAGE_HTML.slice(1, -1);
   assert.ok(!body.includes('`') && !body.includes('${'));
 });
+
+test('start and end day copy reflects Decision 8 (live location only during a trip)', () => {
+  const startBox = /<div id="startBox"[\s\S]*?<\/div>/.exec(TECHNICIAN_PAGE_HTML);
+  assert.ok(startBox, '#startBox exists');
+  assert.match(startBox[0], /Marks you on duty for today\. Live location is shared only during a trip\./);
+
+  const endBox = /<div id="endBox"[\s\S]*?<\/div>/.exec(TECHNICIAN_PAGE_HTML);
+  assert.ok(endBox, '#endBox exists');
+  assert.match(endBox[0], /Marks you off duty for the day\./);
+
+  assert.doesNotMatch(TECHNICIAN_PAGE_HTML, /Shares your location while this page is open/);
+  assert.doesNotMatch(TECHNICIAN_PAGE_HTML, /Ending the day stops sharing your location/);
+});

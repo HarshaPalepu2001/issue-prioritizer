@@ -64,14 +64,27 @@ class FakeNode {
   // Markup children (like #dayBar's .fill) are not modelled: one stand-in
   // node per selector.
   querySelector(selector) {
+    const found = this.querySelectorAll(selector)[0];
+    if (found) return found;
+    if (/button|input|select|textarea|a\b/.test(selector)) return null;
     this.selected ||= new Map();
     if (!this.selected.has(selector)) this.selected.set(selector, new FakeNode('div'));
     return this.selected.get(selector);
   }
-  querySelectorAll() { return []; }
+  querySelectorAll(selector) {
+    const matches = (node) => selector.split(',').some((part) => {
+      const tag = /^([a-z]+)/i.exec(part.trim());
+      return tag ? node.tagName === tag[1] : part.includes('[tabindex]') && node.getAttribute('tabindex') !== null;
+    });
+    const found = [];
+    const visit = (node) => node.children.forEach((child) => { if (matches(child)) found.push(child); visit(child); });
+    visit(this);
+    return found;
+  }
   closest() { return null; }
-  contains() { return false; }
-  focus() {}
+  contains(node) { return this === node || this.children.some((child) => child.contains(node)); }
+  focus() { if (this.ownerDocument) this.ownerDocument.activeElement = this; }
+  click() { if (!this.disabled && this.onclick) this.onclick(); }
   blur() {}
   scrollIntoView() {}
   getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
@@ -99,36 +112,49 @@ function fakeStorage(initial = {}) {
  * `registered` calls and `send(message)`), and `settle()` to let pending
  * promise callbacks run.
  */
-export function openPage({ storage = {}, respond = () => new Promise(() => {}), path = '/x1/tok' } = {}) {
+export function openPage({ storage = {}, respond = () => new Promise(() => {}), path = '/x1/tok', native = null, geolocation = null, locks = null, fileReader = null } = {}) {
   const elements = new Map();
+  let document;
+  const makeNode = (tag, text) => { const node = new FakeNode(tag, text); node.ownerDocument = document; return node; };
   const byId = (id) => {
-    if (!elements.has(id)) elements.set(id, new FakeNode('div'));
+    if (!elements.has(id)) elements.set(id, makeNode('div'));
     return elements.get(id);
   };
   const body = new FakeNode('body');
-  const document = {
+  const documentListeners = {};
+  document = {
     hidden: false,
     body,
     activeElement: body,
     getElementById: byId,
-    createElement: (tag) => new FakeNode(tag),
-    createElementNS: (ns, tag) => new FakeNode(tag),
-    createTextNode: (text) => new FakeNode('#text', String(text)),
-    querySelectorAll: () => [],
-    addEventListener() {},
-    contains: () => true
+    createElement: (tag) => makeNode(tag),
+    createElementNS: (ns, tag) => makeNode(tag),
+    createTextNode: (text) => makeNode('#text', String(text)),
+    querySelectorAll: (selector) => selector.startsWith('#sheetContent') ? byId('sheetContent').querySelectorAll(selector.replaceAll('#sheetContent ', '')) : [],
+    addEventListener(type, callback) { (documentListeners[type] ||= []).push(callback); },
+    contains: (node) => body.contains(node)
   };
+  body.ownerDocument = document;
+  body.appendChild(byId('appContent'));
+  body.appendChild(byId('sheet'));
+  for (const id of TECHNICIAN_PAGE_HTML.matchAll(/id="([^"]+)"/g)) {
+    if (['appContent', 'sheet'].includes(id[1])) continue;
+    (id[1].startsWith('sheet') ? byId('sheet') : byId('appContent')).appendChild(byId(id[1]));
+  }
 
   const localStorage = fakeStorage(storage);
   const sessionStorage = fakeStorage();
   const requests = [];
   const fetch = (url, init = {}) => {
-    requests.push({ url, method: init.method || 'GET', headers: init.headers || {} });
-    return Promise.resolve(respond(url, init)).then(({ status = 200, body: data = {} } = {}) => ({
+    requests.push({ url, method: init.method || 'GET', headers: init.headers || {}, body: init.body || null, signal: init.signal });
+    const reply = Promise.resolve(respond(url, init)).then(({ status = 200, body: data = {}, headers = {} } = {}) => ({
       ok: status >= 200 && status < 300,
       status,
+      headers: { get: (name) => headers[name] ?? headers[name.toLowerCase()] ?? null },
       json: () => Promise.resolve(data)
     }));
+    if (!init.signal) return reply;
+    return Promise.race([reply, new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })), { once: true }))]);
   };
 
   const messageListeners = [];
@@ -152,19 +178,32 @@ export function openPage({ storage = {}, respond = () => new Promise(() => {}), 
     reload() { this.reloaded += 1; }
   };
 
+  const nativeCalls = [];
+  const nativeBridge = native ? {
+    postMessage(raw) {
+      const request = JSON.parse(raw); nativeCalls.push(request);
+      Promise.resolve(native(request.command, request.args || {})).then((result) => {
+        if (nativeBridge.onmessage) nativeBridge.onmessage({ data: JSON.stringify({ id: request.id, result }) });
+      }).catch((error) => { if (nativeBridge.onmessage) nativeBridge.onmessage({ data: JSON.stringify({ id: request.id, error: error.message }) }); });
+    }
+  } : null;
+  const timers = new Map();
+  let timerSequence = 0;
   const globals = {
-    window: { requestAnimationFrame: (callback) => callback() },
+    window: { requestAnimationFrame: (callback) => callback(), ...(nativeBridge ? { FieldTripNative: nativeBridge } : {}) },
     document,
     location,
     history: { replaceState() {} },
-    navigator: { serviceWorker },
+    navigator: { serviceWorker, ...(geolocation ? { geolocation } : {}), ...(locks ? { locks } : {}) },
     localStorage,
     sessionStorage,
     fetch,
+    AbortController,
+    ...(fileReader ? { FileReader: fileReader } : {}),
     crypto: { getRandomValues: (array) => array },
     setInterval: () => 0,
-    setTimeout: () => 0,
-    clearTimeout() {},
+    setTimeout: (callback, delay = 0) => { const id = ++timerSequence; timers.set(id, { callback, delay }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
     clearInterval() {}
   };
 
@@ -172,10 +211,20 @@ export function openPage({ storage = {}, respond = () => new Promise(() => {}), 
 
   return {
     requests,
+    nativeCalls,
     byId,
     localStorage,
     location,
     serviceWorker,
+    document,
+    keydown(key, shiftKey = false) {
+      const event = { key, shiftKey, prevented: false, preventDefault() { this.prevented = true; } };
+      (documentListeners.keydown || []).forEach((listener) => listener(event));
+      return event;
+    },
+    runTimers(delay) {
+      for (const [id, timer] of [...timers]) if (timer.delay === delay) { timers.delete(id); timer.callback(); }
+    },
     settle: () => new Promise((resolve) => setImmediate(resolve))
   };
 }

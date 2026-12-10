@@ -26,6 +26,7 @@
 
 import api from '@forge/api';
 import { kvs } from '@forge/kvs';
+import { requestWithDeadline } from './lib/request.js';
 import { GEOCODING_BATCH_SIZE, GEOCODING_COUNTRY } from './config.js';
 import { geocodeWithOla } from './ola-maps.js';
 import {
@@ -69,7 +70,7 @@ async function geocodeWithGeoapify(address) {
   }
   url.searchParams.set('apiKey', apiKey);
 
-  const response = await api.fetch(url.toString());
+  const response = await requestWithDeadline(api.fetch.bind(api), url.toString());
 
   if (!response.ok) {
     throw new Error(`Geoapify returned ${response.status}: ${await response.text()}`);
@@ -185,8 +186,9 @@ export async function geocodePending(locatedTickets, batchSize = GEOCODING_BATCH
           : { issueKey: ticket.key, success: false, message: updated.locationStatus }
       );
     } catch (error) {
-      console.error(`Geocoding failed for ${ticket.key}:`, error);
+      console.error(`Geocoding failed for ${ticket.key}:`, error?.message || error);
       results.push({ issueKey: ticket.key, success: false, message: error.message });
+      if (error?.code === 'UPSTREAM_TIMEOUT') break;
     }
   }
 

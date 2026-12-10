@@ -494,7 +494,7 @@ function VisitRow({ row, now, reachKm, people, picked, expanded, bulkNote, disab
       {open && (
         <tr className="assign-row">
           <td colSpan={ON_ROW + 3}>
-            <AssignBar row={row} pick={picked} onAssigned={onAssigned} onCancel={onCancel} />
+            <AssignBar key={picked.accountId} row={row} pick={picked} onAssigned={onAssigned} onCancel={onCancel} />
           </td>
         </tr>
       )}

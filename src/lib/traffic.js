@@ -207,10 +207,28 @@ export function trafficScale(profile, now, settings) {
   const current = profile?.slots ? profile : emptyProfile();
   const unit = curveScale(current);
   const paceNow = paceAt(current, now, settings, unit);
+  // A planning invocation repeatedly visits the same calendar slots while
+  // searching routes. Cache only minutes whose exact model inputs are
+  // constant throughout. Historical time zones can have second offsets:
+  // those minutes keep using paceAt instead of rounding their boundaries.
+  // This cache never outlives the profile/road-planning snapshot.
+  const minutePaces = new Map();
+  const modelSlot = date => {
+    const { minute } = localTime(date, settings.timeZone);
+    const past = ((minute + 30) % 60) / 60;
+    const before = new Date(date.getTime() - past * HOUR_MS);
+    return `${minute}:${slotOf(before, settings.timeZone).key}:${slotOf(new Date(before.getTime() + HOUR_MS), settings.timeZone).key}`;
+  };
 
   return (minutesFromNow) => {
     if (!(minutesFromNow > 0)) return 1;
-    return paceAt(current, new Date(now.getTime() + minutesFromNow * 60000), settings, unit) / paceNow;
+    const at = new Date(now.getTime() + minutesFromNow * 60000);
+    const minute = Math.floor(at.getTime() / 60000);
+    if (!minutePaces.has(minute)) {
+      const first = new Date(minute * 60000), last = new Date((minute + 1) * 60000 - 1);
+      minutePaces.set(minute, modelSlot(first) === modelSlot(last) ? paceAt(current, at, settings, unit) : null);
+    }
+    return (minutePaces.get(minute) ?? paceAt(current, at, settings, unit)) / paceNow;
   };
 }
 

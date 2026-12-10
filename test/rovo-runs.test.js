@@ -27,6 +27,12 @@ test('latestRunKey is per manager, so a reload finds only your own run', () => {
   assert.notEqual(latestRunKey('acc-1'), latestRunKey('acc-2'));
 });
 
+test('latestRunKey keeps a visit run apart from the widget\'s space run', () => {
+  assert.equal(latestRunKey('acc-1', 'FV-23'), 'rovorun-latest:acc-1:FV-23');
+  assert.notEqual(latestRunKey('acc-1', 'FV-23'), latestRunKey('acc-1'));
+  assert.equal(latestRunKey('acc-1', null), 'rovorun-latest:acc-1');
+});
+
 test('savePicks bumps per-visit revision and monotonic timestamp, and readPicks returns both', async () => {
   const data = new Map();
   const pushed = [];

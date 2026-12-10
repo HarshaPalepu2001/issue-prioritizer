@@ -189,6 +189,40 @@ export function technicianStates(active, statuses) {
 }
 
 /**
+ * The Field Trip panel and a one-visit Rovo run plan for one visit only:
+ * `target` (the visit read by its key, or null when it is not there or can
+ * no longer be assigned) becomes the only row, whether it is waiting or
+ * already assigned (then the plan offers someone else), and leaves the
+ * assigned list so it does not make its own assignee busy.
+ */
+export function focusVisit(target, { waiting, assigned }) {
+  return {
+    waiting: target ? [target] : [],
+    assigned: (assigned || []).filter((ticket) => ticket.key !== target?.key)
+  };
+}
+
+/**
+ * Each technician's open visits, a fact shown next to their name (never
+ * blended into the order): visits assigned to them that are Assigned, En
+ * Route or In Progress. Map accountId → count; nobody with none is in it.
+ * `tickets` are the committed search's (gridQueries). Null when that read
+ * was cut short (`complete` false) or the space has no visit setup, so a
+ * count is never shown wrong.
+ */
+export function openVisitCounts(tickets, statuses, complete) {
+  if (!complete || !statuses) return null;
+  const open = new Set([statuses.assigned, statuses.enRoute, statuses.inProgress]);
+  const counts = new Map();
+  for (const ticket of tickets || []) {
+    const accountId = ticket?.assignee?.accountId;
+    if (!accountId || !open.has(String(ticket.statusId))) continue;
+    counts.set(accountId, (counts.get(accountId) || 0) + 1);
+  }
+  return counts;
+}
+
+/**
  * The point distances are measured to: the visit's Site Coordinates when the
  * app has written them, else the cached geocode of its address (unassigned
  * visits get Site Coordinates only once they have a technician). Null when
@@ -228,7 +262,7 @@ export const PLAN_SETTINGS = { shown: 8, onRow: 3, reachKm: 15, positionMaxAgeMi
 export function withFreshPositions(technicians, now = Date.now(), maxAgeMinutes = PLAN_SETTINGS.positionMaxAgeMinutes) {
   return (technicians || []).map((tech) => {
     const at = Date.parse(tech.recordedAt || '');
-    const fresh = isValidCoordinate(tech.latitude, tech.longitude) && Number.isFinite(at) && now - at <= maxAgeMinutes * 60000;
+    const fresh = isValidCoordinate(tech.latitude, tech.longitude) && Number.isFinite(at) && (tech.positionKind === 'site' || now - at <= maxAgeMinutes * 60000);
     return fresh
       ? { ...tech, seenAt: tech.recordedAt }
       : { ...tech, latitude: null, longitude: null, seenAt: null, stalePosition: isValidCoordinate(tech.latitude, tech.longitude) };
@@ -547,13 +581,16 @@ export function freeByRegion({ technicians = [], states = new Map(), assigned = 
  */
 export function planAssign({ statusId, statuses, transitions = [], rules = {}, issueFields = {} }) {
   const status = String(statusId);
-  if (status === statuses.assigned) return { mode: 'reassign' };
-  if (!statuses.open.includes(status)) {
+  const assigned = status === statuses.assigned;
+  if (!assigned && !statuses.open.includes(status)) {
     return { mode: 'blocked', error: 'The trip has started, so the technician can no longer change.' };
   }
 
+  // Open: "Assign technician". Assigned: the workflow's own transition back
+  // to Assigned ("Reassign technician", FV 10 Dec), with its screen and
+  // checks; a space whose workflow has none only changes the assignee.
   const transition = transitions.find((entry) => String(entry.toStatusId) === statuses.assigned);
-  if (!transition) return { mode: 'blocked', error: 'Jira does not let you assign this visit.' };
+  if (!transition) return assigned ? { mode: 'reassign' } : { mode: 'blocked', error: 'Jira does not let you assign this visit.' };
 
   const screen = describeScreenFields(transition.fields, rules[transition.id]?.requiredFields || [], issueFields);
   const empty = (field) => field.value === null || (Array.isArray(field.value) && field.value.length === 0);

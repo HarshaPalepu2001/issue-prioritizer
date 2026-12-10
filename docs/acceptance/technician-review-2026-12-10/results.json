@@ -1,0 +1,110 @@
+{
+  "measuredAt": "2026-12-10T18:24:50.835Z",
+  "environment": "v24.18.0",
+  "scope": "Controlled local fixtures; timings are not live Forge or device latency",
+  "probes": {
+    "roadMatrix": [
+      {
+        "order": "priority",
+        "requests": 6,
+        "pairs": 240
+      },
+      {
+        "order": "sla",
+        "requests": 6,
+        "pairs": 240
+      },
+      {
+        "order": "best",
+        "requests": 6,
+        "pairs": 240
+      },
+      {
+        "order": "priority",
+        "requests": 6,
+        "pairs": 240
+      }
+    ],
+    "plannerCpu": [
+      {
+        "jobs": 5,
+        "ms": 2,
+        "trafficEvaluations": 340
+      },
+      {
+        "jobs": 10,
+        "ms": 199,
+        "trafficEvaluations": 46120
+      },
+      {
+        "jobs": 12,
+        "ms": 1199,
+        "trafficEvaluations": 270384
+      },
+      {
+        "jobs": 15,
+        "ms": 80,
+        "trafficEvaluations": 18870
+      }
+    ],
+    "reassignment": {
+      "freshAssignee": "new-technician",
+      "actor": "previous-technician",
+      "status": 200,
+      "writes": 1
+    },
+    "oauth429": {
+      "tokenReturned": null,
+      "deletedStoredTokens": true
+    },
+    "tripReadDuringMutation": {
+      "status": 409,
+      "code": "BUSY"
+    },
+    "interruptedLeaving": {
+      "endDayStatus": 200,
+      "signOutStatus": 200,
+      "sessionsDeleted": 1
+    },
+    "orderRace": {
+      "selected": "best (Distance)",
+      "overwrittenOrder": "priority",
+      "finalRequestedOrder": "priority"
+    },
+    "gpsGate": {
+      "jobRequestsWhileGpsPending": 2,
+      "newJobRequestsAfterSelectionBeforeGps": 0,
+      "gpsTimeoutMs": 20000,
+      "refreshDisabled": false
+    },
+    "buttonSmoke": [
+      {
+        "mode": "browser",
+        "passed": [
+          "Details",
+          "Open Add note",
+          "Submit Add note",
+          "Update status",
+          "Save status",
+          "Close"
+        ]
+      },
+      {
+        "mode": "native-bridge",
+        "passed": [
+          "Details",
+          "Open Add note",
+          "Submit Add note",
+          "Update status",
+          "Save status",
+          "Close"
+        ]
+      }
+    ],
+    "sheetRace": {
+      "currentSheet": "Add note",
+      "replacedByDelayedReply": "Save status for the earlier transition load"
+    }
+  },
+  "technicianApiSha256": "75d45cb0e85a322cf29489645916d70516504b11a73b944b4e1846c698d6afa2"
+}

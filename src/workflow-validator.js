@@ -4,6 +4,7 @@
 
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
+import { requestJiraWithDeadline, withRequestBudget } from './lib/request.js';
 import { APP_ACCOUNT_KEY, captureKey, visitFieldsToRead, visitSettingsKey } from './field-visit-config.js';
 import { createWorkflowValidator } from './lib/workflow-validator.js';
 
@@ -23,7 +24,7 @@ async function readJson(response, what) {
  * whoever runs the transition.
  */
 async function getIssue(issueKey) {
-  const response = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}?fields=${FIELDS}`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}?fields=${FIELDS}`, {
     headers: { Accept: 'application/json' },
   });
   return readJson(response, 'Reading the issue');
@@ -57,7 +58,7 @@ async function getAppAccountId() {
     return stored;
   }
 
-  const response = await api.asApp().requestJira(route`/rest/api/3/myself`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/myself`, {
     headers: { Accept: 'application/json' },
   });
   const me = await readJson(response, 'Reading the app account');
@@ -74,7 +75,7 @@ async function getAppAccountId() {
  * The API still needs the experimental opt-in header.
  */
 async function getForms(issueKey) {
-  const response = await api.asApp().requestJira(route`/forms/issue/${issueKey}/form`, {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/forms/issue/${issueKey}/form`, {
     headers: { Accept: 'application/json', 'X-ExperimentalApi': 'opt-in' },
   });
   // An issue with no forms can answer 404: that just means "no checklist".
@@ -88,8 +89,7 @@ const log = {
   error: (message, data) => console.error(message, JSON.stringify(data)),
 };
 
-/** Forge entry point (manifest: function `workflow-validator-fn`). */
-export const validateVisit = createWorkflowValidator({
+const validate = createWorkflowValidator({
   getIssue,
   getCapture,
   getSettings,
@@ -98,3 +98,6 @@ export const validateVisit = createWorkflowValidator({
   now: () => Date.now(),
   log,
 });
+
+/** Forge entry point (manifest: function `workflow-validator-fn`). */
+export const validateVisit = (event) => withRequestBudget(() => validate(event), { timeoutMs: 20000 });

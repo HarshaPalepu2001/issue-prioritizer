@@ -123,6 +123,20 @@ export function committedJobs(jobs, currentKey = null) {
   ];
 }
 
+/** Authoritative job facts before GPS/road planning. Distance orders keep a
+ * stable chronological list while the UI explicitly says planning is pending;
+ * they never run a substitute route search or invent travel measurements. */
+export function factsForJobs(jobs, order, currentKey = null, now = new Date()) {
+  const chosen = jobOrderFor(order) || DEFAULT_JOB_ORDER;
+  const leading = committedJobs(jobs, currentKey);
+  const keys = new Set(leading.map(job => job.key));
+  const rest = jobs.filter(job => !keys.has(job.key));
+  const ordered = SORT_CHAINS[chosen] ? sortBy(rest, SORT_CHAINS[chosen], now) : oldestFirst(byKey(rest));
+  return [...leading, ...ordered].map(job => ({ ...job,
+    distanceKm: null, travelMinutes: null, etaMinutes: null, byRoad: null
+  }));
+}
+
 /**
  * Plan a technician's open jobs in the chosen order.
  *

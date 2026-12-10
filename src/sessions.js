@@ -33,9 +33,13 @@
 
 import { randomUUID } from 'node:crypto';
 import { kvs, WhereConditions } from '@forge/kvs';
+import api, { route } from '@forge/api';
+import { requestJiraWithDeadline } from './lib/request.js';
 import { createToken, hashToken } from './lib/tokens.js';
 import { SESSION_TTL_DAYS, TRAFFIC_SETTINGS, TRAIL_RETENTION_DAYS } from './config.js';
 import { addDone, combineStatus } from './lib/technician-status.js';
+import { tripView, positionForIssue } from './lib/mobile-trips.js';
+import { spaceById } from './spaces.js';
 
 // "Today" for jobs done today is the day where the technicians work.
 const TIME_ZONE = TRAFFIC_SETTINGS.timeZone;
@@ -81,10 +85,10 @@ export async function getSession(token) {
 
   // checkedAt starts at sign-in and moves forward with each successful check.
   if (Number.isFinite(check?.checkedAt) && !(check.checkedAt < session.checkedAt)) {
-    return { ...session, checkedAt: check.checkedAt };
+    return { ...session, checkedAt: check.checkedAt, trackingDeviceId: session.nativeDeviceId || `browser-${hashToken(token)}` };
   }
 
-  return session;
+  return { ...session, trackingDeviceId: session.nativeDeviceId || `browser-${hashToken(token)}` };
 }
 
 /** Record that Atlassian just confirmed this session's access. */
@@ -108,6 +112,18 @@ export async function deleteSession(token) {
   await Promise.all([kvs.delete(`session:${hash}`), kvs.delete(`sessioncheck:${hash}`)]);
 }
 
+/** Bind a mobile session to a secret held only in this installation's
+ * Keystore. Reading/copying a public device ID cannot reproduce it. */
+export async function bindNativeSession(token, installationSecret) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(installationSecret || '')) throw new Error('Invalid Android installation proof.');
+  const session = await getSession(token);
+  if (!session) throw new Error('Mobile sign-in expired.');
+  const nativeDeviceId = hashToken(installationSecret);
+  await kvs.set(`session:${hashToken(token)}`, { ...session, nativeDeviceId },
+    { ttl: { value: Math.max(1, Math.ceil((session.expiresAt - Date.now()) / 1000)), unit: 'SECONDS' } });
+  return nativeDeviceId;
+}
+
 const STATUS_TTL = { ttl: { value: STATUS_TTL_DAYS, unit: 'DAYS' } };
 
 /** Whether the technician is on duty, read fresh. Null when never set. */
@@ -115,19 +131,35 @@ export async function getDuty(accountId) {
   return (await kvs.get(`techduty:${accountId}`)) || null;
 }
 
+const defaultStatusDeps = {
+  readDuty: getDuty,
+  readPosition: (accountId) => kvs.get(`techpos:${accountId}`),
+  readJobs: (accountId) => kvs.get(`techloc:${accountId}`),
+  readNativeTrip: (accountId) => kvs.get(`mobiletrip:${accountId}`),
+  readAll,
+  authorize: authorizedNativePositions
+};
+
 /** Current status of one technician (duty, live position, job progress). */
-export async function getTechnicianStatus(accountId) {
-  const [duty, position, jobs] = await Promise.all([
-    getDuty(accountId),
-    kvs.get(`techpos:${accountId}`),
-    kvs.get(`techloc:${accountId}`)
+export async function getTechnicianStatus(accountId, deps = defaultStatusDeps) {
+  const {
+    readDuty = defaultStatusDeps.readDuty,
+    readPosition = defaultStatusDeps.readPosition,
+    readJobs = defaultStatusDeps.readJobs,
+    readNativeTrip = defaultStatusDeps.readNativeTrip
+  } = deps || defaultStatusDeps;
+  const [duty, position, jobs, nativeTrip] = await Promise.all([
+    readDuty(accountId),
+    readPosition(accountId),
+    readJobs(accountId),
+    readNativeTrip(accountId)
   ]);
 
   return combineStatus({
     accountId,
     displayName: duty?.displayName || jobs?.displayName || null,
     duty,
-    position,
+    position: nativeTrip ? nativePosition(nativeTrip) : position,
     jobs,
     timeZone: TIME_ZONE
   });
@@ -246,25 +278,80 @@ async function readAll(prefix) {
 }
 
 /** Status of every technician who has used the app (most recently seen first). */
-export async function listTechnicianLocations() {
-  const [duties, positions, jobs] = await Promise.all([
-    readAll('techduty:'),
-    readAll('techpos:'),
-    readAll('techloc:')
+export async function listTechnicianLocations({ projectId = null } = {}, deps = defaultStatusDeps) {
+  const {
+    readAll: readAllRecords = defaultStatusDeps.readAll,
+    authorize = defaultStatusDeps.authorize
+  } = deps || defaultStatusDeps;
+  const [duties, positions, jobs, nativeTrips] = await Promise.all([
+    readAllRecords('techduty:'),
+    readAllRecords('techpos:'),
+    readAllRecords('techloc:'),
+    readAllRecords('mobiletrip:')
   ]);
 
-  const accountIds = new Set([...duties.keys(), ...jobs.keys()]);
+  const authorized = await authorize(nativeTrips, projectId);
+  const accountIds = new Set([...duties.keys(), ...jobs.keys(), ...authorized.keys()]);
 
   return [...accountIds]
     .map((accountId) =>
       combineStatus({
         accountId,
-        displayName: duties.get(accountId)?.displayName || jobs.get(accountId)?.displayName || null,
+        displayName:
+          duties.get(accountId)?.displayName ||
+          jobs.get(accountId)?.displayName ||
+          authorized.get(accountId)?.displayName ||
+          null,
         duty: duties.get(accountId),
-        position: positions.get(accountId),
+        position: nativeTrips.has(accountId)
+          ? authorized.get(accountId)?.position || null
+          : positions.get(accountId),
         jobs: jobs.get(accountId),
         timeZone: TIME_ZONE
       })
     )
     .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
+}
+
+// Native trip state takes precedence even when ended/stale: falling back
+// to a browser point would incorrectly label that old stream as live.
+function nativePosition(trip) {
+  const view = tripView(trip);
+  if (view?.fresh) return { ...view.latest, receivedAt: view.latest.recordedAt, kind: 'gps' };
+  return view?.phase === 'ended' && view.endCapture?.site
+    ? { ...view.endCapture.site, accuracy: null, recordedAt: view.endedAt, receivedAt: view.endedAt, kind: 'site' } : null;
+}
+
+async function authorizedNativePositions(trips, projectId) {
+  const positions = new Map();
+  const space = spaceById(projectId);
+  if (!space) return positions;
+  const relevant = [...trips.values()].filter((trip) => trip && String(trip.projectId) === String(projectId) && ['active', 'ended'].includes(trip.phase));
+  if (!relevant.length) return positions;
+  const permission = await requestJiraWithDeadline(
+    api.asUser(),
+    route`/rest/api/3/mypermissions?projectId=${String(projectId)}&permissions=BROWSE_PROJECTS,ASSIGN_ISSUES`
+  );
+  const checks = permission.ok ? (await permission.json()).permissions : {};
+  if (!checks?.BROWSE_PROJECTS?.havePermission || !checks?.ASSIGN_ISSUES?.havePermission) return positions;
+  // Search as this viewer in bounded batches: issue security filters rows
+  // before their positions can influence a map or nearest-tech suggestion.
+  for (let offset = 0; offset < relevant.length; offset += 50) {
+    const batch = relevant.slice(offset, offset + 50);
+    const keys = [...new Set(batch.map((trip) => trip.issueKey).filter((key) => /^[A-Z][A-Z0-9_]*-\d+$/.test(key)))];
+    if (!keys.length) continue;
+    const response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jql: `key IN (${keys.join(',')})`, fields: ['project', 'assignee', 'status'], maxResults: 50 })
+    });
+    if (!response.ok) continue;
+    const visible = new Map(((await response.json()).issues || []).map((issue) => [issue.key, issue]));
+    for (const trip of batch) {
+      const issue = visible.get(trip.issueKey);
+      const position = positionForIssue(trip, issue, { projectId, canManage: true, enRouteStatus: space.visit?.trips?.start?.toStatus });
+      if (position) positions.set(trip.accountId, { position, displayName: issue?.fields?.assignee?.displayName || null });
+    }
+  }
+  return positions;
 }

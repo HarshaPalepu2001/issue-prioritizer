@@ -47,6 +47,7 @@ Statuses: Open (1) → Assigned (10842) → En Route (10893) → In Progress (10
 | Transition (id) | From → To | Who may run it | Native checks in place | Field Trip app check |
 | --- | --- | --- | --- | --- |
 | Assign technician (11) | Open → Assigned | Anyone the space allows | Assignee + Visit Region required; screen "FV: Assign Technician" (12950) | — (the app stamps time/dispatcher on every assignee change, FT-P1) |
+| Reassign technician (71) | Assigned → Assigned | Anyone the space allows | Added 10 Dec (FV workflow v14). Copy of 11: screen 12950, Assignee + Visit Region required, Dispatched By post function. The app uses it for every reassign before Start trip | — (same stamps as 11) |
 | Start trip (21) | Assigned → En Route | Assignee, or the app (role atlassian-addons-project-access, id 10003) | Trip Start Coordinates (13672) + Trip Started At (13645) required | FT-V1 genuinely on route |
 | End trip (31) | En Route → In Progress | Assignee, or the app | Trip End Coordinates (13673) + Trip Ended At (13650) required | FT-V5 within 50 m |
 | Complete visit (41) | In Progress → Visit Complete | Assignee only | Work Summary, Customer Sign-off Name, Customer Signed Off, Revisit Required required; native "forms submitted"; screen "FV: Complete Visit" (12951) | FT-V2 proof complete |

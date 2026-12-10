@@ -172,7 +172,8 @@ export function appendRefusal(list, entry, max = MAX_REFUSALS) {
 export function forensicRecord(capture, device = {}) {
   const number = (value) => (Number.isFinite(value) ? value : null);
   return {
-    source: 'web',
+    source: device.captureSource === 'android' ? 'android' : 'web',
+    ...(device.trackingTripId ? { trackingTripId: device.trackingTripId } : {}),
     action: capture.action,
     accountId: capture.accountId,
     capturedAt: new Date(capture.capturedAt).toISOString(),

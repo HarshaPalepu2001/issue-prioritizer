@@ -12,6 +12,7 @@
 // Storage key: workflow:rules:<projectId>:<issueTypeId>  (10 min TTL)
 
 import api, { route } from '@forge/api';
+import { requestJiraWithDeadline } from './lib/request.js';
 import { kvs } from '@forge/kvs';
 import { workflowRulesFrom } from './lib/transition-screen.js';
 
@@ -33,7 +34,7 @@ export async function getTransitionRules(projectId, issueTypeId) {
     const cached = await kvs.get(key);
     if (cached) return cached;
 
-    const response = await api.asApp().requestJira(route`/rest/api/3/workflows`, {
+    const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/workflows`, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ projectAndIssueTypes: [{ projectId: String(projectId), issueTypeId: String(issueTypeId) }] })

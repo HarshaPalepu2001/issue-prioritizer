@@ -19,14 +19,17 @@
 // icons), so the page feels like part of Jira.
 //
 // Keeping load low:
-//   - GPS fixes are thinned on the phone (a point every 30 m or 2 minutes)
-//     and sent in batches: every 2 minutes while moving, every 10 minutes
-//     while standing still. Unsent points survive being offline.
+//   - Trip fixes are sampled about every 10 seconds and uploaded about
+//     every 15 seconds. Browser sharing requires the page to stay active;
+//     the Android service continues in the background. No duty-based watch.
 //   - The job list is only re-fetched when an upload's reply says it changed,
 //     after the technician changes a job, or when they press Refresh.
 //
 // Written with String.raw so regular expressions keep their backslashes.
-// The script must not contain backticks or "${".
+// The foreground trip client below is interpolated from trusted source code;
+// Jira data is never interpolated into this HTML.
+
+import { BROWSER_TRIP_CLIENT_JS } from './lib/browser-trip-client.js';
 
 export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 <html lang="en">
@@ -307,7 +310,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 </style>
 </head>
 <body>
-<div class="wrap">
+<div id="appContent" class="wrap">
   <header id="dutyLine" class="duty-line">
     <span class="state"><span class="dot" aria-hidden="true"></span><span id="dutyText">Field jobs</span></span>
     <span id="dutyMeta" class="num"></span>
@@ -317,6 +320,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     <button id="signOut" class="btn subtle hidden" type="button">Sign out</button>
   </header>
 
+  <section id="nativeTrip" class="notice hidden" role="status" aria-live="polite"></section>
   <main>
     <div id="banner" class="flag hidden" role="status" aria-live="polite"></div>
 
@@ -338,7 +342,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         <p id="captionLate" class="caption-late" role="status"></p>
         <div id="startBox" class="start hidden">
           <button id="startDay" class="btn primary wide" type="button">Start my day</button>
-          <p>Shares your location while this page is open, and plans your route from where you are.</p>
+          <p>Marks you on duty for today. Live location is shared only during a trip.</p>
         </div>
       </div>
 
@@ -355,14 +359,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       <ol id="jobs" class="children" aria-labelledby="jobsHeading"><li class="empty">Loading your jobs…</li></ol>
 
       <div id="endBox" class="end hidden">
-        <p>Ending the day stops sharing your location.</p>
+        <p>Marks you off duty for the day.</p>
         <button id="endDay" class="btn" type="button">End my day</button>
       </div>
     </section>
   </main>
 </div>
 
-<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1">
   <div class="sheet-body">
     <div class="grip" aria-hidden="true"></div>
     <div id="sheetHead" class="sheet-head"></div>
@@ -403,10 +407,36 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     day: 'fs_saved_day'
   };
 
+  var createBrowserTripClient = (${BROWSER_TRIP_CLIENT_JS});
+  var browserTrips = null;
+  window.__fieldTripWrapperVersion = 1;
+  var nativeBridge = window.FieldTripNative || null;
+  var nativeSignedIn = false;
+  var nativeTripLoaded = false;
+  var nativeSequence = 0;
+  var nativeRequests = {};
+  if (nativeBridge) nativeBridge.onmessage = function (event) {
+    var reply;
+    try { reply = JSON.parse(event.data); } catch (e) { return; }
+    var pending = nativeRequests[reply.id];
+    if (!pending) return;
+    delete nativeRequests[reply.id];
+    clearTimeout(pending.timer);
+    if (reply.error) pending.reject(new Error(reply.error)); else pending.resolve(reply.result || {});
+  };
+  function nativeCall(command, args) {
+    return new Promise(function (resolve, reject) {
+      var id = 'native-' + (++nativeSequence);
+      var timer = setTimeout(function () { delete nativeRequests[id]; reject(new Error('The app is still checking this action. Refresh before trying again.')); }, 90000);
+      nativeRequests[id] = { resolve: resolve, reject: reject, timer: timer };
+      nativeBridge.postMessage(JSON.stringify({ id: id, command: command, args: args || {} }));
+    });
+  }
+
   var base = location.origin + location.pathname.replace(/\/+$/, '');
 
   var state = {
-    token: null, me: null, onDuty: false, jobs: [], done: [], version: null, plannedAt: null,
+    nativeTrip: null, nativeWarning: '', token: null, me: null, onDuty: false, jobs: [], done: [], version: null, plannedAt: null,
     onSiteMinutes: null, arrivedAt: null, loaded: false, barDrawn: false,
     order: 'best', tripMode: 'best', orders: [], trip: null, places: [], roundTrip: null,
     watchId: null, lastFix: null, lastKept: null, moving: false,
@@ -418,6 +448,22 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     // technician picked an order since the page opened.
     savedAt: null, staleNote: '', fresh: false, meConfirmed: false, orderChosen: false
   };
+
+  var sessionGeneration = 0;
+  var sheetGeneration = 0;
+  function sessionMatches(generation) { return generation === sessionGeneration && Boolean(state.token); }
+  function sheetMatches(generation) { return generation === sheetGeneration && state.sheetOpen && Boolean(state.token); }
+  function staleReply() { var error = new Error('This action belongs to an earlier screen.'); error.stale = true; return error; }
+
+  function tripCall(command, args) {
+    if (nativeBridge) return nativeCall(command, args);
+    if (!browserTrips) return Promise.reject(new Error('Wait for your jobs to finish loading, then try again.'));
+    if (command === 'tripStatus') return browserTrips.status(args && args.reconcile);
+    if (command === 'tripStart') return browserTrips.start(args.issueKey);
+    if (command === 'tripEnd') return browserTrips.end();
+    if (command === 'tripResume') return browserTrips.resume();
+    return Promise.reject(new Error('This trip action is unavailable.'));
+  }
 
   // ── Small helpers ─────────────────────────────────────────────────────
   function $(id) { return document.getElementById(id); }
@@ -569,28 +615,61 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // ── API ───────────────────────────────────────────────────────────────
   function api(method, path, body, options) {
+    var session = sessionGeneration;
+    function checkSession() { if (!sessionMatches(session)) throw staleReply(); }
+    function result(status, data) {
+      checkSession();
+      if (status === 401 && (nativeBridge || data.signIn)) {
+        signedOutLocally(data.error || 'Please sign in again.');
+        throw new Error(data.error || 'Please sign in again.');
+      }
+      if (status < 200 || status >= 300) {
+        var message = data.error || 'The action could not be completed (' + status + ').';
+        var retrySeconds = data.retryAfterSeconds || data.retryAfter;
+        if (retrySeconds > 0) message += ' Try again in ' + Math.ceil(retrySeconds) + ' seconds.';
+        var failure = new Error(message); failure.data = data; failure.status = status;
+        throw failure;
+      }
+      return data;
+    }
+    if (nativeBridge) return nativeCall('api', { method: method, path: path, body: body || null }).then(function (response) {
+      return result(response.status, response.body || {});
+    });
     var headers = { Authorization: 'Bearer ' + state.token };
     if (body) headers['Content-Type'] = 'application/json';
-
-    return fetch(base + path, {
-      method: method,
-      headers: headers,
-      body: body ? JSON.stringify(body) : undefined,
-      keepalive: Boolean(options && options.keepalive),
-      cache: 'no-store'
-    }).then(function (response) {
-      return response.json().catch(function () { return {}; }).then(function (data) {
-        if (response.status === 401 && data.signIn) {
-          signedOutLocally(data.error || 'Please sign in again.');
-          throw new Error(data.error || 'Please sign in again.');
-        }
-        if (!response.ok) {
-          var failure = new Error(data.error || 'Something went wrong (' + response.status + ').');
-          failure.data = data;
-          throw failure;
-        }
-        return data;
+    var controller = new AbortController();
+    var timer;
+    var deadline = new Promise(function (resolve, reject) {
+      timer = setTimeout(function () {
+        controller.abort();
+        var failure = new Error('The request timed out. Refresh to check the latest state before trying again.');
+        failure.timeout = true; reject(failure);
+      }, 30000);
+    });
+    function attempt(retried) {
+      checkSession();
+      return fetch(base + path, { method: method, headers: headers,
+        body: body ? JSON.stringify(body) : undefined, keepalive: Boolean(options && options.keepalive),
+        cache: 'no-store', signal: controller.signal
+      }).then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          checkSession();
+          var raw = response.headers && response.headers.get('Retry-After');
+          var delay = raw == null ? Number(data.retryAfterSeconds || data.retryAfter || 0) * 1000
+            : /^[0-9]+(?:[.][0-9]+)?$/.test(raw) ? Number(raw) * 1000 : Math.max(0, Date.parse(raw) - Date.now());
+          if (Number.isFinite(delay) && delay > 0) data.retryAfterSeconds = Math.ceil(delay / 1000);
+          if (method === 'GET' && !retried && [429, 502, 503, 504].indexOf(response.status) !== -1 && Number.isFinite(delay) && delay <= 2000) {
+            return (delay > 0 ? new Promise(function (resolve) { setTimeout(resolve, delay); }) : Promise.resolve()).then(function () {
+              if (controller.signal.aborted) throw staleReply();
+              return attempt(true);
+            });
+          }
+          return result(response.status, data);
+        });
       });
+    }
+    return Promise.race([attempt(false), deadline]).then(function (data) { clearTimeout(timer); return data; }, function (error) {
+      clearTimeout(timer); throw error;
     });
   }
 
@@ -627,6 +706,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     write(sessionStorage, STORE.nonce, null);
 
     if (token && nonce && expected && nonce === expected) {
+      if (read(localStorage, STORE.session) !== token) write(localStorage, STORE.day, null);
       write(localStorage, STORE.session, token);
     } else if (token) {
       banner('error', SIGN_IN_ERRORS.mismatch);
@@ -634,12 +714,16 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function startSignIn() {
+    if (nativeBridge) { nativeCall('signIn').catch(function (error) { banner('error', error.message); }); return; }
+
     var nonce = randomId();
     write(sessionStorage, STORE.nonce, nonce);
     location.href = base + '/auth/start?n=' + encodeURIComponent(nonce);
   }
 
   function signedOutLocally(message) {
+    sessionGeneration += 1; jobsRequestSeq += 1; planningFixPromise = null; closeSheet();
+    if (nativeBridge) { nativeSignedIn = false; state.nativeTrip = null; renderNativeTrip(); }
     stopTracking();
     state.token = null;
     state.me = null;
@@ -654,28 +738,64 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     show($('savePlace'), false);
     show($('signedOut'), true);
     $('who').textContent = '';
+    $('signOut').disabled = false;
+    $('refresh').disabled = false;
     renderDuty();
     if (message) banner('warn', message);
   }
 
+  function tripBlocksLeaving() {
+    if (!nativeBridge && !browserTrips) return false;
+    if (!nativeTripLoaded) {
+      banner('warn', 'Wait for your trip to finish loading, then try again.');
+      return true;
+    }
+    if (state.nativeTrip && ['active', 'starting', 'ending', 'interrupted'].indexOf(state.nativeTrip.phase) !== -1) {
+      banner('warn', 'End your trip before ending your day or signing out.');
+      return true;
+    }
+    return false;
+  }
+
   function signOut() {
+    if (tripBlocksLeaving() || $('signOut').disabled) return;
+    sessionGeneration += 1; jobsRequestSeq += 1; planningFixPromise = null; closeSheet();
+    manualRefreshPromise = null;
+    $('refresh').disabled = false;
+    $('signOut').disabled = true;
+    if (nativeBridge) {
+      nativeCall('signOut').then(function () { nativeSignedIn = false; state.nativeTrip = null; signedOutLocally(''); renderNativeTrip(); })
+        .catch(function (error) { $('signOut').disabled = false; banner('error', error.message); });
+      return;
+    }
+
+    if (browserTrips) {
+      api('POST', '/api/day/end', {}).then(function () { return api('POST', '/api/signout', {}); }).then(function () { browserTrips.stop(); browserTrips = null; signedOutLocally(''); }).catch(function (error) { $('signOut').disabled = false; banner('error', error.message); });
+      return;
+    }
     var finish = function () {
-      api('POST', '/api/signout', {}).catch(function () {}).then(function () {
+      api('POST', '/api/signout', {}).then(function () {
         signedOutLocally('');
         banner('ok', 'You are signed out.', 4000);
+      }).catch(function (error) {
+        $('signOut').disabled = false;
+        banner('error', error.message);
       });
     };
-    if (state.onDuty) endDay().then(finish, finish); else finish();
+    if (state.onDuty) endDay().then(function (ended) {
+      if (ended === false) $('signOut').disabled = false; else finish();
+    }); else finish();
   }
 
   // ── Start ─────────────────────────────────────────────────────────────
   function start() {
-    readSignInResult();
-    state.token = read(localStorage, STORE.session);
+    if (!nativeBridge) readSignInResult();
+    state.token = nativeBridge ? (nativeSignedIn ? 'native-session' : null) : read(localStorage, STORE.session);
     state.activeKey = read(localStorage, STORE.active);
     try { state.pending = JSON.parse(read(localStorage, STORE.pending) || '[]'); } catch (e) { state.pending = []; }
     $('refresh').appendChild(icon('refresh'));
-    keepPageOnPhone();
+    if (!nativeBridge) keepPageOnPhone();
+    if (nativeBridge && nativeSignedIn) refreshNativeTrip();
 
     if (!state.token) {
       show($('signedOut'), true);
@@ -688,10 +808,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     var saved = readSavedDay();
     if (saved) showSavedDay(saved);
 
+    var session = sessionGeneration;
     // Who I am and my jobs are asked for together: neither needs the other.
     loadJobs(false, true);
     api('GET', '/api/me').then(function (me) {
-      takeMe(me);
+      if (!sessionMatches(session)) return;
+      takeMe(me, true);
       state.meConfirmed = true;
       saveDay('me', me);
 
@@ -703,6 +825,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       renderDuty();
       renderAll();
     }).catch(function (error) {
+      if (!sessionMatches(session)) return;
       // With a saved list on screen, the job list's own failure says it.
       if (state.token && !state.savedAt) banner('error', error.message);
     });
@@ -710,8 +833,28 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // Who the technician is and how they order their jobs: from /api/me, or
   // from the copy saved on this phone.
-  function takeMe(me) {
+  function takeMe(me, confirmed) {
     state.me = me;
+    if (confirmed && !nativeBridge && !browserTrips && me.trackingDeviceId && me.accountId) {
+      var sessionToken = state.token;
+      browserTrips = createBrowserTripClient({ request: api, storage: localStorage, geolocation: navigator.geolocation,
+        accountId: me.accountId, deviceId: me.trackingDeviceId, id: randomId,
+        setInterval: function (fn, ms) { return setInterval(fn, ms); },
+        clearInterval: function (id) { return clearInterval(id); },
+        isVisible: function () { return !document.hidden; },
+        acquire: function () {
+          if (!navigator.locks) return Promise.reject(new Error('Use an updated browser or the Android app for reliable trip sharing.'));
+          return new Promise(function (resolve, reject) {
+            navigator.locks.request('fieldtrip-tracking:' + me.accountId, { ifAvailable: true }, function (lock) {
+              if (!lock) { resolve(null); return; }
+              return new Promise(function (release) { resolve(release); });
+            }).catch(reject);
+          });
+        },
+        onChange: function (reply) { if (state.token !== sessionToken) return; state.nativeTrip = reply.trip || null; state.nativeWarning = reply.warning || ''; renderNativeTrip(); }
+      });
+      refreshNativeTrip(true);
+    }
     if (!state.fresh) state.version = me.jobsVersion;
     state.orders = me.jobOrders || [];
     // The job list's answer, or the technician's own pick, wins over it.
@@ -723,6 +866,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     show($('signedIn'), true);
     show($('signOut'), true);
     show($('savePlace'), true);
+    if (confirmed && openingJobsIntent && openingJobsIntent.seq === jobsRequestSeq && sessionMatches(openingJobsIntent.session)) openingJobsIntent.startPlan(state.order);
+
   }
 
   // ── Kept on the phone ─────────────────────────────────────────────────
@@ -770,6 +915,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // ── The working day ───────────────────────────────────────────────────
   function currentPosition() {
+    if (nativeBridge) return nativeCall('location');
+
     return new Promise(function (resolve, reject) {
       if (!('geolocation' in navigator)) {
         reject(new Error('This browser cannot share location.'));
@@ -799,12 +946,45 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     return { latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy, recordedAt: point.recordedAt };
   }
 
+  var planningFixPromise = null;
+  function refreshPlanningFix() {
+    if (planningFixPromise) return planningFixPromise;
+    var session = sessionGeneration;
+    var done = function () { if (planningFixPromise === pending) planningFixPromise = null; };
+    var pending = currentPosition().then(function (point) {
+      if (!sessionMatches(session)) return null;
+      if (point && Number.isFinite(point.latitude) && Number.isFinite(point.longitude) &&
+        (point.accuracy == null || (Number.isFinite(point.accuracy) && point.accuracy >= 0 && point.accuracy <= MAX_ACCURACY))) {
+        return point;
+      }
+      return null;
+    }).catch(function () {
+      return null;
+    });
+    planningFixPromise = pending;
+    pending.then(done, done);
+    return pending;
+  }
+
   function startDay() {
+    if ($('startDay').disabled) return;
+    var session = sessionGeneration;
+    if (nativeBridge || browserTrips) {
+      var nativeDayButton = $('startDay'); nativeDayButton.disabled = true;
+      api('POST', '/api/day/start', {}).then(function (reply) {
+        state.onDuty = true; if (state.me) state.me.dayStartedAt = reply.dayStartedAt;
+        renderDuty(); renderAll();
+        return loadJobs();
+      }).catch(function (error) { if (sessionMatches(session)) banner('error', error.message); }).then(function () { nativeDayButton.disabled = false; });
+      return;
+    }
+
     var button = $('startDay');
     button.disabled = true;
     button.textContent = 'Finding you…';
 
     currentPosition().then(function (point) {
+      if (!sessionMatches(session)) throw staleReply();
       // Jobs are measured from lastFix, so only an accurate fix is kept.
       if (!(point.accuracy > MAX_ACCURACY)) state.lastFix = point;
       return api('POST', '/api/day/start', { points: [uploadPoint(point)] }).then(function (reply) {
@@ -813,11 +993,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         state.lastSentAt = Date.now();
         startTracking();
         renderDuty();
-        banner('ok', 'You are on duty. Your route is planned from here.', 5000);
+        banner('ok', 'You are on duty.', 5000);
         return loadJobs();
       });
     }).catch(function (error) {
-      banner('error', error.message);
+      if (sessionMatches(session)) banner('error', error.message);
     }).then(function () {
       button.disabled = false;
       button.textContent = 'Start my day';
@@ -826,6 +1006,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function endDay() {
+    var session = sessionGeneration;
+    if (tripBlocksLeaving()) return Promise.resolve(false);
     var points = state.pending.slice(-MAX_BATCH).map(uploadPoint);
     return api('POST', '/api/day/end', { points: points }).then(function () {
       state.onDuty = false;
@@ -834,9 +1016,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       setActive(null);
       renderDuty();
       renderAll();
-      banner('ok', 'Day ended. Location sharing is off.', 5000);
+      banner('ok', 'Day ended. You are off duty.', 5000);
+      return true;
     }).catch(function (error) {
-      banner('error', error.message);
+      if (sessionMatches(session)) banner('error', error.message);
+      return false;
     });
   }
 
@@ -867,6 +1051,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // ── Location tracking (only while on duty and the page is open) ──────
   function startTracking() {
+    if (nativeBridge || browserTrips) return;
     if (state.watchId !== null || !('geolocation' in navigator)) return;
 
     state.watchId = navigator.geolocation.watchPosition(onFix, function (error) {
@@ -877,6 +1062,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function stopTracking() {
+    if (browserTrips) browserTrips.stop();
     if (state.watchId !== null) navigator.geolocation.clearWatch(state.watchId);
     state.watchId = null;
     if (state.wakeLock) state.wakeLock.release().catch(function () {});
@@ -919,6 +1105,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function sendIfDue() {
+    if (nativeBridge || browserTrips) return;
     if (!state.onDuty || state.sending || state.pending.length === 0) return;
     var interval = state.moving ? SEND_MOVING_MS : SEND_STILL_MS;
     if (Date.now() - state.lastSentAt >= interval) sendPoints(false);
@@ -1049,23 +1236,65 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // Distance and drive time from the technician, worded exactly as on the
   // dispatcher's queue page.
   function travelText(job) {
+    if (state.planning) return '';
     if (job.distanceKm === null || job.distanceKm === undefined) return '';
     return job.distanceKm + ' km · ≈' + Math.max(1, job.travelMinutes) + ' min ' + (job.byRoad ? 'by road' : '(estimated)');
   }
   function shortTravelText(job) {
+    if (state.planning) return '';
     if (job.distanceKm === null || job.distanceKm === undefined) return '';
     return job.distanceKm + ' km · ' + (job.byRoad ? '' : '~') + Math.max(1, job.travelMinutes) + ' min';
   }
   function keysText(jobs) { return jobs.map(function (job) { return job.key; }).join(', '); }
 
+  var jobsRequestSeq = 0;
+  var manualRefreshPromise = null;
+  var openingJobsIntent = null;
   function loadJobs(changedByDispatcher, opening) {
-    // On opening the server uses the technician's saved order.
-    var params = opening ? [] : ['order=' + encodeURIComponent(state.order)];
-    if (state.lastFix) {
-      params.push('lat=' + encodeURIComponent(state.lastFix.latitude), 'lon=' + encodeURIComponent(state.lastFix.longitude));
-      if (typeof state.lastFix.accuracy === 'number') params.push('acc=' + encodeURIComponent(Math.round(state.lastFix.accuracy)));
-      // When it was taken: the server only saves a recent fix as the live position.
-      if (state.lastFix.recordedAt) params.push('at=' + encodeURIComponent(state.lastFix.recordedAt));
+    var intent = { seq: ++jobsRequestSeq, session: sessionGeneration, order: opening ? null : state.order, fullApplied: false, fix: state.lastFix };
+    function current() { return sessionMatches(intent.session) && intent.seq === jobsRequestSeq; }
+    state.planning = true;
+    state.planningFailed = false;
+    state.staleNote = state.savedAt ? 'updating…' : 'updating jobs…';
+    $('refresh').disabled = true;
+    $('refresh').setAttribute('aria-busy', 'true');
+    renderAll();
+    var started = false;
+    var ready;
+    var plan = new Promise(function (resolve) { ready = resolve; });
+    intent.startPlan = function (order) {
+      if (started || !current()) return;
+      started = true;
+      intent.order = order;
+      var fix = isDistance(order) ? refreshPlanningFix() : Promise.resolve();
+      ready(fix.then(function (point) {
+        if (!current()) return;
+        if (point) { intent.fix = point; state.lastFix = point; }
+        return fetchJobs(changedByDispatcher, false, intent, false);
+      }));
+    };
+    if (opening) openingJobsIntent = intent;
+    fetchJobs(changedByDispatcher, opening, intent, true).then(function () {
+      if (!current()) return;
+      if (!intent.fullApplied) { state.staleNote = state.savedAt ? state.staleNote : 'calculating trip…'; renderAll(); }
+      intent.startPlan(state.order);
+    });
+    if (!opening) intent.startPlan(intent.order);
+    return plan.then(function () {
+      if (!current()) return;
+      $('refresh').disabled = false;
+      $('refresh').setAttribute('aria-busy', 'false');
+    });
+  }
+
+  function fetchJobs(changedByDispatcher, opening, intent, facts) {
+    var seq = intent.seq;
+    var params = opening ? [] : ['order=' + encodeURIComponent(intent.order)];
+    if (facts) params.push('facts=1');
+    if (!facts && intent.fix) {
+      params.push('lat=' + encodeURIComponent(intent.fix.latitude), 'lon=' + encodeURIComponent(intent.fix.longitude));
+      if (Number.isFinite(intent.fix.accuracy) && intent.fix.accuracy >= 0) params.push('acc=' + encodeURIComponent(Math.round(intent.fix.accuracy)));
+      if (intent.fix.recordedAt) params.push('at=' + encodeURIComponent(intent.fix.recordedAt));
     }
 
     // Remember what the list looked like, to say what the dispatcher changed.
@@ -1073,13 +1302,16 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     state.jobs.forEach(function (job) { before[job.key] = job; });
 
     return api('GET', '/api/jobs' + (params.length ? '?' + params.join('&') : '')).then(function (data) {
+      if (seq !== jobsRequestSeq || !sessionMatches(intent.session) || (facts && intent.fullApplied)) return;
       // The technician picked another order meanwhile: that list is coming.
       if (opening && state.orderChosen) return;
       var hadJobs = state.jobs.length > 0 || changedByDispatcher;
-      var after = takeJobs(data);
+      var after = takeJobs(data, intent.order);
+      if (!facts) { intent.fullApplied = true; state.planningFailed = false; }
       state.fresh = true;
       state.savedAt = null;
-      state.staleNote = '';
+      state.staleNote = facts ? 'calculating trip…' : '';
+      state.planning = facts || Boolean(data.planning);
       saveDay('jobs', data);
       var added = state.jobs.filter(function (job) { return !before[job.key]; });
       var removed = Object.keys(before).filter(function (key) { return !after[key]; }).map(function (key) { return before[key]; });
@@ -1107,8 +1339,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
       renderAll();
     }).catch(function (error) {
-      if (!state.token) return;
-      if (opening && state.savedAt) {
+      if (seq !== jobsRequestSeq || !sessionMatches(intent.session) || (facts && intent.fullApplied)) return;
+      if (!facts) state.planningFailed = true;
+      if (state.savedAt) {
         // No connection: the saved list stays, saying how old it is.
         var savedAt = timeText(new Date(state.savedAt));
         state.staleNote = 'saved ' + savedAt;
@@ -1116,20 +1349,23 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         banner('warn', 'Cannot reach the server right now. This is your list from ' + savedAt + '.');
         return;
       }
+      state.staleNote = state.savedAt ? 'saved ' + timeText(new Date(state.savedAt)) : 'trip calculation unavailable';
+      renderAll();
       banner('error', error.message);
     });
   }
 
   // Take a job list answer (from /api/jobs, or the copy saved on this
   // phone) into the page's state. Returns the jobs by key.
-  function takeJobs(data) {
+  function takeJobs(data, expectedOrder) {
     var after = {};
     state.jobs = data.jobs || [];
     state.jobs.forEach(function (job) { after[job.key] = job; });
     state.done = (data.doneToday || []).slice().sort(function (a, b) { return String(a.doneAt).localeCompare(String(b.doneAt)); });
     state.version = data.version;
     state.plannedAt = data.plannedAt;
-    if (data.order) state.order = data.order;
+    if (expectedOrder || data.order) state.order = expectedOrder || data.order;
+    state.planning = Boolean(data.planning);
     state.trip = data.trip || null;
     // The round trip's pick stays until the technician changes it; the
     // server says what it is now (gone if its location was removed).
@@ -1253,6 +1489,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     var line = $('tripLine');
     clear(line);
     var trip = state.trip;
+    if (state.planning) { line.appendChild(el('span', { textContent: state.planningFailed ? 'Trip calculation unavailable. Refresh to try again.' : 'Calculating your trip…' })); show(line, true); return; }
     if (!state.loaded || state.order !== 'round' || !trip) {
       show(line, false);
       return;
@@ -1282,14 +1519,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // When a round trip gets back to its base (worked out on the server).
   function backAt() {
     var back = state.trip && state.trip.back;
-    if (!state.onDuty || state.order !== 'round' || !back || typeof back.etaMinutes !== 'number' || !state.plannedAt) return null;
+    if (state.planning || !state.onDuty || state.order !== 'round' || !back || typeof back.etaMinutes !== 'number' || !state.plannedAt) return null;
     return new Date(Date.parse(state.plannedAt) + back.etaMinutes * 60000);
   }
 
   // When the technician gets to a job, driving the jobs in this order and
   // spending the usual time at each (worked out on the server).
   function arrivalAt(job) {
-    if (!state.onDuty || job.etaMinutes === null || job.etaMinutes === undefined || !state.plannedAt) return null;
+    if (state.planning || !state.onDuty || job.etaMinutes === null || job.etaMinutes === undefined || !state.plannedAt) return null;
     return new Date(Date.parse(state.plannedAt) + job.etaMinutes * 60000);
   }
 
@@ -1321,6 +1558,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     if (state.order === 'due') {
       return job.dueDate ? { text: dayText(job.dueDate), tone: '' } : { text: 'No date', tone: 'muted' };
     }
+    if (state.planning) return { text: '', tone: 'muted' };
     var arrival = arrivalAt(job);
     return arrival ? { text: timeText(arrival), tone: '' } : { text: '#' + stop, tone: 'muted' };
   }
@@ -1515,7 +1753,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     jobs.forEach(function (job, index) {
       var active = job.key === state.activeKey;
       if (!active) stop += 1;
-      list.appendChild(index === 0 ? openRow(job, active, stop) : collapsedRow(job, stop));
+      var pendingDistance = state.planning && isDistance(state.order);
+      list.appendChild(active || (index === 0 && (!pendingDistance || job.committed === 'en-route')) ? openRow(job, active, stop) : collapsedRow(job, stop));
     });
   }
 
@@ -1664,8 +1903,48 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // visit: Start trip before leaving (then Navigate), End trip on arrival;
   // both record location once, for the visit's audit. The filled button is
   // the next step.
+  function hasOpenTrip(job) {
+    var trip = state.nativeTrip;
+    if (!trip || trip.issueKey !== job.key || trip.owned === false) return false;
+    if (trip.phase === 'active' || trip.phase === 'ending') return true;
+    return trip.phase === 'interrupted' && Boolean(trip.startCapture);
+  }
+
+  function canAdoptTrip(job) {
+    var trip = state.nativeTrip;
+    if (!trip || ['ended', 'abandoned', 'rejected'].indexOf(trip.phase) !== -1) return true;
+    return trip.owned !== false && trip.issueKey === job.key && (trip.phase === 'starting' || (trip.phase === 'interrupted' && !trip.startCapture));
+  }
+
   function travelActions(job, filled) {
     var primary = filled ? ' primary' : '';
+    if (nativeBridge || browserTrips) {
+      var nav = function (isPrimary) {
+        return el('a', { className: 'btn' + (isPrimary ? primary : ''), href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer', textContent: 'Navigate' });
+      };
+      if (job.visit) {
+        var tripAction = job.trip && job.trip.action;
+        if (tripAction === 'start') {
+          return [el('button', { type: 'button', className: 'btn' + primary, textContent: 'Start trip', onclick: function () { wrapperTrip(job, 'tripStart'); } }), nav(false)];
+        }
+        if (tripAction === 'end') {
+          if (hasOpenTrip(job)) {
+            return [el('button', { type: 'button', className: 'btn' + primary, textContent: 'End trip', onclick: function () { wrapperTrip(job, 'tripEnd'); } }), nav(false)];
+          }
+          if (canAdoptTrip(job)) {
+            return [el('button', { type: 'button', className: 'btn' + primary, textContent: 'Resume sharing', onclick: function () { wrapperTrip(job, 'tripStart'); } }), nav(false)];
+          }
+          return [nav(true)];
+        }
+        return [nav(true)];
+      }
+      var open = hasOpenTrip(job);
+      return [el('button', { type: 'button', className: 'btn' + primary, textContent: open ? 'End trip' : 'Start trip',
+        onclick: function () { wrapperTrip(job, open ? 'tripEnd' : 'tripStart'); } }),
+        nav(false),
+        el('button', { type: 'button', className: 'btn', textContent: "I've arrived", onclick: function () { confirmArrival(job, false); } })];
+    }
+
     var navigate = function (isPrimary) {
       return el('a', { className: 'btn' + (isPrimary ? primary : ''), href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer' }, [icon('navigate'), 'Navigate']);
     };
@@ -1682,12 +1961,92 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     return [navigate(true)];
   }
 
+  function refreshNativeTrip(reconcile) {
+    if (!state.token) return Promise.resolve();
+    var session = sessionGeneration;
+    return tripCall('tripStatus', { reconcile: Boolean(reconcile) || !nativeTripLoaded }).then(function (reply) {
+      if (!sessionMatches(session)) return;
+      nativeTripLoaded = true;
+      if (reply.jobsVersion != null && state.version != null && reply.jobsVersion !== state.version) loadJobs(true);
+      state.nativeTrip = reply.trip || null; state.nativeWarning = reply.warning || '';
+      renderNativeTrip();
+    }).catch(function (error) {
+      if (!sessionMatches(session)) return;
+      if (state.nativeTrip) banner('warn', error.message, 5000);
+      else { $('nativeTrip').textContent = error.message; show($('nativeTrip'), true); }
+    });
+  }
+
+  function renderNativeTrip() {
+    var node = $('nativeTrip');
+    node.replaceChildren();
+    if (!state.token || (!nativeBridge && !browserTrips)) { show(node, false); return; }
+    var trip = state.nativeTrip;
+    if (!trip || ['ended', 'abandoned', 'rejected'].indexOf(trip.phase) !== -1) {
+      if (state.nativeWarning) node.appendChild(el('p', { textContent: state.nativeWarning }));
+      show(node, Boolean(state.nativeWarning));
+      if (state.loaded && !state.sheetOpen) renderJobs();
+      return;
+    }
+    if (trip.owned === false) {
+      node.appendChild(el('strong', { textContent: 'Trip in another window or device · ' + trip.issueKey }));
+      node.appendChild(el('p', { textContent: 'Use that window or device to end your trip.' }));
+      show(node, true);
+      if (state.loaded && !state.sheetOpen) renderJobs();
+      return;
+    }
+    if (state.nativeWarning) node.appendChild(el('p', { textContent: state.nativeWarning }));
+    var age = trip.latest ? Date.now() - Date.parse(trip.latest.recordedAt) : Infinity;
+    if (trip.phase === 'active' && age <= 60000 && !state.nativeWarning) {
+      show(node, false);
+      if (state.loaded && !state.sheetOpen) renderJobs();
+      return;
+    }
+    var pendingStart = trip.phase === 'starting' || (trip.phase === 'interrupted' && !trip.startCapture);
+    var title = pendingStart ? 'Start trip needs checking' : trip.phase === 'interrupted' ? 'Sharing stopped' : trip.phase === 'ending' ? 'End trip needs checking' : age <= 60000 ? 'Sharing location' : 'Location update overdue';
+    node.appendChild(el('strong', { textContent: title + ' · ' + trip.issueKey }));
+    if (trip.latest) node.appendChild(el('p', { textContent: 'Last recorded ' + timeText(new Date(trip.latest.recordedAt)) + ' · ±' + Math.round(trip.latest.accuracy) + ' m' }));
+    var job = state.jobs.filter(function (entry) { return entry.key === trip.issueKey; })[0] || { key: trip.issueKey };
+    if (trip.phase === 'interrupted' && !trip.endOperation && trip.startCapture) node.appendChild(el('button', { type: 'button', className: 'btn', textContent: 'Resume sharing', onclick: function () { wrapperTrip(job, 'tripResume'); } }));
+    node.appendChild(el('button', { type: 'button', className: 'btn', textContent: pendingStart ? 'Check start' : 'End trip', onclick: function () { wrapperTrip(job, pendingStart ? 'tripStart' : 'tripEnd'); } }));
+    show(node, true);
+    if (state.loaded && !state.sheetOpen) renderJobs();
+  }
+
+  function wrapperTrip(job, command) {
+    var sheet;
+    var starting = command === 'tripStart';
+    var adopting = starting && job.visit && job.trip && job.trip.action === 'end';
+    var label = starting ? (adopting ? 'Resume sharing' : 'Start trip') : command === 'tripResume' ? 'Resume sharing' : 'End trip';
+    var button = el('button', { type: 'button', className: 'btn primary', textContent: label });
+    sheet = openSheet([el('span', { className: 'key', textContent: job.key })], label + '?', addressOf(job), [
+      el('p', { textContent: starting || command === 'tripResume'
+        ? (nativeBridge ? 'Your location will be shared with Jira during this trip, including while you use Maps or lock your phone.' : 'Keep this page open and active to share location with Jira during the trip. The Android app can continue in the background.')
+        : 'Jira will record the end of your trip and location sharing will stop. Existing arrival checks still apply.' }),
+      button
+    ]);
+    button.onclick = function () {
+      if (button.disabled || !sheetMatches(sheet)) return;
+      button.disabled = true; setSheetText('Checking location and recording this in Jira…', false);
+      tripCall(command, { issueKey: job.key }).then(function (reply) {
+        if (!sheetMatches(sheet)) return;
+        state.nativeTrip = reply.trip || null; closeSheet(); renderNativeTrip();
+        if (command === 'tripEnd') { if (job.visit) { setActive(job.key); state.arrivedAt = reply.capture && reply.capture.recordedAt || new Date().toISOString(); } else confirmArrival(job, false); }
+        return loadJobs();
+      }).catch(function (error) {
+        if (!sheetMatches(sheet)) return;
+        button.disabled = false; setSheetText(error.message, true); refreshNativeTrip(true); });
+    };
+  }
+
   // ── Start trip / End trip (field visits) ───────────────────────────────
   var TRIP_GPS_TRIES = 3;
 
   // One fresh GPS reading (never a cached one), with everything the phone
   // reports about it.
   function freshReading() {
+    if (nativeBridge) return nativeCall('location');
+
     return new Promise(function (resolve, reject) {
       if (!('geolocation' in navigator)) {
         reject(new Error('This browser cannot share location.'));
@@ -1710,11 +2069,13 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // Up to TRIP_GPS_TRIES readings until one is accurate enough; otherwise
   // the best one, which the server refuses (and records) if it is too weak.
-  function goodReading(maxAccuracy, onTry) {
+  function goodReading(maxAccuracy, onTry, sheet) {
     var best = null;
     function attempt(n) {
+      if (sheet != null && !sheetMatches(sheet)) return Promise.reject(staleReply());
       onTry(n, best);
       return freshReading().then(function (reading) {
+        if (sheet != null && !sheetMatches(sheet)) throw staleReply();
         if (!best || reading.accuracy < best.accuracy) best = reading;
         if (best.accuracy <= maxAccuracy || n >= TRIP_GPS_TRIES) return best;
         return attempt(n + 1);
@@ -1724,6 +2085,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function openTripSheet(job, automatic) {
+    var sheet;
+    if (nativeBridge || browserTrips) { wrapperTrip(job, hasOpenTrip(job) ? 'tripEnd' : 'tripStart'); return; }
     var trip = job.trip || {};
     var starting = trip.action === 'start';
     var label = starting ? 'Start trip' : 'End trip';
@@ -1735,9 +2098,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       ? 'Tap this when you leave for the customer. Jira records the time, where you are and the road distance to the customer.'
       : 'Tap this at the customer\'s door: it only works within ' + (trip.arrivalRadiusM || 50) + ' m of the customer address.';
 
-    openSheet([el('span', { className: 'key', textContent: job.key })], title, addressOf(job), [
+    sheet = openSheet([el('span', { className: 'key', textContent: job.key })], title, addressOf(job), [
       el('p', { className: 'desc', textContent: rule }),
-      el('p', { className: 'desc', textContent: 'Your location is read once, now, and kept on this visit for its audit. It is not tracked.' }),
+      el('p', { className: 'desc', textContent: 'Share location during this trip. Keep the browser open and active, or use the Android app for background sharing.' }),
       el('div', { className: 'row-actions' }, [goButton, laterButton])
     ]);
 
@@ -1747,19 +2110,23 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     };
 
     goButton.onclick = function () {
+      if (goButton.disabled || !sheetMatches(sheet)) return;
       goButton.disabled = true;
       laterButton.disabled = true;
       var maxAccuracy = trip.maxAccuracyM || 50;
 
       goodReading(maxAccuracy, function (n, best) {
+        if (!sheetMatches(sheet)) return;
         goButton.textContent = 'Reading GPS…';
         setSheetText(n === 1 ? 'Reading your location…'
           : 'GPS is ±' + Math.round(best.accuracy) + ' m; it must be ±' + maxAccuracy + ' m. Trying again (' + n + ' of ' + TRIP_GPS_TRIES + ')…', false);
-      }).then(function (reading) {
+      }, sheet).then(function (reading) {
+        if (!sheetMatches(sheet)) return;
         goButton.textContent = 'Saving…';
         setSheetText('Recording ' + label + ' in Jira…', false);
         return api('POST', '/api/jobs/' + job.key + (starting ? '/start-trip' : '/end-trip'), reading);
       }).then(function (reply) {
+        if (!sheetMatches(sheet)) return;
         if (starting) {
           tripStarted(job, reply);
         } else {
@@ -1770,6 +2137,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         }
         return loadJobs();
       }).catch(function (error) {
+        if (!sheetMatches(sheet)) return;
         goButton.disabled = false;
         laterButton.disabled = false;
         goButton.textContent = 'Try again';
@@ -1811,12 +2179,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var PLACE_NAMES = ['Office', 'Home', 'Service center', 'Warehouse', 'Store'];
 
   // Read the GPS until it is good enough, saying so in the sheet.
-  function placeReading(button) {
+  function placeReading(button, sheet) {
     return goodReading(PLACE_GPS_ACCURACY, function (n, best) {
       button.textContent = 'Reading GPS…';
       setSheetText(n === 1 ? 'Reading your location…'
         : 'GPS is ±' + Math.round(best.accuracy) + ' m. Trying again (' + n + ' of ' + TRIP_GPS_TRIES + ')…', false);
-    });
+    }, sheet);
   }
 
   function savedText(iso) {
@@ -1844,13 +2212,17 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     var cancel = el('button', { type: 'button', className: 'btn subtle', textContent: 'Cancel', onclick: onCancel });
 
     save.onclick = function () {
+      var sheet = sheetGeneration;
+      if (save.disabled || !$('sheetContent').contains(input) || !sheetMatches(sheet)) return;
       var name = input.value.replace(/\s+/g, ' ').trim();
       if (!name) { setSheetText('Give this location a name first.', true); input.focus(); return; }
       setBusy(true);
-      placeReading(save).then(function (reading) {
+      placeReading(save, sheet).then(function (reading) {
+        if (!sheetMatches(sheet)) return;
         save.textContent = 'Saving…';
         return api('POST', '/api/places', { name: name, latitude: reading.latitude, longitude: reading.longitude, accuracy: reading.accuracy });
       }).then(function (reply) {
+        if (!sheetMatches(sheet)) return;
         takePlaces(reply);
         setBusy(false);
         // The round trip in use came back to this place, which has moved:
@@ -1858,6 +2230,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         if (state.order === 'round' && reply.saved && state.roundTrip && state.roundTrip.id === reply.saved.id) loadJobs();
         onSaved(reply.saved ? reply.saved.name : name);
       }).catch(function (error) {
+        if (!sheetMatches(sheet)) return;
         setSheetText(error.message, true);
         setBusy(false);
         save.textContent = 'Save';
@@ -1902,6 +2275,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // Every row is one tap: Current location, or a saved location, plans the
   // round trip from it at once.
   function openRoundTripSheet(onPicked) {
+    var sheet;
     var intro = 'Tap where your day starts and comes back to. The jobs in between get the least driving. Your pick stays until you change it.';
     var list = el('ul', { className: 'choice-list' });
     var saveBox = el('div', { className: 'save-place' });
@@ -1943,7 +2317,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         el('span', {}, [el('b', { textContent: 'Remove ' + label + '?' }), el('small', { textContent: 'To get it back, save it again while you are there.' })]),
         el('div', { className: 'row-actions' }, [removeIt, keep])
       ]);
-      setTimeout(function () { keep.focus(); }, 0);
+      setTimeout(function () { if (sheetMatches(sheet)) keep.focus(); }, 0);
       return item;
     }
 
@@ -1962,18 +2336,22 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     // One tap: Current location reads the GPS first; a saved location is
     // used as it is. Then the list is planned from it.
     function useBase(id, noteNode) {
+      if (busy || !sheetMatches(sheet)) return;
       setBusy(true);
       var saving = id === 'here'
-        ? placeReading(noteNode).then(function (reading) {
+        ? placeReading(noteNode, sheet).then(function (reading) {
+          if (!sheetMatches(sheet)) return;
             noteNode.textContent = 'Saving…';
             return api('POST', '/api/round-trip', { base: 'here', latitude: reading.latitude, longitude: reading.longitude, accuracy: reading.accuracy });
           })
         : api('POST', '/api/round-trip', { base: id });
       saving.then(function (reply) {
+        if (!sheetMatches(sheet)) return;
         takePlaces(reply);
         closeSheet();
         if (onPicked) onPicked(); else loadJobs();
       }).catch(function (error) {
+        if (!sheetMatches(sheet)) return;
         setSheetText(error.message, true);
         draw();
         setBusy(false);
@@ -2005,14 +2383,18 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     }
 
     function removePlace(id, label) {
+      if (busy || !sheetMatches(sheet)) return;
       setBusy(true);
       api('POST', '/api/places', { id: id, remove: true }).then(function (reply) {
+        if (!sheetMatches(sheet)) return;
         takePlaces(reply);
         setSheetText(label + ' removed.', false);
         if (state.order === 'round' && !state.roundTrip) loadJobs();
       }).catch(function (error) {
+        if (!sheetMatches(sheet)) return;
         setSheetText(error.message, true);
       }).then(function () {
+        if (!sheetMatches(sheet)) return;
         confirming = null;
         draw();
         setBusy(false);
@@ -2021,15 +2403,18 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
     draw();
     drawSaveButton();
-    openSheet([], 'Round trip', intro, [el('h3', { textContent: 'Start and end at' }), list, saveBox, actions]);
+    sheet = openSheet([], 'Round trip', intro, [el('h3', { textContent: 'Start and end at' }), list, saveBox, actions]);
 
     // The list shown is the last one this phone saw; bring it up to date
     // from the technician's Jira profile.
     api('GET', '/api/places').then(function (reply) {
-      if (!state.sheetOpen || busy) return;
+      if (!sheetMatches(sheet)) return;
+      if (!sheetMatches(sheet) || busy) return;
       takePlaces(reply);
       draw();
-    }).catch(function () { /* keep the list shown */ });
+    }).catch(function () {
+      if (!sheetMatches(sheet)) return;
+      /* keep the list shown */ });
   }
 
   // ── Arrival ───────────────────────────────────────────────────────────
@@ -2070,10 +2455,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function confirmArrival(job, automatic) {
+    var sheet;
+    if ((nativeBridge || browserTrips) && !job.visit && hasOpenTrip(job)) { wrapperTrip(job, 'tripEnd'); return; }
     var startButton = el('button', { type: 'button', className: 'btn primary', textContent: 'Start work' });
     var laterButton = el('button', { type: 'button', className: 'btn', textContent: 'Not yet' });
 
-    openSheet(
+    sheet = openSheet(
       [el('span', { className: 'key', textContent: job.key })],
       automatic ? 'You look to be at ' + job.key + '. Start work?' : 'Start work at ' + job.key + '?',
       addressOf(job),
@@ -2089,6 +2476,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     };
 
     startButton.onclick = function () {
+      if (startButton.disabled || !sheetMatches(sheet)) return;
       startButton.disabled = true;
       startButton.textContent = 'Saving…';
 
@@ -2097,6 +2485,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         : currentPosition();
 
       Promise.all([position, api('GET', '/api/jobs/' + job.key + '/transitions')]).then(function (results) {
+        if (!sheetMatches(sheet)) return;
         var point = results[0];
         // Move to "In progress" automatically only when there is exactly one
         // such status to choose; otherwise just record the arrival.
@@ -2107,6 +2496,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
           latitude: point.latitude, longitude: point.longitude, accuracy: point.accuracy,
           transitionId: transition ? transition.id : null
         }).then(function (reply) {
+          if (!sheetMatches(sheet)) return;
           setActive(job.key);
           state.arrivedAt = reply.arrivedAt || new Date().toISOString();
           closeSheet();
@@ -2114,6 +2504,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
           return loadJobs();
         });
       }).catch(function (error) {
+        if (!sheetMatches(sheet)) return;
         startButton.disabled = false;
         startButton.textContent = 'Start work';
         setSheetText(error.message, true);
@@ -2131,24 +2522,28 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function openNoteSheet(job) {
+    var sheet;
     var fields = noteFields('Note', 'What did you find or do?');
     var save = el('button', { type: 'button', className: 'btn primary', textContent: 'Add note to ' + job.key });
     var cancel = el('button', { type: 'button', className: 'btn subtle', textContent: 'Cancel', onclick: closeSheet });
 
-    openSheet([el('span', { className: 'key', textContent: job.key })], job.summary,
+    sheet = openSheet([el('span', { className: 'key', textContent: job.key })], job.summary,
       'Saved as a comment on the ticket, under your name. Internal unless you tick the box.',
       fields.nodes.concat([el('div', { className: 'row-actions' }, [save, cancel])]));
     fields.text.focus();
 
     save.onclick = function () {
+      if (save.disabled || !sheetMatches(sheet)) return;
       if (!fields.text.value.trim()) { setSheetText('Write a note first.', true); return; }
       save.disabled = true;
       api('POST', '/api/jobs/' + job.key + '/comment', {
         text: fields.text.value, visibleToCustomer: fields.visible.checked
       }).then(function () {
+        if (!sheetMatches(sheet)) return;
         closeSheet();
         banner('ok', 'Note added to ' + job.key + '.', 4000);
       }).catch(function (error) {
+        if (!sheetMatches(sheet)) return;
         save.disabled = false;
         setSheetText(error.message, true);
       });
@@ -2291,14 +2686,18 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // Attach the chosen files one by one; onEach runs after each one lands.
   function uploadFiles(job, files, progress, onEach) {
+    var sheet = sheetGeneration;
     var list = Array.prototype.slice.call(files || []);
     var done = 0;
     function next() {
+      if (!sheetMatches(sheet)) return Promise.reject(staleReply());
       if (done >= list.length) return Promise.resolve(done);
       progress('Attaching ' + (done + 1) + ' of ' + list.length + '…');
       return preparePhoto(job, list[done], done).then(function (file) {
+        if (!sheetMatches(sheet)) return;
         return api('POST', '/api/jobs/' + job.key + '/attachments', file);
       }).then(function (reply) {
+        if (!sheetMatches(sheet)) return;
         done += 1;
         onEach(reply.attachment || {});
         return next();
@@ -2315,10 +2714,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function openStatusSheet(job, completing, chosenId) {
+    var sheet;
     var head = [el('span', { className: 'key', textContent: job.key })];
-    openSheet(head, completing ? 'Complete ' + job.key : 'Change status of ' + job.key, 'Loading what Jira asks for…', []);
+    sheet = openSheet(head, completing ? 'Complete ' + job.key : 'Change status of ' + job.key, 'Loading what Jira asks for…', []);
 
     api('GET', '/api/jobs/' + job.key + '/transitions').then(function (data) {
+      if (!sheetMatches(sheet)) return;
       var all = data.transitions || [];
       var finishing = all.filter(function (t) { return t.toCategory === 'done' || (t.checks && t.checks.photos); });
       var choices = completing && finishing.length ? finishing : all;
@@ -2347,6 +2748,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       setSheetContent(nodes);
       renderTransition(job, completing, current, body);
     }).catch(function (error) {
+      if (!sheetMatches(sheet)) return;
       setSheetText(error.message, true);
       setSheetContent([el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn', textContent: 'Close', onclick: closeSheet })])]);
     });
@@ -2382,29 +2784,38 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function renderTransition(job, completing, transition, body) {
+    var sheet = sheetGeneration;
     var draft = draftOf(job, transition);
     var checks = transition.checks || {};
     var parts = [];
+    body.transitionId = transition.id;
+    function attach(files, photos) {
+      if (draft.uploading || !sheetMatches(sheet)) return;
+      draft.uploading = true;
+      Array.prototype.forEach.call(body.querySelectorAll('button'), function (node) { if (node !== cancel) node.disabled = true; });
+      uploadFiles(job, files, function (text) { if (sheetMatches(sheet)) setSheetText(text, false); }, function (attachment) {
+        if (photos) checks.photos.have += 1;
+        draft.files.push(attachment.filename || (photos ? 'photo' : 'file'));
+      }).then(function (count) {
+        draft.uploading = false;
+        if (!sheetMatches(sheet) || body.transitionId !== transition.id) return;
+        setSheetText(photos ? count + ' photo' + (count === 1 ? '' : 's') + ' attached to ' + job.key + '.' : '', false);
+        renderTransition(job, completing, transition, body);
+      }).catch(function (error) {
+        draft.uploading = false;
+        if (!sheetMatches(sheet) || body.transitionId !== transition.id) return;
+        setSheetText(error.message, true);
+        renderTransition(job, completing, transition, body);
+      });
+    }
 
     // What the validators check besides the fields.
     var needs = [];
     if (checks.photos) {
       var met = checks.photos.have >= checks.photos.need;
       var status = el('span', { className: 'loz ' + (met ? 'ok' : 'warn'), textContent: checks.photos.have + ' of ' + checks.photos.need });
-      var picker = filePicker(function (files) {
-        takePhoto.disabled = true;
-        uploadFiles(job, files, function (text) { setSheetText(text, false); }, function (attachment) {
-          checks.photos.have += 1;
-          draft.files.push(attachment.filename || 'photo');
-        }).then(function (count) {
-          setSheetText(count + ' photo' + (count === 1 ? '' : 's') + ' attached to ' + job.key + '.', false);
-          renderTransition(job, completing, transition, body);
-        }).catch(function (error) {
-          setSheetText(error.message, true);
-          renderTransition(job, completing, transition, body);
-        });
-      }, true);
-      var takePhoto = el('button', { type: 'button', className: 'btn ' + (met ? 'plain' : 'primary'), textContent: met ? 'Add photo' : 'Take photo', disabled: !checks.photos.arrived, onclick: function () { picker.click(); } });
+      var picker = filePicker(function (files) { attach(files, true); }, true);
+      var takePhoto = el('button', { type: 'button', className: 'btn ' + (met ? 'plain' : 'primary'), textContent: met ? 'Add photo' : 'Take photo', disabled: !checks.photos.arrived || Boolean(draft.uploading), onclick: function () { picker.click(); } });
       needs.push(el('li', {}, [
         el('span', { className: 'what' }, ['Photos taken on site', el('small', { textContent: checks.photos.arrived ? 'At least ' + checks.photos.need + ', taken after you arrived' : 'Record End trip first' })]),
         status, takePhoto, picker
@@ -2421,11 +2832,15 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       (checks.forms.add || []).forEach(function (template) {
         var add = el('button', { type: 'button', className: 'btn primary', textContent: 'Fill in' });
         add.onclick = function () {
+          if (add.disabled || !sheetMatches(sheet)) return;
           add.disabled = true;
           setSheetText('Adding the ' + template.name + '…', false);
           api('POST', '/api/jobs/' + job.key + '/forms', { templateId: template.templateId }).then(function (reply) {
+            if (!sheetMatches(sheet)) return;
             openFormSheet(job, reply.formId, function () { openStatusSheet(job, completing, transition.id); });
-          }).catch(function (error) { add.disabled = false; setSheetText(error.message, true); });
+          }).catch(function (error) {
+            if (!sheetMatches(sheet)) return;
+            add.disabled = false; setSheetText(error.message, true); });
         };
         needs.push(el('li', {}, [el('span', { className: 'what', textContent: template.name }), el('span', { className: 'loz warn', textContent: 'Not added' }), add]));
       });
@@ -2440,15 +2855,10 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     (transition.fields || []).forEach(function (field) {
       if (field.kind === 'attachment') {
         if (checks.photos) return; // the photo row above attaches files
-        var picker = filePicker(function (files) {
-          uploadFiles(job, files, function (text) { setSheetText(text, false); }, function (attachment) {
-            draft.files.push(attachment.filename || 'file');
-          }).then(function () { setSheetText('', false); renderTransition(job, completing, transition, body); })
-            .catch(function (error) { setSheetText(error.message, true); renderTransition(job, completing, transition, body); });
-        }, false);
+        var picker = filePicker(function (files) { attach(files, false); }, false);
         fieldNodes.push(el('div', { className: 'field' }, [field.name, field.required ? el('span', { className: 'req-mark', textContent: ' *' }) : null,
           el('span', { className: 'hint', textContent: draft.files.length ? 'Attached: ' + draft.files.join(', ') : 'Photos or PDFs, attached to the ticket.' }),
-          el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn plain', textContent: 'Attach files', onclick: function () { picker.click(); } }), picker])]));
+          el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn plain', textContent: 'Attach files', disabled: Boolean(draft.uploading), onclick: function () { picker.click(); } }), picker])]));
         return;
       }
       if (field.kind === 'unsupported') {
@@ -2475,11 +2885,12 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     note.visible.onchange = function () { draft.visible = note.visible.checked; };
     parts = parts.concat(note.nodes);
 
-    var save = el('button', { type: 'button', className: 'btn primary', textContent: completing || needs.length ? transition.name : 'Save status' });
+    var save = el('button', { type: 'button', className: 'btn primary', disabled: Boolean(draft.uploading), textContent: completing || needs.length ? transition.name : 'Save status' });
     var cancel = el('button', { type: 'button', className: 'btn subtle', textContent: 'Cancel', onclick: closeSheet });
     parts.push(el('div', { className: 'row-actions' }, [save, cancel]));
 
     save.onclick = function () {
+      if (save.disabled || draft.uploading || !sheetMatches(sheet)) return;
       var missing = missingFor(transition, draft);
       if (noteRequired && !draft.comment.trim()) missing.push('what was done');
       if (missing.length) {
@@ -2497,12 +2908,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       api('POST', '/api/jobs/' + job.key + '/transition', {
         transitionId: transition.id, fields: values, comment: draft.comment, visibleToCustomer: draft.visible
       }).then(function (reply) {
+        if (!sheetMatches(sheet)) return;
         delete drafts[job.key + ':' + transition.id];
         closeSheet();
         if (reply.closed && state.activeKey === job.key) setActive(null);
         banner('ok', reply.closed ? job.key + ' is done. Your route now starts from here.' : job.key + ': ' + transition.name + ' done.', 6000);
         return loadJobs();
       }).catch(function (error) {
+        if (!sheetMatches(sheet)) return;
         save.disabled = false;
         setSheetText(error.message, true);
       });
@@ -2514,9 +2927,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
   // ── Jira forms (e.g. the on-site checklist), answered on the phone ────
   function openFormSheet(job, formId, onDone) {
+    var sheet;
     var head = [el('span', { className: 'key', textContent: job.key })];
-    openSheet(head, 'Form', 'Loading the form…', []);
+    sheet = openSheet(head, 'Form', 'Loading the form…', []);
     api('GET', '/api/jobs/' + job.key + '/forms/' + encodeURIComponent(formId)).then(function (data) {
+      if (!sheetMatches(sheet)) return;
       var form = data.form;
       $('sheetTitle').textContent = form.name;
       if (form.submitted) {
@@ -2541,6 +2956,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       var draftButton = el('button', { type: 'button', className: 'btn plain', textContent: 'Save draft' });
       var back = el('button', { type: 'button', className: 'btn subtle', textContent: 'Back', onclick: onDone });
       function send(final) {
+        if (submit.disabled || !sheetMatches(sheet)) return;
         if (final) {
           var empty = form.questions.filter(function (q) { return q.required && q.kind !== 'unsupported' && isEmpty(answers[q.id]); });
           if (empty.length) { setSheetText('Answer "' + empty[0].label + '"' + (empty.length > 1 ? ' and ' + (empty.length - 1) + ' more' : '') + '.', true); return; }
@@ -2548,9 +2964,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         submit.disabled = true; draftButton.disabled = true;
         setSheetText(final ? 'Submitting…' : 'Saving…', false);
         api('POST', '/api/jobs/' + job.key + '/forms/' + encodeURIComponent(formId), { answers: answers, submit: final }).then(function () {
+          if (!sheetMatches(sheet)) return;
           banner('ok', form.name + (final ? ' submitted.' : ' saved.'), 4000);
           onDone();
         }).catch(function (error) {
+          if (!sheetMatches(sheet)) return;
           submit.disabled = false; draftButton.disabled = false;
           setSheetText(error.message, true);
         });
@@ -2561,6 +2979,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       setSheetText('Questions marked * are required. The form locks once submitted.', false);
       setSheetContent(nodes.concat([el('div', { className: 'row-actions' }, [submit, draftButton, back])]));
     }).catch(function (error) {
+      if (!sheetMatches(sheet)) return;
       setSheetText(error.message, true);
       setSheetContent([el('div', { className: 'row-actions' }, [el('button', { type: 'button', className: 'btn', textContent: 'Back', onclick: onDone })])]);
     });
@@ -2569,7 +2988,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // ── Bottom sheet ──────────────────────────────────────────────────────
   function openSheet(head, title, text, content) {
     if (!state.sheetOpen) state.sheetReturn = document.activeElement;
+    sheetGeneration += 1;
     state.sheetOpen = true;
+    $('appContent').inert = true;
     var headNode = $('sheetHead');
     clear(headNode);
     (head || []).forEach(function (node) { headNode.appendChild(node); });
@@ -2577,9 +2998,15 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     setSheetText(text, false);
     setSheetContent(content);
     show($('sheet'), true);
-    var first = $('sheetContent').querySelector('button, a, select, textarea');
-    if (first && document.activeElement === document.body) first.focus();
+    focusSheet();
+    return sheetGeneration;
   }
+  function sheetControls() {
+    return Array.prototype.filter.call($('sheet').querySelectorAll('button, a, input, select, textarea, [tabindex]'), function (node) {
+      return !node.disabled && node.type !== 'hidden' && node.tabIndex !== -1 && !node.closest('.hidden');
+    });
+  }
+  function focusSheet() { var controls = sheetControls(); (controls[0] || $('sheet')).focus(); }
   function setSheetText(text, isError) {
     var node = $('sheetText');
     node.textContent = text || '';
@@ -2589,12 +3016,16 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     var box = $('sheetContent');
     clear(box);
     nodes.forEach(function (node) { box.appendChild(node); });
+    if (state.sheetOpen && (document.activeElement === $('sheet') || !$('sheet').contains(document.activeElement))) focusSheet();
   }
   function closeSheet() {
+    sheetGeneration += 1;
     state.sheetOpen = false;
+    $('appContent').inert = false;
     show($('sheet'), false);
     setSheetContent([]);
-    if (state.sheetReturn && document.contains(state.sheetReturn)) state.sheetReturn.focus();
+    if (state.sheetReturn && document.contains(state.sheetReturn) && !state.sheetReturn.disabled) state.sheetReturn.focus();
+    else (state.token ? $('order') : $('signIn')).focus();
     state.sheetReturn = null;
   }
 
@@ -2602,11 +3033,19 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   $('signIn').addEventListener('click', startSignIn);
   $('signOut').addEventListener('click', signOut);
   $('savePlace').addEventListener('click', openSavePlaceSheet);
-  $('refresh').addEventListener('click', function () { loadJobs(); });
+  $('refresh').addEventListener('click', function () {
+    if (manualRefreshPromise) return;
+    var pending = loadJobs();
+    manualRefreshPromise = pending;
+    var done = function () { if (manualRefreshPromise === pending) manualRefreshPromise = null; };
+    pending.then(done, done);
+    if (nativeBridge || browserTrips) refreshNativeTrip(true);
+  });
   $('order').addEventListener('change', changeOrder);
   $('startDay').addEventListener('click', startDay);
   $('endDay').addEventListener('click', function () {
     var button = $('endDay');
+    if (button.disabled) return;
     button.disabled = true;
     endDay().then(function () { button.disabled = false; });
   });
@@ -2615,15 +3054,25 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   });
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape' && state.sheetOpen) closeSheet();
+    if (event.key === 'Tab' && state.sheetOpen) {
+      var controls = sheetControls();
+      var first = controls[0] || $('sheet');
+      var last = controls[controls.length - 1] || first;
+      if (!controls.length || !$('sheet').contains(document.activeElement) || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+        event.preventDefault(); (event.shiftKey ? last : first).focus();
+      }
+    }
   });
 
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
       state.hiddenAt = Date.now();
+      if (browserTrips) browserTrips.interrupt();
       // Send what we have before the browser pauses the page.
-      if (state.onDuty) sendPoints(true);
+      if (state.onDuty && !nativeBridge && !browserTrips) sendPoints(true);
     } else {
       keepScreenOn();
+      if (browserTrips) refreshNativeTrip(true);
       if (!state.token || !state.me || !state.hiddenAt) return;
       // Back on screen: reload if away a while, otherwise just ask whether
       // the dispatcher changed anything (one cheap call, no Jira search).
@@ -2645,7 +3094,17 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     if (state.token && state.loaded && !document.hidden && !state.sheetOpen) renderAll();
   }, RERENDER_MS);
 
-  start();
+  if (nativeBridge) {
+    nativeCall('session').then(function (session) {
+      if (session.version !== 1) { banner('error', 'Update Field Trip to use this page.'); return; }
+      nativeSignedIn = session.signedIn === true; start();
+    }).catch(function (error) { banner('error', error.message); });
+    setInterval(function () { if (!document.hidden && nativeSignedIn) refreshNativeTrip(); }, 15000);
+  } else {
+    start();
+    setInterval(function () { if (browserTrips && state.token && !document.hidden) refreshNativeTrip(false); }, 15000);
+  }
+  if (window.addEventListener) window.addEventListener('online', function () { if (browserTrips) browserTrips.flush().catch(function () {}); });
 })();
 </script>
 </body>

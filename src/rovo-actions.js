@@ -36,6 +36,7 @@
 //   get-period-summary    1 search per 100 visits, at most PERIOD_ISSUE_LIMIT
 
 import api, { NeedsAuthenticationError, route } from '@forge/api';
+import { requestJiraWithDeadline, withRequestBudget } from './lib/request.js';
 import { MAX_TICKETS, TRAFFIC_SETTINGS } from './config.js';
 import { assignablePeople, assignVisit, dispatchSpaces, loadDecideBrief, loadDispatchGrid, searchVisits } from './dispatch.js';
 import { getRun, RUN_REFUSAL, saveBrief, savePicks } from './rovo-runs.js';
@@ -84,9 +85,11 @@ function logShape(action, payload, context) {
 
 /** An issue read as the person asking; null when Jira says 404. */
 async function readIssue(issueKey, fields) {
-  const response = await api
-    .asUser()
-    .requestJira(route`/rest/api/3/issue/${issueKey}?fields=${fields.join(',')}`, { headers: { Accept: 'application/json' } });
+  const response = await requestJiraWithDeadline(
+    api.asUser(),
+    route`/rest/api/3/issue/${issueKey}?fields=${fields.join(',')}`,
+    { headers: { Accept: 'application/json' } }
+  );
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Jira answered ${response.status} reading ${issueKey}.`);
   return response.json();
@@ -94,9 +97,11 @@ async function readIssue(issueKey, fields) {
 
 /** An issue property read as the person asking; null when it isn't set. */
 async function readProperty(issueKey, propertyKey) {
-  const response = await api
-    .asUser()
-    .requestJira(route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`, { headers: { Accept: 'application/json' } });
+  const response = await requestJiraWithDeadline(
+    api.asUser(),
+    route`/rest/api/3/issue/${issueKey}/properties/${propertyKey}`,
+    { headers: { Accept: 'application/json' } }
+  );
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Jira answered ${response.status} reading ${issueKey} ${propertyKey}.`);
   return (await response.json()).value ?? null;
@@ -165,7 +170,7 @@ async function technicianFor(space, typed) {
 async function answer(action, payload, context, work) {
   logShape(action, payload, context);
   try {
-    const result = await work();
+    const result = await withRequestBudget(work);
     // Times are ISO 8601; the agent shows them as clock times in this zone.
     return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, timeZone: TRAFFIC_SETTINGS.timeZone } : result;
   } catch (error) {
@@ -189,7 +194,8 @@ const askerOf = (context) => context?.principal?.accountId || context?.accountId
 
 /**
  * get-dispatch-brief (GET): what Rovo weighs in one "Let Rovo decide" run,
- * started from the widget (src/rovo-runs.js): the oldest unassigned visits
+ * started from the widget or, for one visit, the Field Trip panel
+ * (src/rovo-runs.js): the oldest unassigned visits (or that one visit)
  * and, for each, the available technicians with road km and minutes.
  */
 export async function rovoDispatchBrief(payload, context) {
@@ -197,7 +203,8 @@ export async function rovoDispatchBrief(payload, context) {
     const runId = String(payload?.runId ?? '').trim();
     const run = await getRun(runId, askerOf(context));
     if (!run) return { error: RUN_REFUSAL };
-    const brief = await loadDecideBrief(run.spaceId);
+    // A run started from the Field Trip panel on one visit covers that visit only.
+    const brief = await loadDecideBrief(run.spaceId, { visitKey: run.visitKey || null });
     if (brief.error) return brief;
     await saveBrief(runId, run, brief);
     return { runId, ...brief };
@@ -292,7 +299,8 @@ export async function rovoAssignVisit(payload, context) {
     const site = parseCoordinates(issue?.fields?.[space.visit.fields.siteCoordinates]);
     const region = chosen || regionFor(site, regions?.centres || []);
 
-    const result = await assignVisit(issueKey, accountId, {}, region, { expectedAssignee });
+    // As in the widget and the panel: refused if the technician has started a trip meanwhile.
+    const result = await assignVisit(issueKey, accountId, {}, region, { expectedAssignee, notOnTrip: true });
     if (!result.ok) return { ok: false, error: result.error };
     return { ok: true, message: `${issueKey} is assigned. Jira recorded the change under your name.` };
   });
@@ -324,7 +332,7 @@ async function searchIssues(jql, fields, limit) {
   const issues = [];
   let nextPageToken;
   while (issues.length < limit) {
-    const response = await api.asUser().requestJira(route`/rest/api/3/search/jql`, {
+    const response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/search/jql`, {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({ jql, fields, maxResults: Math.min(MAX_TICKETS, limit - issues.length), ...(nextPageToken ? { nextPageToken } : {}) })

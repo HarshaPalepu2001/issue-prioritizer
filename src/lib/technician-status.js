@@ -57,8 +57,9 @@ export function addDone(doneList, entry, timeZone) {
   return [...kept, { key: entry.key, summary: entry.summary || '', doneAt: entry.doneAt }];
 }
 
-/** True when a stored position belongs to the technician's current day on duty. */
+/** True when a stored position is an active trip GPS fix or belongs to the current day on duty. */
 export function isLivePosition(duty, position) {
+  if (position?.kind === 'gps') return Boolean(position.receivedAt);
   return (
     duty?.onDuty === true &&
     Boolean(position?.receivedAt) &&
@@ -90,7 +91,8 @@ export function combineStatus({ accountId, displayName, duty, position, jobs, no
           latitude: position.latitude,
           longitude: position.longitude,
           accuracy: position.accuracy ?? null,
-          recordedAt: position.recordedAt || null
+          recordedAt: position.recordedAt || null,
+          ...(position.kind ? { positionKind: position.kind } : {})
         }
       : HIDDEN_POSITION),
     // "Last seen": the latest time we heard from them. A time only, never a place.
@@ -101,5 +103,5 @@ export function combineStatus({ accountId, displayName, duty, position, jobs, no
 /** A technician status record as the dispatcher view may show it. */
 export function forDispatcher(status) {
   if (!status) return status;
-  return status.onDuty === true ? status : { ...status, ...HIDDEN_POSITION };
+  return status.onDuty === true || status.positionKind === 'gps' ? status : { ...status, ...HIDDEN_POSITION };
 }

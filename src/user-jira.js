@@ -5,6 +5,7 @@
 import api from '@forge/api';
 import { getUserAccessToken } from './atlassian-auth.js';
 import { jiraApiBase } from './lib/oauth.js';
+import { requestWithDeadline } from './lib/request.js';
 
 /** Thrown when the technician's Atlassian sign-in has expired or was revoked. */
 export class NeedsSignInError extends Error {
@@ -18,7 +19,7 @@ async function userJira(session, path, { method = 'GET', body, rawBody, headers 
   const accessToken = await getUserAccessToken(session.accountId);
   if (!accessToken) throw new NeedsSignInError();
 
-  const response = await api.fetch(`${jiraApiBase(session.cloudId)}${path}`, {
+  const response = await requestWithDeadline(api.fetch.bind(api), `${jiraApiBase(session.cloudId)}${path}`, {
     method,
     headers: {
       Accept: 'application/json',

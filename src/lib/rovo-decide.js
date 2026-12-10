@@ -48,9 +48,11 @@ export function waitingForMap(assignedRows) {
  * the available pool: the oldest unassigned visits (at most visitsPerRun),
  * each with its candidates, nearest first. `waitingFor` is waitingForMap
  * of the assigned visits. `more` counts visits left out,
- * plus any the search itself did not read.
+ * plus any the search itself did not read. `openVisits` is
+ * dispatch-grid openVisitCounts (null when not counted: each candidate's
+ * count is then null, never a guess).
  */
-export function briefAnswer({ space, plan, now = Date.now(), measuredAt = null, more = 0, waitingFor = new Map() }) {
+export function briefAnswer({ space, plan, now = Date.now(), measuredAt = null, more = 0, waitingFor = new Map(), openVisits = null }) {
   const waiting = plan?.waiting || [];
   const shown = waiting.slice(0, DECIDE_SETTINGS.visitsPerRun);
   if (shown.some((row) => (row.options || []).slice(0, DECIDE_SETTINGS.candidates).some((option) => !option.byRoad))) {
@@ -67,7 +69,9 @@ export function briefAnswer({ space, plan, now = Date.now(), measuredAt = null, 
         roadMinutes: option.minutes,
         measuredBy: BY_ROAD,
         now: stateText(option.state),
-        alreadyWaitingForThem: waitingFor.get(option.accountId) || null
+        alreadyWaitingForThem: waitingFor.get(option.accountId) || null,
+        openVisits: openVisits ? openVisits.get(option.accountId) || 0 : null,
+        isAssignee: Boolean(option.mine)
       }));
       return {
         key: row.key,
@@ -76,10 +80,35 @@ export function briefAnswer({ space, plan, now = Date.now(), measuredAt = null, 
         waitingMinutes: minutesSince(row.created, now),
         slaClocks: (row.slas || []).map(({ name, state, dueAt }) => ({ name, state, dueAt: dueAt || null })),
         candidates,
-        noneAvailable: candidates.length === 0
+        noneAvailable: candidates.length === 0,
+        // Why nobody: 'location' (no site position), 'nobody', 'far', 'busy'.
+        needs: row.needs || null
       };
     }),
     more: Math.max(0, waiting.length - shown.length) + (Number(more) || 0)
+  };
+}
+
+/**
+ * The Field Trip panel on one visit (src/dispatch.js loadVisitDispatch),
+ * from a one-visit brief and its plan: the brief's facts, the visit's
+ * assignee (for the Assign re-check) and `nearestFree`, the plan's pick for
+ * this visit alone (the nearest free technician within reach; the manager
+ * page's grid can differ, as it spreads technicians over every visit).
+ * { mode: 'none' } when the plan has no row; a measuring error is passed on.
+ */
+export function visitDispatchAnswer({ space, brief, plan }) {
+  if (brief?.error) return { mode: 'dispatch', space, error: brief.error };
+  const visit = brief?.visits?.[0];
+  const row = plan?.waiting?.[0];
+  if (!visit || !row) return { mode: 'none' };
+  return {
+    mode: 'dispatch',
+    space,
+    measuredAt: brief.measuredAt || null,
+    visit,
+    assignee: row.assignee || null,
+    nearestFree: row.suggested || null
   };
 }
 

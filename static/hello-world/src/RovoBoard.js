@@ -15,35 +15,18 @@
 // any push it missed.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { invoke, realtime, rovo, view } from '@forge/bridge';
+import { invoke, view } from '@forge/bridge';
 import { Avatar } from './App';
 import { ageText, AssignBar, openIssue, slaAtRisk, StateIcon } from './Manager';
-import {
-  emptyPickState,
-  mergeRunPicks,
-  mergeVisitPicks,
-  PAGE,
-  pageOf,
-  PER_RUN,
-  rowState,
-  WIDGET_ASSIGN_OPTIONS
-} from './rovoRows';
+import { PAGE, pageOf, PER_RUN, rowState, WIDGET_ASSIGN_OPTIONS } from './rovoRows';
+import { useRovoRun } from './useRovoRun';
 import './RovoBoard.css';
-
-const RUN_MINUTES = 60;
-const DISPATCHER = { type: 'forge', agentKey: 'field-trip-dispatcher', agentName: 'Field Trip Dispatcher' };
 
 /** "3.1" or "~6.8" (a road estimate). */
 const kmOf = (pick) => `${pick.measuredBy === 'road estimate' ? '~' : ''}${Number(pick.roadKm).toFixed(1)}`;
 const stateOf = (now) => (now?.startsWith('on site') ? 'site' : now?.startsWith('on the way') ? 'road' : null);
-const parse = (payload) => {
-  if (typeof payload !== 'string') return payload;
-  try {
-    return JSON.parse(payload);
-  } catch {
-    return null;
-  }
-};
+/** "· 2 open" when counted (Assigned, En Route, In Progress), nothing when not. */
+export const openText = (count) => (Number.isFinite(count) ? `· ${count} open` : '');
 
 /** The space this widget is for: the page's project, else the widget's setting, else none (the viewer's first). */
 function spaceFromContext(context) {
@@ -56,14 +39,29 @@ function spaceFromContext(context) {
 export function RovoBoardEdit() {
   const [spaces, setSpaces] = useState(null);
   const [spaceId, setSpaceId] = useState('');
+  const [error, setError] = useState(null);
 
   useEffect(() => {
-    Promise.all([view.getContext(), invoke('getDispatchGrid', {})]).then(([context, grid]) => {
-      setSpaces(grid?.spaces || []);
-      setSpaceId(context?.extension?.gadgetConfiguration?.spaceId || grid?.space?.id || '');
-    });
+    let live = true;
+    Promise.all([view.getContext(), invoke('getDispatchGrid', {})])
+      .then(([context, grid]) => {
+        if (!live) return;
+        if (grid?.success === false) {
+          setError(grid.message || 'Could not load spaces.');
+          return;
+        }
+        setSpaces(grid?.spaces || []);
+        setSpaceId(context?.extension?.gadgetConfiguration?.spaceId || grid?.space?.id || '');
+      })
+      .catch((caught) => {
+        if (live) setError(caught?.message || 'Could not load spaces.');
+      });
+    return () => {
+      live = false;
+    };
   }, []);
 
+  if (error) return <div className="rb flag error">{error}</div>;
   if (!spaces) return <div className="rb">Loading…</div>;
   return (
     <form
@@ -95,7 +93,7 @@ const WAITING_TEXT = {
   notDecided: 'Rovo did not decide this one. Click Let Rovo decide again.'
 };
 
-function RovoPicks({ row, picks, state, onPick, chosen }) {
+export function RovoPicks({ row, picks, state, onPick, chosen }) {
   const [wanted, setPage] = useState(0);
   // With nobody near at all the app's line already says so.
   if (state === 'none' && !row.options?.length) return null;
@@ -129,6 +127,7 @@ function RovoPicks({ row, picks, state, onPick, chosen }) {
                       </span>
                     )}
                     {pick.alreadyWaitingForThem && <span className="rb-state">· has {pick.alreadyWaitingForThem}</span>}
+                    {openText(pick.openVisits) && <span className="rb-state">{openText(pick.openVisits)}</span>}
                   </span>
                   {pick.reason && <span className="rb-reason">{pick.reason}</span>}
                 </span>
@@ -210,19 +209,9 @@ const fromRovo = (pick) => ({
 export default function RovoBoard() {
   const [grid, setGrid] = useState(null);
   const [error, setError] = useState(null);
-  const [rovoOn, setRovoOn] = useState(false);
-  const [run, setRun] = useState(null); // { runId, startedAt, visits: [{ key, noneAvailable }] | null }
-  // Store picks and their per-visit version metadata together so every React
-  // state update merges monotonically without ref side effects.
-  const [pickState, setPickState] = useState(emptyPickState);
   const [assigning, setAssigning] = useState(null); // { row, pick, fromRovo }
-  const [starting, setStarting] = useState(false);
-  const [note, setNote] = useState(null);
   const spaceId = useRef(null);
-  const subscription = useRef(null);
-  // The run events and read-backs are for; anything for another run is ignored.
-  const currentRun = useRef(null);
-  const picks = pickState.picks;
+  const { rovoOn, run, picks, starting, note, start, catchUpRun } = useRovoRun();
 
   const load = useCallback(async () => {
     setError(null);
@@ -235,89 +224,17 @@ export default function RovoBoard() {
     }
   }, []);
 
-  // Recover saved picks and merge by per-visit version so newer catch-up reads
-  // replace stale local picks while stale reads never overwrite newer pushes.
-  const catchUp = useCallback(async (runId) => {
-    if (currentRun.current !== runId) return;
-    const found = await invoke('getRovoRun', { runId }).catch(() => null);
-    if (!found?.success || found.runId !== runId || currentRun.current !== runId) return;
-    setRun((current) => (current?.runId === runId ? { ...current, visits: current.visits || found.visits || null } : current));
-    setPickState((current) => (currentRun.current === runId ? mergeRunPicks(current, found.picks, found.revisions) : current));
-  }, []);
-
-  const stopListening = () => {
-    const live = subscription.current;
-    subscription.current = null;
-    live?.handle?.unsubscribe();
-  };
-
-  /** Listen on the manager's channel for `runId`'s events. */
-  const listen = useCallback(async (runId, channel, token) => {
-    stopListening();
-    // Reserve this slot before awaiting: cleanup or another run can replace
-    // it while the bridge is still establishing the subscription.
-    const pending = { handle: null };
-    subscription.current = pending;
-    const handle = await realtime.subscribeGlobal(
-      channel,
-      (payload) => {
-        const event = parse(payload);
-        if (!event || subscription.current !== pending || event.runId !== runId || currentRun.current !== runId) return;
-        if (event.visitKey) {
-          setPickState((current) =>
-            mergeVisitPicks(current, event.visitKey, event.picks, { revision: event.revision, at: event.at })
-          );
-        }
-        if (event.visits) setRun((current) => (current?.runId === event.runId ? { ...current, visits: event.visits } : current));
-      },
-      { token }
-    );
-    if (subscription.current !== pending || currentRun.current !== runId) {
-      handle.unsubscribe();
-      return false;
-    }
-    pending.handle = handle;
-    return true;
-  }, []);
-
-  /** Make `found` (getRovoRun's answer) the run shown. */
-  const show = (found) => {
-    currentRun.current = found.runId;
-    setRun({ runId: found.runId, startedAt: Date.parse(found.createdAt) || Date.now(), visits: found.visits || null });
-    setPickState(mergeRunPicks(emptyPickState(), found.picks, found.revisions));
-  };
-
   useEffect(() => {
-    let active = true;
     view.getContext().then((context) => {
       spaceId.current = spaceFromContext(context);
       load();
     });
-    rovo
-      .isEnabled()
-      .then((enabled) => setRovoOn(enabled === true))
-      .catch(() => setRovoOn(false));
-    // The manager's latest run, if it is still kept (a reload, or a widget opened late).
-    invoke('getRovoRun', {})
-      .then(async (found) => {
-        if (!active || !found?.success || !found.runId || currentRun.current) return;
-        show(found);
-        // Picks saved between the restore snapshot and subscription are
-        // absent from both the snapshot and the live stream.
-        if (await listen(found.runId, found.channel, found.token)) await catchUp(found.runId);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      currentRun.current = null;
-      stopListening();
-    };
-  }, [load, listen, catchUp]);
+  }, [load]);
 
   const refresh = useCallback(() => {
-    if (run && Date.now() - run.startedAt <= RUN_MINUTES * 60000) catchUp(run.runId);
+    catchUpRun();
     load();
-  }, [catchUp, load, run]);
+  }, [catchUpRun, load]);
 
   useEffect(() => {
     const onShow = () => {
@@ -327,26 +244,9 @@ export default function RovoBoard() {
     return () => document.removeEventListener('visibilitychange', onShow);
   }, [refresh]);
 
-  const decide = async () => {
-    if (starting) return;
-    setStarting(true);
-    setNote(null);
+  const decide = () => {
     setAssigning(null);
-    try {
-      const started = await invoke('startRovoRun', { spaceId: grid.space.id });
-      if (!started?.success) return setNote(started?.message || 'Could not start Rovo.');
-      show({ runId: started.runId, createdAt: new Date().toISOString(), visits: null, picks: {}, revisions: {} });
-      if (!(await listen(started.runId, started.channel, started.token))) return;
-      await rovo.open({ ...DISPATCHER, prompt: started.prompt });
-    } catch (caught) {
-      currentRun.current = null;
-      stopListening();
-      setRun(null);
-      setPickState(emptyPickState());
-      setNote(caught.message || 'Could not start Rovo.');
-    } finally {
-      setStarting(false);
-    }
+    start(grid.space.id);
   };
 
   if (error) return <div className="rb flag error">{error}</div>;
