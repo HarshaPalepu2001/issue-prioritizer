@@ -1,6 +1,6 @@
 # Current state
 
-Last updated: 11 Dec 2026 (full-system verification of the local tree, no deploy; development is v6.30.0: Field Trip panel per-visit dispatch, Reassign technician 71, trip-sharing fix; local post-v6.30.0 verification/fix tree is uncommitted and NOT deployed). **Update this file whenever you deploy, commit, or finish/abandon a piece of work.** It is the first thing the next person or agent reads to know where things stand.
+Last updated: 11 Dec 2026 (full-system verification of the local tree, no deploy; committed; development is v6.30.0: Field Trip panel per-visit dispatch, Reassign technician 71, trip-sharing fix; local post-v6.30.0 verification/fix tree is uncommitted and NOT deployed). **Update this file whenever you deploy, commit, or finish/abandon a piece of work.** It is the first thing the next person or agent reads to know where things stand.
 
 ## What is live
 
@@ -10,8 +10,7 @@ Last updated: 11 Dec 2026 (full-system verification of the local tree, no deploy
 
 ## Git
 
-- Branch `Field-Trip`, not pushed since 8 Dec. `f81088a` = `6.27.0` (375 tests).
-- **Live `v6.30.0` vs local working tree (uncommitted, post-`v6.30.0` fixes NOT deployed)**: `v6.30.0` in `development` shipped the Android wrapper, the 10 Dec trip-sharing fix, the Field Trip panel, and Reassign technician (71), but none of those changes are committed in git yet (`HEAD` is `e8bf6d9` / branch `Field-Trip`), and the local working tree now also contains post-`v6.30.0` verification and bug-fix changes (e.g. Forge 25 s request-budget/deadline hardening, `handleSaveForm` auth-before-read ordering, and regression tests) that are uncommitted and **not deployed**. Everything `git status` shows (Android wrapper: `android/`, `src/mobile-*.js`, `src/live-trip.js`, `LiveTrip.js`, and edits to `manifest.yml`, `technician-app.js`, `technician-page.js`, `sessions.js`, `dispatch.js`, …) remains uncommitted.
+- Branch `Field-Trip`, not pushed since 8 Dec. Commits on 11 Dec, at Harsha's "commit everything": `fa89e9a` = Forge app as deployed in `v6.30.0` plus the local post-6.30.0 fixes (12 review findings, request budget, panel label), `9eac7de` = Android wrapper (`android/` and its docs). Everything in `development` is now committed; the post-6.30.0 fixes are committed but **not deployed**.
 - `.impeccable/` (design tool output, previews) is untracked on purpose.
 
 ## Built and live (by area)
@@ -29,7 +28,7 @@ Last updated: 11 Dec 2026 (full-system verification of the local tree, no deploy
 - **Handoff modules not built**: audit flags (Module 4) as designed, issue panel and glance (Module 5), Proof Submitted At write at Complete visit, forensic retention, admin page for spaces, dropping the Field Technician field from code (`trip-capture.js`, `visit-rules.js` still read it).
 - **Multi-site install** (Codegeist blocker): ids hard-wired in `src/spaces.js`; needs per-site config and its own OAuth client + map keys.
 
-## Verification 11 December (local tree, not deployed, not committed)
+## Verification 11 December (local tree, not deployed; committed in fa89e9a / 9eac7de)
 
 Checked the post-v6.30.0 working tree (the 12 review fixes and the Forge request budget: `src/lib/request.js`, `withRequestBudget` around every resolver, web trigger, Rovo action and the validator (20 s); every Jira/Ola/Geoapify call bounded; at most one safe GET retry).
 - Automated: `npm test` 562 pass; `npm run build` ok; `forge lint` 0 errors (known `app.rovo` warning); `git diff --check` clean. Android (JDK 21 from Homebrew, set `JAVA_HOME`): `testDebugUnitTest` 36 pass, `lintDebug` 10 warnings 0 errors, `assembleDebug` ok, `connectedDebugAndroidTest` 10 pass on emulator-5580 (Android 15).
