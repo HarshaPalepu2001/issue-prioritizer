@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Field Trip</string>
+    <string name="error_missing_url">This build needs its Field Trip technician URL. See android/README.md.</string>
+    <string name="error_update_webview">Update Android System WebView to use Field Trip.</string>
+    <string name="error_backend_not_deployed">The Android app is installed. Its matching Field Trip backend needs to be deployed before you can sign in. Reopen the app after deployment.</string>
+    <string name="error_page_unavailable">Field Trip could not load. Check your connection and reopen the app.</string>
+</resources>

@@ -1,0 +1,7 @@
+.gradle/
+**/build/
+local.properties
+*.keystore
+*.jks
+app/src/androidTest/assets/technician.html
+!gradle/wrapper/gradle-wrapper.jar
