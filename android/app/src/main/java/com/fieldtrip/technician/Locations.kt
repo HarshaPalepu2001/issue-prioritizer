@@ -33,25 +33,61 @@ class Locations(private val context: Context) {
         return listener
     }
     fun stop(listener: LocationListener) { manager.removeUpdates(listener) }
-    fun fresh(): JSONObject {
+    /**
+     * One reading for a trip action. Listens to GPS and network until a reading is at least as
+     * accurate as [targetM], or [waitMs] pass; then sends the most accurate one seen. The network
+     * position usually arrives first and is coarse (about 100 m), so taking the first reading
+     * never gave GPS time to answer (found on a real phone, 11 Dec).
+     */
+    fun fresh(targetM: Double = DEFAULT_TARGET_M, waitMs: Long = FIX_WAIT_MS): JSONObject {
+        val target = if (targetM.isFinite() && targetM > 0) targetM else DEFAULT_TARGET_M
+        val picker = FixPicker<Location>(target)
         val future = CompletableFuture<Location>()
         var listener: LocationListener? = null
         Handler(Looper.getMainLooper()).post {
             try {
                 listener = listen { point ->
                     if (mock(point)) { future.completeExceptionally(Exception("Mock location is enabled. Turn it off before starting a trip.")); return@listen }
-                    if (android.os.SystemClock.elapsedRealtimeNanos() - point.elapsedRealtimeNanos <= 30000000000L && !mock(point) && point.hasAccuracy() && point.accuracy <= 100) future.complete(point)
+                    val ageNanos = android.os.SystemClock.elapsedRealtimeNanos() - point.elapsedRealtimeNanos
+                    if (ageNanos > MAX_AGE_NANOS || !point.hasAccuracy()) return@listen
+                    if (synchronized(picker) { picker.offer(point, point.accuracy.toDouble()) }) future.complete(point)
                 }
             } catch (error: Exception) { future.completeExceptionally(error) }
         }
-        try { return point(future.get(30, TimeUnit.SECONDS)) }
+        try { return point(future.get(waitMs, TimeUnit.MILLISECONDS)) }
         catch (error: java.util.concurrent.ExecutionException) { throw (error.cause as? Exception ?: error) }
-        catch (_: java.util.concurrent.TimeoutException) { throw Exception("Could not get a GPS fix in time. Check location signal and try again.") }
+        catch (_: java.util.concurrent.TimeoutException) {
+            val best = synchronized(picker) { picker.best }
+            return point(best ?: throw Exception("Could not get a GPS fix in time. Check location signal and try again."))
+        }
         finally { Handler(Looper.getMainLooper()).post { listener?.let { stop(it) } } }
     }
     companion object {
+        const val DEFAULT_TARGET_M = 100.0
+        const val FIX_WAIT_MS = 30_000L
+        private const val MAX_AGE_NANOS = 30_000_000_000L
         @Suppress("DEPRECATION") fun mock(point: Location): Boolean = if (Build.VERSION.SDK_INT >= 31) point.isMock else point.isFromMockProvider
         fun point(location: Location): JSONObject = JSONObject().put("latitude", location.latitude).put("longitude", location.longitude)
             .put("accuracy", location.accuracy.toDouble()).put("recordedAt", Instant.ofEpochMilli(location.time).toString()).put("isMock", mock(location))
     }
+}
+
+/**
+ * Chooses the reading a trip action sends: the first one at least as accurate as [targetM],
+ * otherwise the most accurate one offered. Readings worse than [MAX_USABLE_M] are ignored.
+ * Pure, so it is unit tested without a phone. Not thread-safe: callers synchronize.
+ */
+class FixPicker<T>(private val targetM: Double) {
+    var best: T? = null
+        private set
+    private var bestAccuracy = Double.MAX_VALUE
+
+    /** Offers a reading; true when it is good enough to send now. */
+    fun offer(point: T, accuracyM: Double): Boolean {
+        if (!accuracyM.isFinite() || accuracyM < 0 || accuracyM > MAX_USABLE_M) return false
+        if (accuracyM < bestAccuracy) { best = point; bestAccuracy = accuracyM }
+        return accuracyM <= targetM
+    }
+
+    companion object { const val MAX_USABLE_M = 1000.0 }
 }

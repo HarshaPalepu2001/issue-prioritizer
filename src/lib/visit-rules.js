@@ -103,6 +103,22 @@ export function checkCapture(visit, action) {
   return [];
 }
 
+/**
+ * The Audit Flags option an End trip reading must carry, or null: set only
+ * when the reading is worse than endMaxAccuracyM and the space names the
+ * option and the field.
+ */
+export function weakEndFlag(space, capture, settings) {
+  const option = space?.auditFlagOptions?.lowEndAccuracy;
+  if (!option || !space.fields?.auditFlags) return null;
+  return capture?.action === 'end' && capture.accuracy > settings.endMaxAccuracyM ? option : null;
+}
+
+/** True when a multi-select value (Jira options or { value }) holds `option`. */
+export function hasAuditFlag(value, option) {
+  return Array.isArray(value) && value.some((item) => item?.value === option);
+}
+
 // ---------------------------------------------------------------------------
 // Stage rules
 // ---------------------------------------------------------------------------
@@ -174,12 +190,22 @@ export function checkEndTrip(visit) {
 
   const failures = [];
 
-  // A fuzzy reading can't prove the radius rule either way, so it comes first.
+  // A fuzzy reading never blocks the technician (Harsha, 2026-12-11): it is
+  // recorded with an audit flag, which must be on the visit. A space with no
+  // flag option configured still refuses it.
   if (capture.accuracy > settings.endMaxAccuracyM) {
-    failures.push({
-      check: 'weak-gps',
-      message: `Your location is only accurate to ±${Math.round(capture.accuracy)} m; it must be ±${settings.endMaxAccuracyM} m or better to end the trip.`,
-    });
+    const flag = weakEndFlag(space, capture, settings);
+    if (!flag) {
+      failures.push({
+        check: 'weak-gps',
+        message: `Your location is only accurate to ±${Math.round(capture.accuracy)} m; it must be ±${settings.endMaxAccuracyM} m or better to end the trip.`,
+      });
+    } else if (!hasAuditFlag(fields[space.fields.auditFlags], flag)) {
+      failures.push({
+        check: 'flag-missing',
+        message: `The "${flag}" audit flag is missing from the visit, so End trip was refused.`,
+      });
+    }
   }
 
   // Recomputed from the capture, never taken from the field.

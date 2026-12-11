@@ -4,6 +4,13 @@ Everything Harsha (the product owner) has decided across the Claude Code session
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 11 December 2026 — Weak GPS never blocks End trip; it is flagged
+
+- **Context.** During the first real-phone test (Nothing A015, indoors), End trip on FV-22 was refused three times for `weak-gps`. The phone had no satellite fix, only a ±100 m Wi-Fi/network position, and End trip required ±50 m. Harsha: "if a technician's got a cheap phone, please don't blame him to end the trip".
+- **Decision (option B, "Never block, flag it").** A reading worse than `endMaxAccuracyM` (±50 m) no longer refuses End trip. The arrival rule is unchanged: the reported point must be within `arrivalRadiusM` (50 m) of Site Coordinates. When accuracy is worse than ±50 m, the app writes the **"Low GPS accuracy at End trip"** Audit Flag alongside Trip End GPS Accuracy, and the validator requires that flag on the visit. Both are measured facts, not predictions. A space with no flag option configured still refuses (fail closed).
+- **Try hard first.** Before sending, the Android app waits up to 30 s for a reading good enough for the action, then sends the best one it saw. The browser trip client still takes a single reading; that is a known follow-up (`state.md`). This fixes an Android bug: the app took the first ±100 m network position within about 1 s and never waited for GPS.
+- **Supersedes** fv-handoff FT-V5's "GPS accuracy ≤ 50 m" refusal and "GPS reading worse than ±50 m → … refuses". Start trip's ±100 m rule is unchanged.
+
 ## 10 December 2026 — Manager assignment (the "Manager Assignment Plan" PDF)
 
 - A PDF plan (JSM fields → Jira Automation + external ranking endpoint writing "Suggested Technician / Reason" fields → Forge panel) was measured against the app. Its Automation, external service and suggestion fields are **ruled out** (hard rules 1 and 2; the 9 Dec spec's anti-goal "a recommendation written into a Jira field").
@@ -40,6 +47,9 @@ When Harsha decides something new, add it here in the same change as the code, w
 - **What it is.** Field service management inside Jira Service Management. Two parts, one product: the Forge app (backend, Jira-side modules) and the technician web app it serves. "jira and forge and app, this app is the UI, forge is the backend and jsm is where the work will be handled" (26 Nov).
 - **Who we compete with.** "our competition would be salesforce FSM, servicenow FSM … cheaper alternative is JSM + Field Trip" (8 Dec). Build it as a serious product, not a demo (4 Dec).
 - **Audit is the point.** Every visit must answer the 8 questions in `fv-handoff.md` (who, assigned when, started when, arrived when, completed when, proof when, closed when, feedback).
+- **Visibility of on-site work** (11 Dec): "the apps main aim to bring visibility of the work that is done offline, on-site, so yes this helps for orgs who have technicians that work offline". Here "offline" means work done away from the office, on site. Separate from that, the phone app still needs a mobile connection for Start trip, End trip and Complete visit. Only GPS points queue without signal (`android-app.md` §7).
+- **Scheduling is deliberately simple** (11 Dec): distance order plus Let Rovo decide, with no scheduling or capacity engine. "this is a deliberate to portray how simple rovo makes manager life in JSM." Don't propose a Gantt or optimiser without asking.
+- **Billing: not built** (11 Dec): "today we don't have billing. but we can definitely bring that up thanks to the site that's hosted by atlassian". Not scoped yet. Parts, inventory, crews, skills and contracts aren't scoped either.
 - **Codegeist 2026** is being considered, not decided (8 Dec). Deadline 22 Dec 2026 12:00 PT (01:30 IST 23 Dec). The app must install on a judge's site, so hard-wired site ids in `src/spaces.js` are the biggest gap. Bonus categories that fit: Best Agents (rovo:agent / actions), rovo:mcp.
 
 ## 2. Hard rules (never break without asking Harsha)

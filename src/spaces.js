@@ -18,6 +18,9 @@
 //                    it lands in
 //     fields         visit field ids (written by the app, read by the rules)
 //     reachedOption  "Feedback Call Outcome" option that needs a rating
+//     auditFlagOptions  Audit Flags option names the app writes:
+//                    lowEndAccuracy  End trip read worse than endMaxAccuracyM.
+//                    Without it, such an End trip is refused (fail closed)
 //     checklistForm  form that must be submitted before Complete visit
 //     minSitePrecision  least precise geocode written as Site Coordinates:
 //                    'exact' (the building) by default, because a street or
@@ -105,6 +108,7 @@ export const SPACES = {
         auditNotes: 'customfield_13683',
       },
       reachedOption: { id: '19268', value: 'Reached' },
+      auditFlagOptions: { lowEndAccuracy: 'Low GPS accuracy at End trip' },
       checklistForm: 'On-site completion checklist',
       minSitePrecision: 'exact',
       // PLACEHOLDERS: the real regions are an open decision (handoff), so

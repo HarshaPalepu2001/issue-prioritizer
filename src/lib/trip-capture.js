@@ -24,9 +24,9 @@
 // Everything that talks to Forge is passed in as `deps` (src/visit-jira.js),
 // so the flow is unit tested with fakes. No coordinates are ever logged.
 
-import { visitSpaceFor, VISIT_SPACES } from '../field-visit-config.js';
+import { DEFAULT_VISIT_SETTINGS, visitSpaceFor, VISIT_SPACES } from '../field-visit-config.js';
 import { effectiveSettings } from './workflow-validator.js';
-import { STAGE_RULES } from './visit-rules.js';
+import { STAGE_RULES, weakEndFlag } from './visit-rules.js';
 import { formatCoordinates, parseCoordinates } from './coordinates.js';
 import { haversineKm } from './distance.js';
 import { precisionAtLeast } from '../spaces.js';
@@ -96,7 +96,7 @@ export function buildCapture({ action, issueKey, accountId, now, reading, route 
  * The fields a trip writes, keyed by field id, in the form Jira accepts.
  * Times are server time (the capture time), never the phone's clock.
  */
-export function tripFields(space, capture, issueFields) {
+export function tripFields(space, capture, issueFields, settings = DEFAULT_VISIT_SETTINGS) {
   const f = space.fields;
   const at = jiraDateTime(capture.capturedAt);
 
@@ -113,7 +113,7 @@ export function tripFields(space, capture, issueFields) {
   }
 
   const site = parseCoordinates(issueFields[f.siteCoordinates]);
-  return {
+  const writes = {
     [f.tripEndedAt]: at,
     [f.tripEndCoordinates]: formatCoordinates(capture),
     [f.tripEndGpsAccuracy]: round(capture.accuracy, 1),
@@ -121,11 +121,28 @@ export function tripFields(space, capture, issueFields) {
     [f.arrivalDistance]: site ? Math.round(haversineKm(capture, site) * 1000) : null,
     [f.travelTime]: minutesBetween(Date.parse(issueFields[f.tripStartedAt]), capture.capturedAt)
   };
+  const flag = weakEndFlag(space, capture, settings);
+  if (flag) writes[f.auditFlags] = withAuditFlag(issueFields[f.auditFlags], flag);
+  return writes;
+}
+
+/**
+ * Audit Flags with `option` added: flags are never removed, so every flag
+ * already on the visit is kept (by option id, as Jira accepts it back).
+ */
+export function withAuditFlag(current, option) {
+  const kept = (Array.isArray(current) ? current : []).filter((item) => item?.value !== option).map(writableOption);
+  return [...kept, { value: option }];
+}
+
+function writableOption(item) {
+  return item?.id != null ? { id: String(item.id) } : { value: item?.value };
 }
 
 /** A field's current value in the form Jira accepts back (for a rollback). */
 function writableValue(value) {
   if (value == null) return null;
+  if (Array.isArray(value)) return value.map(writableOption);
   if (typeof value === 'object' && typeof value.accountId === 'string') return { accountId: value.accountId };
   return value;
 }
@@ -316,7 +333,7 @@ export function createTripCapture(deps) {
     // Every rule except "a route exists" first, so a refused tap costs no
     // route call.
     const preview = action === 'start' ? { ...capture, route: ANY_ROUTE } : capture;
-    const early = check(space, settings, issue, preview, tripFields(space, preview, issue.fields));
+    const early = check(space, settings, issue, preview, tripFields(space, preview, issue.fields, settings));
     if (early.length) return refuse(context, early);
 
     if (action === 'start') {
@@ -331,7 +348,7 @@ export function createTripCapture(deps) {
       context.capture = capture;
     }
 
-    const writes = tripFields(space, capture, issue.fields);
+    const writes = tripFields(space, capture, issue.fields, settings);
     const failures = check(space, settings, issue, capture, writes);
     if (failures.length) return refuse(context, failures);
 

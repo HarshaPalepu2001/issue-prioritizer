@@ -192,7 +192,7 @@ class MainActivity : Activity() {
                         return@execute
                     }
                     if (command in setOf("location", "tripStart", "tripEnd", "tripResume")) {
-                        controller.tasks.submit(controller.tasks.fixes, guard, { controller.locations.fresh() }) { result ->
+                        controller.tasks.submit(controller.tasks.fixes, guard, { controller.locations.fresh(args.optDouble("maxAccuracyM", Locations.DEFAULT_TARGET_M)) }) { result ->
                             val reading = result.getOrNull()
                             if (reading == null) complete(result)
                             else if (command == "location") complete(result)

@@ -17,7 +17,9 @@ export const DEFAULT_VISIT_SETTINGS = {
   // that wants starts at the site refused sets a minimum distance in metres.
   startMaxAccuracyM: 100,
   startMinDistanceFromSiteM: 0,
-  // End trip: within 50 m of the customer, GPS ±50 m or better.
+  // End trip: within 50 m of the customer. A reading worse than ±50 m is
+  // not refused: it is flagged "Low GPS accuracy at End trip" (Harsha,
+  // 2026-12-11), unless the space has no such flag option.
   arrivalRadiusM: 50,
   endMaxAccuracyM: 50,
   // A capture record older than this is not accepted.

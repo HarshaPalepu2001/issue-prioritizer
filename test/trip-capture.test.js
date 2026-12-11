@@ -235,11 +235,55 @@ test('End trip just inside and just outside the radius', async () => {
   assert.equal(outside.status, 409);
 });
 
-test('a weak GPS reading is refused at both trips', async () => {
+test('a weak GPS reading is refused at Start trip', async () => {
   const start = await startTrip(world(), FAR_AWAY, 150);
-  const end = await endTrip(enRoute(), NEAR_SITE, 60);
   assert.deepEqual(start.body.checks, ['weak-gps']);
-  assert.deepEqual(end.body.checks, ['weak-gps']);
+});
+
+test('a weak End trip reading is recorded with the Low GPS flag, never refused (Harsha, 11 Dec)', async () => {
+  const flag = FV.auditFlagOptions.lowEndAccuracy;
+  const w = enRoute();
+  const result = await endTrip(w, NEAR_SITE, 100);
+  assert.equal(result.status, 200);
+  assert.equal(w.issue.fields.status.id, STATUS.IN_PROGRESS);
+  assert.equal(w.issue.fields[F.tripEndGpsAccuracy], 100);
+  assert.deepEqual(w.issue.fields[F.auditFlags], [{ value: flag }]);
+});
+
+test('End trip with good GPS writes no audit flag', async () => {
+  const w = enRoute();
+  assert.equal((await endTrip(w, NEAR_SITE, 50)).status, 200);
+  assert.equal(w.issue.fields[F.auditFlags], undefined);
+});
+
+test('the Low GPS flag keeps every flag already on the visit', async () => {
+  const flag = FV.auditFlagOptions.lowEndAccuracy;
+  const w = enRoute({ [F.auditFlags]: [{ self: 'x', value: 'End trip tried beyond 50 m of customer', id: '19278' }] });
+  assert.equal((await endTrip(w, NEAR_SITE, 80)).status, 200);
+  assert.deepEqual(w.issue.fields[F.auditFlags], [{ id: '19278' }, { value: flag }]);
+
+  const again = enRoute({ [F.auditFlags]: [{ value: flag, id: '19279' }] });
+  assert.equal((await endTrip(again, NEAR_SITE, 80)).status, 200);
+  assert.deepEqual(again.issue.fields[F.auditFlags], [{ value: flag }]);
+});
+
+test('a weak End trip beyond the radius is still refused, and writes no flag', async () => {
+  const w = enRoute();
+  const result = await endTrip(w, FAR_AWAY, 100);
+  assert.equal(result.status, 409);
+  assert.deepEqual(result.body.checks, ['too-far']);
+  assert.equal(w.issue.fields[F.auditFlags], undefined);
+});
+
+test('a failed End trip puts the audit flags back as they were', async () => {
+  const w = enRoute({ [F.auditFlags]: [{ value: 'Revisit required', id: '19285' }] }, { fail: { transition: { status: 500 } } });
+  const result = await endTrip(w, NEAR_SITE, 100);
+  assert.equal(result.status, 502);
+  assert.deepEqual(w.issue.fields[F.auditFlags], [{ id: '19285' }]);
+
+  const none = enRoute({}, { fail: { transition: { status: 500 } } });
+  await endTrip(none, NEAR_SITE, 100);
+  assert.equal(none.issue.fields[F.auditFlags], null);
 });
 
 test('Start trip at the customer site is recorded by default, even with a 0 km route', async () => {

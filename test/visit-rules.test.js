@@ -4,7 +4,7 @@ import { checkClose, checkCompleteVisit, checkEndTrip, checkStartTrip, metresBet
 import { DEFAULT_VISIT_SETTINGS } from '../src/field-visit-config.js';
 import { formatCoordinates } from '../src/lib/coordinates.js';
 import {
-  APP, ARRIVED_AT, DISPATCHER, F, FAR_AWAY, NEAR_SITE, NOW, SITE, SUBMITTED_CHECKLIST, TECH,
+  APP, ARRIVED_AT, DISPATCHER, F, FAR_AWAY, FV, NEAR_SITE, NOW, SITE, SUBMITTED_CHECKLIST, TECH,
   endCapture, fieldsBeforeComplete, fieldsBeforeEnd, fieldsBeforeStart, photo, startCapture, visit,
 } from './visit-fixtures.js';
 
@@ -145,9 +145,30 @@ describe('End trip', () => {
     assert.deepEqual(checksOf(checkEndTrip(end({ settings: withSettings({ arrivalRadiusM: away - 1 }) }))), ['too-far']);
   });
 
-  test('GPS: ±50 m passes, ±65 m refuses', () => {
+  test('GPS: ±50 m passes; worse never refuses but must carry the Low GPS flag (Harsha, 11 Dec)', () => {
+    const flag = FV.auditFlagOptions.lowEndAccuracy;
+    const flagged = fieldsBeforeEnd({ [F.auditFlags]: [{ value: flag, id: '19279' }] });
     assert.deepEqual(checkEndTrip(end({ capture: endCapture({ accuracy: 50 }) })), []);
-    assert.deepEqual(checksOf(checkEndTrip(end({ capture: endCapture({ accuracy: 65 }) }))), ['weak-gps']);
+    assert.deepEqual(checkEndTrip(end({ capture: endCapture({ accuracy: 50.1 }), fields: flagged })), []);
+    assert.deepEqual(checkEndTrip(end({ capture: endCapture({ accuracy: 100 }), fields: flagged })), []);
+    assert.deepEqual(checksOf(checkEndTrip(end({ capture: endCapture({ accuracy: 65 }) }))), ['flag-missing']);
+    const otherFlag = fieldsBeforeEnd({ [F.auditFlags]: [{ value: 'Revisit required' }] });
+    assert.deepEqual(checksOf(checkEndTrip(end({ capture: endCapture({ accuracy: 65 }), fields: otherFlag }))), ['flag-missing']);
+  });
+
+  test('weak GPS still has to be within the radius by the reported point', () => {
+    const fields = fieldsBeforeEnd({
+      [F.tripEndCoordinates]: formatCoordinates(FAR_AWAY),
+      [F.arrivalDistance]: Math.round(metresBetween(FAR_AWAY, SITE)),
+      [F.auditFlags]: [{ value: FV.auditFlagOptions.lowEndAccuracy }],
+    });
+    assert.deepEqual(checksOf(checkEndTrip(end({ capture: endCapture({ ...FAR_AWAY, accuracy: 100 }), fields }))), ['too-far']);
+  });
+
+  test('a space with no Low GPS flag option still refuses weak GPS (fail closed)', () => {
+    const space = { ...FV, auditFlagOptions: undefined };
+    assert.deepEqual(checksOf(checkEndTrip(end({ space, capture: endCapture({ accuracy: 65 }) }))), ['weak-gps']);
+    assert.deepEqual(checkEndTrip(end({ space, capture: endCapture({ accuracy: 50 }) })), []);
   });
 
   test('refuses from the ticket, without a capture, or with the start capture', () => {

@@ -368,6 +368,35 @@ test('owned interrupted trip with startCapture allows End trip cleanly', async (
   assert.equal(endedCalled, true);
 });
 
+test('End trip asks the app for the accuracy the space needs, and says it is reading GPS', async () => {
+  const enRouteJob = { key: 'FV-41', summary: 'Fix fridge', status: 'En Route', visit: true, trip: { action: 'end', maxAccuracyM: 50, arrivalRadiusM: 50 }, slas: [], latitude: 12.97, longitude: 77.6 };
+  let endArgs = null;
+  let release;
+  const page = openPage({
+    native: (cmd, args) => {
+      if (cmd === 'tripStatus') {
+        return { trip: { id: 't41', issueKey: 'FV-41', phase: 'active', owned: true, startCapture: { recordedAt: new Date().toISOString() },
+          latest: { recordedAt: new Date().toISOString(), accuracy: 10 } } };
+      }
+      if (cmd === 'tripEnd') {
+        endArgs = args;
+        return new Promise((resolve) => { release = () => resolve({ trip: { id: 't41', issueKey: 'FV-41', phase: 'ended' }, capture: { recordedAt: new Date().toISOString() } }); });
+      }
+      if (cmd === 'api' && args.path.startsWith('/api/jobs')) return { status: 200, body: { ...JOBS, jobs: [enRouteJob] } };
+      return native(cmd, args);
+    }
+  });
+  await flush(page);
+  collectActions(page.byId('jobs')).find((btn) => btn.textContent === 'End trip').onclick();
+  await flush(page, 2);
+  collectActions(page.byId('sheetContent')).find((btn) => btn.textContent === 'End trip').onclick();
+  await flush(page);
+  assert.deepEqual(endArgs, { issueKey: 'FV-41', maxAccuracyM: 50 });
+  assert.match(page.byId('sheetText').textContent, /Reading GPS, up to 30 seconds/);
+  release();
+  await flush(page);
+});
+
 test('interrupted trip recovery updates job actions without stop or release controls', async () => {
   const enRouteJob = { key: 'FV-50', summary: 'Fix fridge', status: 'En Route', visit: true, trip: { action: 'end' }, slas: [] };
   let trip = { id: 't50', issueKey: 'FV-50', phase: 'interrupted', owned: true, startCapture: {} };

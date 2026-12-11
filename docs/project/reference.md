@@ -55,6 +55,8 @@ Ola Maps: 100K pairs/month free per API, then ₹0.199 per pair; since Sep 2026 
 - **Field schemes are on**: a new field shows in FV only after `PUT /rest/api/3/config/fieldschemes/fields` adds it to scheme 302.
 - **Forge limits met**: function keys ≤ 23 characters; Rovo agent name and key ≤ 30 for `rovo.open`; action `inputs` need `required`.
 - **Forge UI iframes block geolocation** → the technician page is a hosted web-trigger page.
+- **Every Android build needs `-PFIELD_TRIP_URL=<technician web-trigger URL>`** (see `android/README.md`). Without it the APK builds and installs, then shows "This build needs its Field Trip technician URL" (11 Dec). Android also needs `JAVA_HOME=/opt/homebrew/opt/openjdk@21`, `ANDROID_HOME=../.android-tools/sdk` and `GRADLE_USER_HOME=../.android-tools/gradle-home`. `connectedDebugAndroidTest` runs on every connected device, including a technician's real phone.
+- **A phone indoors gives only a ±100 m network position**; GPS needs sky. Android's network position arrives within about 1 s, long before GPS (Nothing A015, 11 Dec).
 - **The FV Summary page does not offer Forge gadgets** (9 Dec); dashboards do.
 - **Geocode "exact" rule**: an address whose PIN code disagrees with the map's (FV-11: 560025 vs 560027) gets no pin rather than a wrong one.
 

@@ -2027,8 +2027,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     ]);
     button.onclick = function () {
       if (button.disabled || !sheetMatches(sheet)) return;
-      button.disabled = true; setSheetText('Checking location and recording this in Jira…', false);
-      tripCall(command, { issueKey: job.key }).then(function (reply) {
+      button.disabled = true;
+      setSheetText(nativeBridge && command !== 'tripResume'
+        ? 'Reading GPS, up to 30 seconds. Near a window or outside is faster. Then Jira records it.'
+        : 'Checking location and recording this in Jira…', false);
+      // The accuracy this action needs, from the space's settings: the app
+      // waits for it before sending its best reading.
+      var needed = job.trip && command !== 'tripResume' ? job.trip.maxAccuracyM : null;
+      tripCall(command, needed ? { issueKey: job.key, maxAccuracyM: needed } : { issueKey: job.key }).then(function (reply) {
         if (!sheetMatches(sheet)) return;
         state.nativeTrip = reply.trip || null; closeSheet(); renderNativeTrip();
         if (command === 'tripEnd') { if (job.visit) { setActive(job.key); state.arrivedAt = reply.capture && reply.capture.recordedAt || new Date().toISOString(); } else confirmArrival(job, false); }
@@ -2119,7 +2125,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         if (!sheetMatches(sheet)) return;
         goButton.textContent = 'Reading GPS…';
         setSheetText(n === 1 ? 'Reading your location…'
-          : 'GPS is ±' + Math.round(best.accuracy) + ' m; it must be ±' + maxAccuracy + ' m. Trying again (' + n + ' of ' + TRIP_GPS_TRIES + ')…', false);
+          : 'GPS is ±' + Math.round(best.accuracy) + ' m. Trying for ±' + maxAccuracy + ' m (' + n + ' of ' + TRIP_GPS_TRIES + ')…', false);
       }, sheet).then(function (reading) {
         if (!sheetMatches(sheet)) return;
         goButton.textContent = 'Saving…';
