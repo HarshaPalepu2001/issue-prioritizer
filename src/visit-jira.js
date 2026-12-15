@@ -20,7 +20,7 @@
 import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { kvs } from '@forge/kvs';
-import { captureKey, visitFieldsToRead, visitSettingsKey, visitSpaceFor } from './field-visit-config.js';
+import { captureKey, visitFieldsToRead, visitSettingsKey, visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
 import { appendRefusal, createTripCapture, siteCoordinatesUpdate } from './lib/trip-capture.js';
 import { assigneeToRestore, assignmentFields, currentAssignment } from './lib/assignment.js';
 import { isInServiceArea } from './lib/ola-maps.js';
@@ -30,7 +30,7 @@ import { ensureOk } from './jira.js';
 import { refreshJob } from './jobs.js';
 
 // Attachments are only needed by Complete visit, not by the trips.
-const TRIP_FIELDS = [...visitFieldsToRead().filter((id) => id !== 'attachment'), 'created', 'creator'].join(',');
+const tripFields = (visitSpaces) => [...visitFieldsToRead(visitSpaces).filter((id) => id !== 'attachment'), 'created', 'creator'].join(',');
 const CAPTURE_TTL = { value: 10, unit: 'MINUTES' };
 const LOCK_TTL = { value: 60, unit: 'SECONDS' };
 
@@ -38,8 +38,8 @@ const lockKey = (issueKey) => `visit:lock:${issueKey}`;
 const siteKey = (issueKey) => `visit:site:${issueKey}`;
 
 /** The visit with every field the trip rules read, or null when missing. */
-async function getVisitIssue(issueKey) {
-  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}?fields=${TRIP_FIELDS}`, {
+async function getVisitIssue(issueKey, visitSpaces) {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}?fields=${tripFields(visitSpaces)}`, {
     headers: { Accept: 'application/json' }
   });
   if (response.status === 404) return null;
@@ -207,15 +207,17 @@ const ASSIGNMENT_EVENTS = new Set(['avi:jira:created:issue', 'avi:jira:updated:i
  * ordinary edit costs one read. Never throws: a failure is logged and
  * the next event repairs it.
  */
-export async function stampAssignment(event) {
+export async function stampAssignment(event, spaces) {
   const issueKey = event?.issue?.key;
   if (!issueKey || !ASSIGNMENT_EVENTS.has(event.eventType)) return;
+  const visitSpaces = visitSpacesFrom(spaces);
+  if (!Object.keys(visitSpaces).length) return;
   const projectId = event.issue.fields?.project?.id;
-  if (projectId && !visitSpaceFor(projectId)) return;
+  if (projectId && !visitSpaceFor(projectId, visitSpaces)) return;
 
   try {
-    const issue = await getVisitIssue(issueKey);
-    const space = issue && visitSpaceFor(issue.fields.project?.id);
+    const issue = await getVisitIssue(issueKey, visitSpaces);
+    const space = issue && visitSpaceFor(issue.fields.project?.id, visitSpaces);
     if (!space?.fields.technicianAssignedAt || !space.assignableStatuses) return;
 
     const items = event.changelog?.items;
@@ -273,7 +275,7 @@ export const captureTrip = createTripCapture({
   saveForensics: (issueKey, action, record) => setProperty(issueKey, `fieldtrip.capture.${action}`, record),
   registerStart: (projectId, accountId, issueKey) => updateRegisteredTrips(projectId, accountId, issueKey, true),
   unregisterEnd: (projectId, accountId, issueKey) => updateRegisteredTrips(projectId, accountId, issueKey, false),
-  afterTrip: (issueKey) => refreshJob(issueKey),
+  afterTrip: (issueKey, spaces) => refreshJob(issueKey, spaces),
   now: () => Date.now(),
   log: console
 });
@@ -287,10 +289,11 @@ export const captureTrip = createTripCapture({
  * Cost: one storage read per visit ticket, and writes only when the value
  * changes, so a quiet day costs no Jira writes.
  */
-export async function syncSiteCoordinates(tickets) {
+export async function syncSiteCoordinates(tickets, spaces) {
+  const visitSpaces = visitSpacesFrom(spaces);
   return Promise.all(
     tickets.map(async (ticket) => {
-      const space = visitSpaceFor(ticket.projectId);
+      const space = visitSpaceFor(ticket.projectId, visitSpaces);
       if (!space) return ticket;
 
       try {

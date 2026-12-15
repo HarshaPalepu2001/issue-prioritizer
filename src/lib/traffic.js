@@ -12,7 +12,7 @@
 //      sample of city-wide traffic: its total minutes ÷ total km (the
 //      "pace", minutes per km). See samplePace.
 //   2. Samples are kept per hour slot: day type (weekday, Saturday, Sunday)
-//      × hour of the day, in TRAFFIC_SETTINGS.timeZone. Each slot keeps a
+//      × hour of the day, in the site's time zone. Each slot keeps a
 //      running average that counts at most maxSamplesPerSlot samples, so it
 //      keeps following traffic as it changes. See addSample.
 //   3. Until a slot has samples, a usual Indian-city rush-hour curve stands

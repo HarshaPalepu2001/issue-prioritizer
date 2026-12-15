@@ -679,6 +679,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     denied: 'Sign-in was cancelled.',
     wrong_site: 'Your Atlassian account does not have access to this company\'s Jira site.',
     no_access: 'Your account is not set up as a technician in any field service space in Jira. Ask your Jira admin to make you assignable there.',
+    not_set_up: "Field Trip isn't set up on this site yet. Ask your Jira admin to open Apps → Field Trip → Set up.",
     expired: 'Sign-in took too long. Please try again.',
     failed: 'Sign-in failed. Please try again.',
     mismatch: 'Sign-in could not be confirmed on this device. Please try again.'

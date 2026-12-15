@@ -1,3 +1,5 @@
+// Must stay first: lets the local preview load @forge/bridge outside Jira.
+import './previewBridge';
 import React from 'react';
 import ReactDOM from 'react-dom';
 import { view } from '@forge/bridge';
@@ -35,7 +37,14 @@ function render(Page) {
   );
 }
 
-view
-  .getContext()
-  .then((context) => render(pageFor(context)))
-  .catch(() => render(App));
+// `npm run preview:setup`: the Set up wizard with a fake server, outside
+// Jira. Only in the dev server: a production build (what Jira loads) drops
+// this branch and the fake server with it.
+if (process.env.NODE_ENV === 'development' && process.env.REACT_APP_PREVIEW === 'setup') {
+  import('./setupPreview').then(({ default: SetupPreview }) => render(SetupPreview));
+} else {
+  view
+    .getContext()
+    .then((context) => render(pageFor(context)))
+    .catch(() => render(App));
+}

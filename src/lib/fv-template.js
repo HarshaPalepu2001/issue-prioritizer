@@ -1,0 +1,243 @@
+// The Field Visits space that Set up creates: what mgtechdemo's FV space is
+// today, as data. Read from the live site on 14 Dec 2026 (field types and
+// every option through the create and transition screens, statuses and their
+// categories) and from docs/project/fv-handoff.md (workflow, screens).
+//
+// Template keys are the keys of a settings entry's `visit.fields`
+// (src/spaces.js), plus the fields people fill in. entryFromRun
+// (src/lib/setup-run.js) maps them to the new site's ids.
+//
+// No Forge imports.
+
+const T = 'com.atlassian.jira.plugin.system.customfieldtypes:';
+
+// type → Jira's custom field type and searcher (POST /rest/api/3/field).
+export const FIELD_TYPES = {
+  datetime: { type: `${T}datetime`, searcherKey: `${T}datetimerange` },
+  date: { type: `${T}datepicker`, searcherKey: `${T}daterange` },
+  user: { type: `${T}userpicker`, searcherKey: `${T}userpickergroupsearcher` },
+  number: { type: `${T}float`, searcherKey: `${T}exactnumber` },
+  text: { type: `${T}textfield`, searcherKey: `${T}textsearcher` },
+  paragraph: { type: `${T}textarea`, searcherKey: `${T}textsearcher` },
+  url: { type: `${T}url`, searcherKey: `${T}exacttextsearcher` },
+  select: { type: `${T}select`, searcherKey: `${T}multiselectsearcher` },
+  multiselect: { type: `${T}multiselect`, searcherKey: `${T}multiselectsearcher` }
+};
+
+// Owned by people (they fill them in on the portal or a transition screen).
+const PEOPLE_FIELDS = [
+  { key: 'siteAddress', name: 'Site Address', type: 'text', about: "The customer's address. Field Trip pins it on the map." },
+  { key: 'visitType', name: 'Visit Type', type: 'select', options: ['Installation', 'Repair', 'Inspection', 'Preventive maintenance', 'Other'] },
+  { key: 'visitRegion', name: 'Visit Region', type: 'select', options: ['All areas'] },
+  { key: 'preferredVisitDate', name: 'Preferred Visit Date', type: 'date' },
+  { key: 'workSummary', name: 'Work Summary', type: 'paragraph', about: 'What the technician did on site.' },
+  { key: 'customerSignOffName', name: 'Customer Sign-off Name', type: 'text' },
+  { key: 'customerSignedOff', name: 'Customer Signed Off', type: 'select', options: ['Yes', 'No'] },
+  { key: 'revisitRequired', name: 'Revisit Required', type: 'select', options: ['No', 'Yes'] },
+  { key: 'feedbackCallDate', name: 'Feedback Call Date', type: 'datetime' },
+  { key: 'feedbackCallOutcome', name: 'Feedback Call Outcome', type: 'select', options: ['Reached', 'Not reachable', 'Declined to give feedback'] },
+  {
+    key: 'customerRating',
+    name: 'Customer Rating',
+    type: 'select',
+    options: ['5 - Very satisfied', '4 - Satisfied', '3 - Neutral', '2 - Dissatisfied', '1 - Very dissatisfied']
+  },
+  { key: 'customerFeedback', name: 'Customer Feedback', type: 'paragraph' },
+  { key: 'cancellationReason', name: 'Cancellation Reason', type: 'paragraph' }
+];
+
+// Written only by Field Trip (facts, never predictions).
+const APP_FIELDS = [
+  { key: 'siteCoordinates', name: 'Site Coordinates', type: 'text', about: 'Where Site Address is, "lat, lng".' },
+  { key: 'technicianAssignedAt', name: 'Technician Assigned At', type: 'datetime' },
+  { key: 'dispatchedBy', name: 'Dispatched By', type: 'user' },
+  { key: 'fieldTechnician', name: 'Field Technician', type: 'user' },
+  { key: 'tripStartedAt', name: 'Trip Started At', type: 'datetime' },
+  { key: 'tripStartCoordinates', name: 'Trip Start Coordinates', type: 'text' },
+  { key: 'tripStartMap', name: 'Trip Start Map', type: 'url' },
+  { key: 'dispatchTime', name: 'Dispatch Time (min)', type: 'number', about: 'Created to Trip Started At, whole minutes.' },
+  { key: 'tripStartGpsAccuracy', name: 'Trip Start GPS Accuracy (m)', type: 'number' },
+  { key: 'travelDistance', name: 'Travel Distance (km)', type: 'number', about: 'Road distance from the trip start to Site Coordinates.' },
+  { key: 'tripEndedAt', name: 'Trip Ended At', type: 'datetime' },
+  { key: 'tripEndCoordinates', name: 'Trip End Coordinates', type: 'text' },
+  { key: 'tripEndGpsAccuracy', name: 'Trip End GPS Accuracy (m)', type: 'number' },
+  { key: 'tripEndMap', name: 'Trip End Map', type: 'url' },
+  { key: 'arrivalDistance', name: 'Arrival Distance From Customer (m)', type: 'number' },
+  { key: 'travelTime', name: 'Travel Time (min)', type: 'number', about: 'Trip Started At to Trip Ended At, whole minutes.' },
+  { key: 'visitCompletedAt', name: 'Visit Completed At', type: 'datetime' },
+  { key: 'completedBy', name: 'Completed By', type: 'user' },
+  { key: 'onSiteTime', name: 'On-site Time (min)', type: 'number' },
+  { key: 'proofSubmittedAt', name: 'Proof Submitted At', type: 'datetime' },
+  { key: 'visitClosedAt', name: 'Visit Closed At', type: 'datetime' },
+  { key: 'feedbackLoggedBy', name: 'Feedback Logged By', type: 'user' },
+  {
+    key: 'auditFlags',
+    name: 'Audit Flags',
+    type: 'multiselect',
+    options: [
+      'Trip data edited outside app',
+      'Technician changed mid-visit',
+      'End trip tried beyond 50 m of customer',
+      'Implausible travel speed',
+      'Proof submitted late or missing',
+      'Low GPS accuracy at End trip'
+    ]
+  },
+  { key: 'auditNotes', name: 'Audit Notes', type: 'paragraph' }
+];
+
+export const TEMPLATE_FIELDS = [...PEOPLE_FIELDS, ...APP_FIELDS];
+
+// Statuses are global in a company-managed space: same-named ones are reused.
+export const TEMPLATE_STATUSES = [
+  { key: 'open', name: 'Open', category: 'TODO' },
+  { key: 'assigned', name: 'Assigned', category: 'IN_PROGRESS' },
+  { key: 'enRoute', name: 'En Route', category: 'IN_PROGRESS' },
+  { key: 'inProgress', name: 'In Progress', category: 'IN_PROGRESS' },
+  { key: 'visitComplete', name: 'Visit Complete', category: 'IN_PROGRESS', about: 'Work done on site and customer signed off; awaiting feedback call.' },
+  { key: 'closed', name: 'Closed', category: 'DONE' },
+  { key: 'cancelled', name: 'Cancelled', category: 'DONE' }
+];
+
+export const TEMPLATE_RESOLUTIONS = [
+  { key: 'completed', name: 'Completed' },
+  { key: 'cancelled', name: 'Cancelled' }
+];
+
+// Screens. `tabs` lists field template keys or Jira system field ids.
+const DETAILS = ['summary', 'siteAddress', 'visitType', 'visitRegion', 'preferredVisitDate', 'description', 'attachment', 'assignee'];
+export const TEMPLATE_SCREENS = [
+  { key: 'create', name: 'Create visit', tabs: [{ name: 'Visit details', fields: ['summary', 'siteAddress', 'visitType', 'preferredVisitDate', 'description', 'attachment'] }] },
+  { key: 'edit', name: 'Edit visit', tabs: [{ name: 'Visit details', fields: DETAILS }] },
+  {
+    key: 'view',
+    name: 'View visit',
+    tabs: [
+      { name: 'Visit details', fields: [...DETAILS, 'siteCoordinates'] },
+      {
+        name: 'Visit timeline',
+        fields: ['fieldTechnician', 'dispatchedBy', 'technicianAssignedAt', 'tripStartedAt', 'tripEndedAt', 'visitCompletedAt', 'completedBy',
+          'proofSubmittedAt', 'visitClosedAt', 'feedbackLoggedBy', 'customerRating', 'customerFeedback', 'auditFlags', 'auditNotes']
+      },
+      {
+        name: 'Trip audit',
+        fields: ['tripStartCoordinates', 'tripStartMap', 'tripStartGpsAccuracy', 'dispatchTime', 'travelDistance', 'tripEndCoordinates',
+          'tripEndMap', 'tripEndGpsAccuracy', 'arrivalDistance', 'travelTime', 'onSiteTime']
+      },
+      {
+        name: 'Completion & feedback',
+        fields: ['workSummary', 'customerSignOffName', 'customerSignedOff', 'revisitRequired', 'feedbackCallDate', 'feedbackCallOutcome', 'cancellationReason']
+      }
+    ]
+  },
+  { key: 'assign', name: 'Assign technician', tabs: [{ name: 'Assign', fields: ['assignee', 'visitRegion'] }] },
+  { key: 'complete', name: 'Complete visit', tabs: [{ name: 'Complete', fields: ['workSummary', 'attachment', 'customerSignedOff', 'customerSignOffName', 'revisitRequired'] }] },
+  { key: 'feedback', name: 'Log feedback and close', tabs: [{ name: 'Feedback', fields: ['feedbackCallDate', 'feedbackCallOutcome', 'customerRating', 'customerFeedback'] }] },
+  { key: 'cancel', name: 'Cancel visit', tabs: [{ name: 'Cancel', fields: ['cancellationReason'] }] }
+];
+
+// The workflow, as live in "FV: Field Visit Workflow" (fv-handoff.md). The
+// transition ids are kept: the app and its validator know them.
+//   required   fields the transition refuses to run without (Jira's own check)
+//   appCheck   "Field Trip visit check" (our validator) runs on it
+//   forms      Jira's "Forms submitted" check
+//   resolution set on the way in
+//   stamp      a date field set to the transition's time by Jira
+export const TEMPLATE_TRANSITIONS = [
+  { id: '11', name: 'Assign technician', from: ['open'], to: 'assigned', screen: 'assign', required: ['assignee', 'visitRegion'] },
+  { id: '71', name: 'Reassign technician', from: ['assigned'], to: 'assigned', screen: 'assign', required: ['assignee', 'visitRegion'] },
+  { id: '21', name: 'Start trip', from: ['assigned'], to: 'enRoute', required: ['tripStartCoordinates', 'tripStartedAt'], appCheck: true },
+  { id: '31', name: 'End trip', from: ['enRoute'], to: 'inProgress', required: ['tripEndCoordinates', 'tripEndedAt'], appCheck: true },
+  {
+    id: '41',
+    name: 'Complete visit',
+    from: ['inProgress'],
+    to: 'visitComplete',
+    screen: 'complete',
+    required: ['workSummary', 'customerSignOffName', 'customerSignedOff', 'revisitRequired'],
+    message: 'Fill in the work summary and customer sign-off before completing the visit.',
+    forms: true,
+    appCheck: true,
+    stamp: 'visitCompletedAt'
+  },
+  {
+    id: '51',
+    name: 'Log feedback and close',
+    from: ['visitComplete'],
+    to: 'closed',
+    screen: 'feedback',
+    required: ['feedbackCallDate', 'feedbackCallOutcome'],
+    appCheck: true,
+    resolution: 'completed'
+  },
+  { id: '61', name: 'Cancel visit', from: ['open', 'assigned', 'enRoute'], to: 'cancelled', screen: 'cancel', required: ['cancellationReason'], resolution: 'cancelled' }
+];
+
+// From Start trip on, nobody but the app may change the assignee (7 Dec).
+export const ASSIGNEE_LOCKED_STATUSES = ['enRoute', 'inProgress', 'visitComplete', 'closed', 'cancelled'];
+
+// The checklist a technician submits before Complete visit: a Jira form,
+// exactly as an admin built it in the form builder on mgtechdemo's FV
+// (7 Dec), read once from Jira on 14 Dec. Set up sends this design to the
+// Forms API (POST /forms/project/{id}/form), so every site gets the same
+// native form, editable in space settings → Forms. Site ids (templateId,
+// templateFormUuid) are left out: Jira gives the new form its own.
+const question = (id) => ({
+  type: 'extension',
+  attrs: { extensionKey: 'question', extensionType: 'com.thinktilt.proforma', parameters: { id }, layout: 'default' }
+});
+const YES_NO = [{ id: '1', label: 'Yes' }, { id: '2', label: 'No' }];
+const yesNo = (label) => ({ type: 'cs', label, validation: { rq: true }, choices: YES_NO });
+
+export const CHECKLIST_FORM = {
+  name: 'On-site completion checklist',
+  design: {
+    settings: { name: 'On-site completion checklist', submit: { lock: true, pdf: false }, primaryLocale: 'en-US' },
+    layout: [{
+      version: 1,
+      type: 'doc',
+      content: [
+        { type: 'paragraph', content: [{ type: 'text', text: 'For field technicians to complete before completing a field visit. All questions are required except follow-up details.' }] },
+        ...[1, 2, 4, 5, 6, 8, 10].map(question)
+      ]
+    }],
+    conditions: {},
+    sections: {},
+    questions: {
+      1: yesNo('Safety check done before starting work'),
+      2: { type: 'ts', label: 'Fault diagnosed', validation: { rq: true } },
+      4: { type: 'pg', label: 'Parts or materials used', description: 'Write None if none.', validation: { rq: true } },
+      5: yesNo('Equipment tested and working after repair'),
+      6: yesNo('Site cleaned and left safe'),
+      8: yesNo('Customer shown the completed work'),
+      10: { type: 'pg', label: 'Follow-up details', description: 'What the revisit needs, when Revisit Required is Yes on the Complete visit screen.', validation: { rq: false } }
+    }
+  }
+};
+
+// The space's SLAs, as on mgtechdemo FV (read 15 Dec from Jira's SLA
+// settings API, /rest/servicedesk/1/servicedesk/agent/FV/sla/metrics): no
+// pauses; start and stop by template status key, or 'created' (Issue
+// Created); goal in hours on the "Sample 9-5 Calendar", null for no target.
+export const SLA_CALENDAR = 'Sample 9-5 Calendar';
+export const TEMPLATE_SLAS = [
+  { name: 'Time to dispatch', start: ['created'], stop: ['assigned', 'cancelled'], goalHours: 2 },
+  { name: 'Time to start trip', start: ['assigned'], stop: ['enRoute', 'cancelled'], goalHours: 1 },
+  { name: 'Time to arrive on site', start: ['created'], stop: ['inProgress', 'cancelled'], goalHours: 8 },
+  { name: 'Time to resolution', start: ['created'], stop: ['visitComplete', 'closed', 'cancelled'], goalHours: 16 },
+  { name: 'Time to collect feedback', start: ['visitComplete'], stop: ['closed'], goalHours: 16 },
+  { name: 'On-site time', start: ['inProgress'], stop: ['visitComplete', 'cancelled'], goalHours: null }
+];
+
+// The space's queues, as on mgtechdemo FV (fv-handoff.md): the readiness
+// check looks for each by name.
+export const TEMPLATE_QUEUES = [
+  'All open', 'Assigned to me', 'All field visits', 'Unassigned visits', 'Waiting to start trip',
+  'Technicians en route', 'Technicians on site', 'Awaiting feedback call', 'Audit exceptions', 'SLA breached'
+];
+
+export const REQUEST_TYPE = {
+  name: 'Book a field visit',
+  description: 'Ask for a technician to visit a site.',
+  helpText: 'Give the full site address, with the building and PIN or postcode.'
+};

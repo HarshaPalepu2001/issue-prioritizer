@@ -47,8 +47,6 @@ export const ROUTE_SETTINGS = {
 // drive times for traffic as it is right now, so the app learns how traffic
 // changes through the day from the drive times Ola has already given it,
 // and times each leg of a planned day for the hour it will be driven.
-//   timeZone                   where the technicians work: hours and
-//                              weekdays are counted in this time zone
 //   minLegKm                   shorter legs are mostly parking and signals,
 //                              so they are not used to learn traffic
 //   minSampleKm                least road distance in one sample
@@ -63,7 +61,6 @@ export const ROUTE_SETTINGS = {
 //                              curve is worth; learned samples outweigh it
 //                              once a slot has more than this many
 export const TRAFFIC_SETTINGS = {
-  timeZone: 'Asia/Kolkata',
   minLegKm: 0.5,
   minSampleKm: 3,
   minSpeedKmh: 2,

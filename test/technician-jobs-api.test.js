@@ -9,6 +9,8 @@ import * as validation from '../src/lib/validate.js';
 import * as traffic from '../src/lib/traffic.js';
 import * as config from '../src/config.js';
 
+// This site's settings, as src/settings.js loadSite gives them.
+const SITE = { spaces: {}, timeZone: 'Asia/Kolkata' };
 const jobs = [
   { key: 'TEST-2', summary: 'Later', created: '2026-12-01', priority: 'Low', slas: [], latitude: 12.92, longitude: 77.6 },
   { key: 'TEST-1', summary: 'First', created: '2026-11-01', priority: 'High', slas: [], latitude: 12.91, longitude: 77.6 }
@@ -32,7 +34,7 @@ async function fixture({ order = 'best', onDuty = false, readMatrix = async () =
 test('facts-only jobs return promptly without a held road request, traffic read or premature dispatch update', async () => {
   const { handler, calls } = await fixture({ onDuty: true, readMatrix: () => new Promise(() => {}) });
   const response = await Promise.race([
-    handler({ accountId: 'fixture' }, { queryParameters: { facts: ['1'] } }),
+    handler({ accountId: 'fixture' }, SITE, { queryParameters: { facts: ['1'] } }),
     new Promise(resolve => setTimeout(() => resolve({ statusCode: 'blocked-on-road' }), 100))
   ]);
   assert.equal(response.statusCode, 200);
@@ -48,9 +50,9 @@ test('facts-only jobs return promptly without a held road request, traffic read 
 test('ticket-ordered facts and road request use the same exact ticket order', async () => {
   let ordered;
   const { handler, calls } = await fixture({ order: 'priority', readMatrix: async (...args) => { ordered = args[3]?.orderedJobs; return new Map(); } });
-  const facts = JSON.parse((await handler({ accountId: 'fixture' }, { queryParameters: { facts: ['1'] } })).body);
+  const facts = JSON.parse((await handler({ accountId: 'fixture' }, SITE, { queryParameters: { facts: ['1'] } })).body);
   assert.deepEqual(facts.jobs.map(j => j.key), ['TEST-1', 'TEST-2']);
-  const full = JSON.parse((await handler({ accountId: 'fixture' }, { queryParameters: {} })).body);
+  const full = JSON.parse((await handler({ accountId: 'fixture' }, SITE, { queryParameters: {} })).body);
   assert.equal(full.planning, false);
   assert.deepEqual(ordered.map(j => j.key), ['TEST-1', 'TEST-2']);
   assert.equal(calls.matrix, 1);

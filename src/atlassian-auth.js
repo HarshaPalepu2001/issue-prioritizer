@@ -40,6 +40,7 @@ import { OAUTH_SCOPES } from './config.js';
 import { allSpaces } from './spaces.js';
 import { createSession } from './sessions.js';
 import { requestWithDeadline } from './lib/request.js';
+import { makeRelayState } from './lib/relay.js';
 
 const STATE_TTL_MINUTES = 10;
 
@@ -61,9 +62,26 @@ export async function getAppUrl() {
   return appUrlCache;
 }
 
-/** The callback URL to register in the Atlassian developer console. */
+/**
+ * The relay (src/lib/relay.js) is on when AUTH_RELAY_URL is set. It needs
+ * AUTH_RELAY_KEY too; one without the other fails closed.
+ */
+function relayConfig() {
+  const url = process.env.AUTH_RELAY_URL || '';
+  const key = process.env.AUTH_RELAY_KEY || '';
+  if (!url) return null;
+  if (!key) throw new SignInError('setup', 'AUTH_RELAY_URL is set without AUTH_RELAY_KEY.');
+  return { url, key };
+}
+
+/**
+ * The redirect_uri Atlassian sends the browser to, and the token exchange
+ * must repeat exactly. Registered in the developer console: the relay's URL
+ * when the relay is on, otherwise this installation's own callback.
+ */
 export async function getRedirectUri() {
-  return `${await getAppUrl()}/auth/callback`;
+  const relay = relayConfig();
+  return relay ? relay.url : `${await getAppUrl()}/auth/callback`;
 }
 
 function getClient() {
@@ -80,7 +98,11 @@ export async function startSignIn(nonce, mobileChallenge = null) {
     throw new SignInError('setup', 'ATLASSIAN_CLIENT_ID or ATLASSIAN_CLIENT_SECRET is not set.');
   }
 
-  const state = createToken();
+  const relay = relayConfig();
+  // Through the relay, the state names this installation's callback (signed).
+  const state = relay
+    ? makeRelayState({ token: createToken(), returnUrl: `${await getAppUrl()}/auth/callback`, key: relay.key })
+    : createToken();
 
   await kvs.set(
     `signin:${hashToken(state)}`,
@@ -118,12 +140,15 @@ async function getJsonWithToken(url, accessToken) {
 
 /**
  * Step 2: finish sign-in. Returns `{ sessionToken, nonce }`, or throws a
- * SignInError with code 'expired', 'wrong_site', 'no_access', 'setup' or 'failed'.
+ * SignInError with code 'expired', 'wrong_site', 'no_access', 'not_set_up',
+ * 'setup' or 'failed'. `spaces`: this site's settings; with none, sign-in
+ * stops before any Atlassian call.
  */
-export async function finishSignIn({ code, state, installContext }) {
+export async function finishSignIn({ code, state, installContext, spaces }) {
   const client = getClient();
   if (!client) throw new SignInError('setup');
   if (!code || !state) throw new SignInError('failed', 'Missing code or state.');
+  if (!Object.keys(spaces || {}).length) throw new SignInError('not_set_up');
 
   // The state can be used once.
   const stateKey = `signin:${hashToken(state)}`;
@@ -162,7 +187,7 @@ export async function finishSignIn({ code, state, installContext }) {
   const site = (resources || []).find((resource) => resource.id === cloudId);
   if (!site) throw new SignInError('wrong_site');
 
-  if (!(await isTechnicianOnAnySpace(cloudId, tokens.accessToken))) {
+  if (!(await isTechnicianOnAnySpace(cloudId, tokens.accessToken, spaces))) {
     throw new SignInError('no_access');
   }
 
@@ -276,22 +301,22 @@ async function exchangeRefreshToken(key, tokens, client, entry) {
  * longer a technician on the project. Throws on temporary failures (network,
  * Atlassian 5xx) so the caller can try again on the next request.
  */
-export async function verifyTechnician(session) {
+export async function verifyTechnician(session, spaces) {
   const accessToken = await getUserAccessToken(session.accountId);
   if (!accessToken) return false;
 
-  return isTechnicianOnAnySpace(session.cloudId, accessToken);
+  return isTechnicianOnAnySpace(session.cloudId, accessToken, spaces);
 }
 
 /**
  * True when the user is a technician (can browse and be assigned work) in
- * at least one configured space (src/spaces.js). One `mypermissions` call
+ * at least one of this site's configured spaces (settings). One `mypermissions` call
  * per space, all at once; spaces are few. See combineSpaceAccess for how a
  * temporary Atlassian failure is handled.
  */
-async function isTechnicianOnAnySpace(cloudId, accessToken) {
+async function isTechnicianOnAnySpace(cloudId, accessToken, spaces) {
   const results = await Promise.all(
-    allSpaces().map(async (space) => {
+    allSpaces(spaces).map(async (space) => {
       try {
         const response = await requestWithDeadline(api.fetch.bind(api), technicianPermissionsUrl(cloudId, space.key), {
           headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` }

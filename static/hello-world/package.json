@@ -15,7 +15,8 @@
   "scripts": {
     "start": "react-scripts start",
     "build": "react-scripts build",
-    "eject": "react-scripts eject"
+    "eject": "react-scripts eject",
+    "preview:setup": "REACT_APP_PREVIEW=setup BROWSER=none PORT=3017 react-scripts start"
   },
   "browserslist": {
     "production": [

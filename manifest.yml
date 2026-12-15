@@ -60,9 +60,10 @@ modules:
       response:
         type: dynamic
 
-  # Keeps each technician's job list current without polling Jira. Only
-  # events for issues in a configured space (src/spaces.js) invoke the
-  # function; add a new space's key here too.
+  # Keeps each technician's job list current without polling Jira. The
+  # spaces are in the site's settings, which a filter cannot read, so every
+  # issue event invokes the function: one storage read, then it returns at
+  # once for an issue outside the configured spaces (src/jobs.js).
   trigger:
     - key: issue-events
       function: issue-events-fn
@@ -71,9 +72,6 @@ modules:
         - avi:jira:updated:issue
         - avi:jira:assigned:issue
         - avi:jira:deleted:issue
-      filter:
-        expression: event.issue.fields.project.key == 'DIST' || event.issue.fields.project.key == 'FV'
-        onError: IGNORE_AND_LOG
 
   # One workflow validator for field visit spaces (src/field-visit-config.js).
   # A Jira admin adds it to Start trip, End trip, Complete visit and Close;
@@ -348,6 +346,18 @@ permissions:
     # Forge KVS: sessions, job lists, locations, geocoding cache, visit
     # capture records and per-space thresholds.
     - storage:app
+    # Set up (Apps → Field Trip → Set up, src/setup.js), run as the Jira
+    # admin who opens it. Creating the space, its roles, fields, statuses
+    # and workflow is covered by manage:jira-configuration above. These add:
+    #   screens and the on-site checklist form (Forms API)
+    - manage:jira-project
+    #   finding the new space's service desk and its request types
+    - read:servicedesk-request
+    #   adding the "Book a field visit" request type (granular only)
+    - read:requesttype:jira-service-management
+    - write:requesttype:jira-service-management
+    #   listing the space's queues (readiness check; Jira's "View queues")
+    - read:queue:jira-service-management
   external:
     fetch:
       backend:

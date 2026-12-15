@@ -40,14 +40,16 @@ export async function getTrafficProfile() {
  * profile to plan with (including this sample). `travelMatrix` may be null
  * (no Ola Maps answer): then the profile is only read.
  */
-export async function learnTraffic(travelMatrix, at = new Date()) {
+export async function learnTraffic(travelMatrix, at, timeZone) {
   const profile = await getTrafficProfile();
+  // Hours and weekdays are counted where the technicians work (settings).
+  const settings = { ...TRAFFIC_SETTINGS, timeZone };
 
   // The basic matrix has no live traffic, so it says nothing about the hour.
-  const sample = OLA_MAPS_SETTINGS.useBasicMatrix ? null : samplePace(travelMatrix, TRAFFIC_SETTINGS);
+  const sample = OLA_MAPS_SETTINGS.useBasicMatrix ? null : samplePace(travelMatrix, settings);
   if (!sample) return profile;
 
-  const { profile: updated, changed } = addSample(profile, sample.pace, at, TRAFFIC_SETTINGS);
+  const { profile: updated, changed } = addSample(profile, sample.pace, at, settings);
   if (!changed) return profile;
 
   try {

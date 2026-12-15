@@ -37,7 +37,9 @@
 
 import api, { NeedsAuthenticationError, route } from '@forge/api';
 import { requestJiraWithDeadline, withRequestBudget } from './lib/request.js';
-import { MAX_TICKETS, TRAFFIC_SETTINGS } from './config.js';
+import { MAX_TICKETS } from './config.js';
+import { loadSite } from './settings.js';
+import { NOT_SET_UP } from './lib/settings-check.js';
 import { assignablePeople, assignVisit, dispatchSpaces, loadDecideBrief, loadDispatchGrid, searchVisits } from './dispatch.js';
 import { getRun, RUN_REFUSAL, saveBrief, savePicks } from './rovo-runs.js';
 import { acceptPicks, parsePicks } from './lib/rovo-decide.js';
@@ -108,24 +110,24 @@ async function readProperty(issueKey, propertyKey) {
 }
 
 /** The visit's project, status and space, or an error answer. */
-async function visitFor(issueKey, extraFields = []) {
+async function visitFor(issueKey, spaces, extraFields = []) {
   const issue = await readIssue(issueKey, ['project', 'status', ...extraFields]);
   if (!issue) return { error: `${issueKey} was not found, or you can't see it.` };
-  const space = spaceById(issue.fields?.project?.id);
+  const space = spaceById(issue.fields?.project?.id, spaces);
   if (!space?.visit) return { error: `${issueKey} is not a field visit.` };
   return { issue, space };
 }
 
 /** The field visit spaces Field Trip knows, by key, for messages. */
-const visitSpaceKeys = () => allSpaces().filter((space) => dispatchStatuses(space)).map((space) => space.key);
+const visitSpaceKeys = (spaces) => allSpaces(spaces).filter((space) => dispatchStatuses(space)).map((space) => space.key);
 
 /**
  * The space a question is about, among the spaces the person may dispatch
  * in: the one named (by key, any case), else their first. Returns
  * { space, spaces } or { error }.
  */
-async function dispatchSpaceFor(typed) {
-  const spaces = await dispatchSpaces();
+async function dispatchSpaceFor(typed, site) {
+  const spaces = await dispatchSpaces(site);
   if (!spaces.length) return { error: NO_DISPATCH };
   const wanted = String(typed ?? '').trim().toUpperCase();
   if (!wanted) return { space: spaces[0], spaces };
@@ -138,13 +140,13 @@ async function dispatchSpaceFor(typed) {
  * The field visit space for an audit question: the one named, else the
  * only one. Jira's own permissions decide what the person then sees.
  */
-function auditSpaceFor(typed) {
+function auditSpaceFor(typed, spaces) {
   const wanted = String(typed ?? '').trim().toUpperCase();
-  const keys = visitSpaceKeys();
+  const keys = visitSpaceKeys(spaces);
   if (!wanted) {
-    return keys.length === 1 ? { space: spaceByKey(keys[0]) } : { error: `Say which space: ${keys.join(', ')}.` };
+    return keys.length === 1 ? { space: spaceByKey(keys[0], spaces) } : { error: `Say which space: ${keys.join(', ')}.` };
   }
-  const space = spaceByKey(wanted);
+  const space = spaceByKey(wanted, spaces);
   return space && dispatchStatuses(space) ? { space } : { error: `${wanted} is not a field visit space. Field visit spaces: ${keys.join(', ')}.` };
 }
 
@@ -166,13 +168,19 @@ async function technicianFor(space, typed) {
   return { error: `Nobody you can assign in ${space.key} matches "${typed}".` };
 }
 
-/** Runs an action; any failure becomes a short error answer for Rovo. */
+/**
+ * Runs an action with this site's settings (one storage read); any failure
+ * becomes a short error answer for Rovo. A site with no field visit space
+ * gets the "not set up" answer and no Jira call.
+ */
 async function answer(action, payload, context, work) {
   logShape(action, payload, context);
   try {
-    const result = await withRequestBudget(work);
+    const site = await loadSite();
+    if (!visitSpaceKeys(site.spaces).length) return { error: NOT_SET_UP };
+    const result = await withRequestBudget(() => work(site));
     // Times are ISO 8601; the agent shows them as clock times in this zone.
-    return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, timeZone: TRAFFIC_SETTINGS.timeZone } : result;
+    return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, timeZone: site.timeZone } : result;
   } catch (error) {
     if (error instanceof NeedsAuthenticationError) return { error: NEEDS_CONSENT };
     console.error(`Rovo ${action} failed:`, error?.message);
@@ -182,10 +190,10 @@ async function answer(action, payload, context, work) {
 
 /** get-needs-attention (GET): what needs the manager now, in one space. */
 export async function rovoNeedsAttention(payload, context) {
-  return answer('get-needs-attention', payload, context, async () => {
-    const found = await dispatchSpaceFor(payload?.space);
+  return answer('get-needs-attention', payload, context, async (site) => {
+    const found = await dispatchSpaceFor(payload?.space, site);
     if (found.error) return found;
-    return needsAttentionAnswer(await loadDispatchGrid(found.space.id));
+    return needsAttentionAnswer(await loadDispatchGrid(found.space.id, site));
   });
 }
 
@@ -199,12 +207,12 @@ const askerOf = (context) => context?.principal?.accountId || context?.accountId
  * and, for each, the available technicians with road km and minutes.
  */
 export async function rovoDispatchBrief(payload, context) {
-  return answer('get-dispatch-brief', payload, context, async () => {
+  return answer('get-dispatch-brief', payload, context, async (site) => {
     const runId = String(payload?.runId ?? '').trim();
     const run = await getRun(runId, askerOf(context));
     if (!run) return { error: RUN_REFUSAL };
     // A run started from the Field Trip panel on one visit covers that visit only.
-    const brief = await loadDecideBrief(run.spaceId, { visitKey: run.visitKey || null });
+    const brief = await loadDecideBrief(run.spaceId, { visitKey: run.visitKey || null }, site);
     if (brief.error) return brief;
     await saveBrief(runId, run, brief);
     return { runId, ...brief };
@@ -217,7 +225,7 @@ export async function rovoDispatchBrief(payload, context) {
  * the manager's widget, never to Jira.
  */
 export async function rovoPutPicks(payload, context) {
-  return answer('put-rovo-picks', payload, context, async () => {
+  return answer('put-rovo-picks', payload, context, async (site) => {
     const runId = String(payload?.runId ?? '').trim();
     const run = await getRun(runId, askerOf(context));
     if (!run) return { ok: false, error: RUN_REFUSAL };
@@ -237,15 +245,15 @@ export async function rovoPutPicks(payload, context) {
 
 /** get-visit-candidates (GET): who could take one visit, nearest first. */
 export async function rovoVisitCandidates(payload, context) {
-  return answer('get-visit-candidates', payload, context, async () => {
+  return answer('get-visit-candidates', payload, context, async (site) => {
     const issueKey = issueKeyFrom(payload);
     if (!issueKey) return { error: ASK_FOR_KEY };
 
-    const found = await visitFor(issueKey);
+    const found = await visitFor(issueKey, site.spaces);
     if (found.error) return found;
     const { issue, space } = found;
 
-    const grid = await loadDispatchGrid(space.id);
+    const grid = await loadDispatchGrid(space.id, site);
     if (grid.space?.id !== space.id) return { error: `You can't assign visits in ${space.key}.` };
 
     return candidatesAnswer(grid, issueKey) || notOnGridAnswer(issueKey, issue.fields?.status?.name);
@@ -254,8 +262,8 @@ export async function rovoVisitCandidates(payload, context) {
 
 /** get-technician-day (GET): one technician's day, by visit key, no place. */
 export async function rovoTechnicianDay(payload, context) {
-  return answer('get-technician-day', payload, context, async () => {
-    const found = await dispatchSpaceFor(payload?.space);
+  return answer('get-technician-day', payload, context, async (site) => {
+    const found = await dispatchSpaceFor(payload?.space, site);
     if (found.error) return found;
     const space = found.space.entry;
     const statuses = dispatchStatuses(space);
@@ -266,7 +274,7 @@ export async function rovoTechnicianDay(payload, context) {
 
     const open = [...statuses.assignable, statuses.enRoute, statuses.inProgress].map(Number).join(', ');
     const jql = `project = ${Number(space.id)} AND assignee = "${person.accountId}" AND status IN (${open}) ORDER BY created ASC`;
-    const [status, { tickets }] = await Promise.all([getTechnicianStatus(person.accountId), searchVisits(jql, space, MAX_TICKETS)]);
+    const [status, { tickets }] = await Promise.all([getTechnicianStatus(person.accountId, site.timeZone), searchVisits(jql, space, MAX_TICKETS)]);
     const hasRecord = Boolean(status?.dayStartedAt || status?.dayEndedAt || status?.onDuty || status?.doneToday?.length);
 
     return technicianDayAnswer({ person, status: hasRecord ? status : null, visits: tickets, statuses });
@@ -275,7 +283,7 @@ export async function rovoTechnicianDay(payload, context) {
 
 /** assign-visit (UPDATE): assign one visit, as the person asking. */
 export async function rovoAssignVisit(payload, context) {
-  return answer('assign-visit', payload, context, async () => {
+  return answer('assign-visit', payload, context, async (site) => {
     const issueKey = issueKeyFrom(payload);
     if (!issueKey) return { ok: false, error: ASK_FOR_KEY };
     const accountId = String(payload?.technicianAccountId ?? '').trim();
@@ -289,18 +297,18 @@ export async function rovoAssignVisit(payload, context) {
     // Visit Region, as the page fills it: the visit's own value, else the
     // region of the nearest centre to the site, used only if the Assign
     // screen asks for it.
-    const found = await visitFor(issueKey);
+    const found = await visitFor(issueKey, site.spaces);
     if (found.error) return { ok: false, ...found };
     const { space } = found;
     const regions = space.visit.regions;
     const fields = [space.visit.fields.siteCoordinates, regions?.field].filter(Boolean);
     const issue = fields.length ? await readIssue(issueKey, fields) : null;
     const chosen = regions?.field ? issue?.fields?.[regions.field]?.value : null;
-    const site = parseCoordinates(issue?.fields?.[space.visit.fields.siteCoordinates]);
-    const region = chosen || regionFor(site, regions?.centres || []);
+    const sitePoint = parseCoordinates(issue?.fields?.[space.visit.fields.siteCoordinates]);
+    const region = chosen || regionFor(sitePoint, regions?.centres || []);
 
     // As in the widget and the panel: refused if the technician has started a trip meanwhile.
-    const result = await assignVisit(issueKey, accountId, {}, region, { expectedAssignee, notOnTrip: true });
+    const result = await assignVisit(issueKey, accountId, {}, region, { expectedAssignee, notOnTrip: true }, site);
     if (!result.ok) return { ok: false, error: result.error };
     return { ok: true, message: `${issueKey} is assigned. Jira recorded the change under your name.` };
   });
@@ -308,11 +316,11 @@ export async function rovoAssignVisit(payload, context) {
 
 /** get-visit-trail (GET): one visit's audit trail, from the app's records. */
 export async function rovoVisitTrail(payload, context) {
-  return answer('get-visit-trail', payload, context, async () => {
+  return answer('get-visit-trail', payload, context, async (site) => {
     const issueKey = issueKeyFrom(payload);
     if (!issueKey) return { error: ASK_FOR_KEY };
 
-    const found = await visitFor(issueKey);
+    const found = await visitFor(issueKey, site.spaces);
     if (found.error) return found;
     const { space } = found;
 
@@ -348,12 +356,12 @@ async function searchIssues(jql, fields, limit) {
 
 /** get-period-summary (GET): a period's numbers, counted by code. */
 export async function rovoPeriodSummary(payload, context) {
-  return answer('get-period-summary', payload, context, async () => {
-    const found = auditSpaceFor(payload?.space);
+  return answer('get-period-summary', payload, context, async (site) => {
+    const found = auditSpaceFor(payload?.space, site.spaces);
     if (found.error) return found;
     const { space } = found;
 
-    const window = periodWindow({ from: payload?.from, to: payload?.to }, Date.now(), TRAFFIC_SETTINGS.timeZone);
+    const window = periodWindow({ from: payload?.from, to: payload?.to }, Date.now(), site.timeZone);
     if (window.error) return window;
 
     let accountId;

@@ -17,7 +17,7 @@ import {
   withoutPlaces
 } from '../src/lib/rovo-answers.js';
 import { dispatchStatuses } from '../src/lib/dispatch-grid.js';
-import { SPACES } from '../src/spaces.js';
+import { MGTECHDEMO_SPACES as SPACES } from './fixtures/mgtechdemo-settings.js';
 
 const FV = SPACES[11924];
 const F = FV.visit.fields;

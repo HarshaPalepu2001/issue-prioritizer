@@ -36,13 +36,11 @@ import { kvs, WhereConditions } from '@forge/kvs';
 import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { createToken, hashToken } from './lib/tokens.js';
-import { SESSION_TTL_DAYS, TRAFFIC_SETTINGS, TRAIL_RETENTION_DAYS } from './config.js';
+import { SESSION_TTL_DAYS, TRAIL_RETENTION_DAYS } from './config.js';
 import { addDone, combineStatus } from './lib/technician-status.js';
 import { tripView, positionForIssue } from './lib/mobile-trips.js';
-import { spaceById } from './spaces.js';
 
 // "Today" for jobs done today is the day where the technicians work.
-const TIME_ZONE = TRAFFIC_SETTINGS.timeZone;
 
 // Status records not updated for this long are removed automatically.
 const STATUS_TTL_DAYS = 30;
@@ -140,8 +138,11 @@ const defaultStatusDeps = {
   authorize: authorizedNativePositions
 };
 
-/** Current status of one technician (duty, live position, job progress). */
-export async function getTechnicianStatus(accountId, deps = defaultStatusDeps) {
+/**
+ * Current status of one technician (duty, live position, job progress).
+ * `timeZone`: the site's (settings), where "today" is counted.
+ */
+export async function getTechnicianStatus(accountId, timeZone, deps = defaultStatusDeps) {
   const {
     readDuty = defaultStatusDeps.readDuty,
     readPosition = defaultStatusDeps.readPosition,
@@ -161,7 +162,7 @@ export async function getTechnicianStatus(accountId, deps = defaultStatusDeps) {
     duty,
     position: nativeTrip ? nativePosition(nativeTrip) : position,
     jobs,
-    timeZone: TIME_ZONE
+    timeZone
   });
 }
 
@@ -210,9 +211,9 @@ export async function updateTechnicianStatus(session, changes) {
 }
 
 /** Remember that the technician closed `job` ({ key, summary }) just now. */
-export async function recordJobDone(session, job) {
+export async function recordJobDone(session, job, timeZone) {
   const current = (await kvs.get(`techloc:${session.accountId}`)) || {};
-  const doneToday = addDone(current.doneToday, { ...job, doneAt: new Date().toISOString() }, TIME_ZONE);
+  const doneToday = addDone(current.doneToday, { ...job, doneAt: new Date().toISOString() }, timeZone);
   return updateTechnicianStatus(session, { doneToday });
 }
 
@@ -278,7 +279,7 @@ async function readAll(prefix) {
 }
 
 /** Status of every technician who has used the app (most recently seen first). */
-export async function listTechnicianLocations({ projectId = null } = {}, deps = defaultStatusDeps) {
+export async function listTechnicianLocations({ projectId = null, timeZone, space = null } = {}, deps = defaultStatusDeps) {
   const {
     readAll: readAllRecords = defaultStatusDeps.readAll,
     authorize = defaultStatusDeps.authorize
@@ -290,7 +291,7 @@ export async function listTechnicianLocations({ projectId = null } = {}, deps = 
     readAllRecords('mobiletrip:')
   ]);
 
-  const authorized = await authorize(nativeTrips, projectId);
+  const authorized = await authorize(nativeTrips, projectId, space);
   const accountIds = new Set([...duties.keys(), ...jobs.keys(), ...authorized.keys()]);
 
   return [...accountIds]
@@ -307,7 +308,7 @@ export async function listTechnicianLocations({ projectId = null } = {}, deps = 
           ? authorized.get(accountId)?.position || null
           : positions.get(accountId),
         jobs: jobs.get(accountId),
-        timeZone: TIME_ZONE
+        timeZone
       })
     )
     .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
@@ -322,10 +323,11 @@ function nativePosition(trip) {
     ? { ...view.endCapture.site, accuracy: null, recordedAt: view.endedAt, receivedAt: view.endedAt, kind: 'site' } : null;
 }
 
-async function authorizedNativePositions(trips, projectId) {
+// `projectId` is a configured space's id (callers look it up in the
+// settings), or null for none.
+async function authorizedNativePositions(trips, projectId, space) {
   const positions = new Map();
-  const space = spaceById(projectId);
-  if (!space) return positions;
+  if (!projectId) return positions;
   const relevant = [...trips.values()].filter((trip) => trip && String(trip.projectId) === String(projectId) && ['active', 'ended'].includes(trip.phase));
   if (!relevant.length) return positions;
   const permission = await requestJiraWithDeadline(

@@ -41,7 +41,7 @@ import { fetchPairs } from './ola-maps.js';
 import { learnTraffic } from './traffic.js';
 import { getDuty, listTechnicianLocations } from './sessions.js';
 import { getTransitionRules } from './workflow-rules.js';
-import { SPACES, allSpaces, spaceById } from './spaces.js';
+import { allSpaces, spaceById } from './spaces.js';
 import { ticketFields, toTicket } from './lib/tickets.js';
 import { buildTransitionFields, jiraErrorText } from './lib/transition-screen.js';
 import { availablePool, briefAnswer, DECIDE_SETTINGS, decidePlanSettings, visitDispatchAnswer, waitingForMap } from './lib/rovo-decide.js';
@@ -69,9 +69,9 @@ import {
   withFreshPositions
 } from './lib/dispatch-grid.js';
 
-// The visits' fields, plus each space's Visit Region field.
-const REGION_FIELDS = [...new Set(allSpaces().map((space) => space.visit?.regions?.field).filter(Boolean))];
-const TICKET_FIELDS = [...new Set([...ticketFields(SPACES), ...REGION_FIELDS])];
+// One space's visit fields, plus its Visit Region field.
+const onlySpace = (space) => ({ [String(space.id)]: space });
+const visitFields = (space) => [...new Set([...ticketFields(onlySpace(space)), ...(space.visit?.regions?.field ? [space.visit.regions.field] : [])])];
 const fetchDispatchLegs = (pairs) => fetchPairs(pairs, { byDestination: true });
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
 // Issue keys and account ids are checked before they reach a Jira path.
@@ -113,8 +113,8 @@ async function viewerCanDispatch(space) {
  * by the Rovo actions (src/rovo-actions.js), so Rovo sees no more than the
  * page.
  */
-export async function dispatchSpaces() {
-  const candidates = allSpaces().filter((space) => dispatchStatuses(space));
+export async function dispatchSpaces(site) {
+  const candidates = allSpaces(site?.spaces).filter((space) => dispatchStatuses(space));
   const allowed = await Promise.all(candidates.map(viewerCanDispatch));
   const spaces = candidates.filter((_, index) => allowed[index]);
   if (!spaces.length) return [];
@@ -147,7 +147,7 @@ export async function searchVisits(jql, space, limit) {
   while (issues.length < limit) {
     const data = await postAsUser(
       route`/rest/api/3/search/jql`,
-      { jql, maxResults: Math.min(MAX_TICKETS, limit - issues.length), fields: TICKET_FIELDS, ...(nextPageToken ? { nextPageToken } : {}) },
+      { jql, maxResults: Math.min(MAX_TICKETS, limit - issues.length), fields: visitFields(space), ...(nextPageToken ? { nextPageToken } : {}) },
       'Searching visits'
     );
     issues.push(...(data.issues || []));
@@ -160,7 +160,7 @@ export async function searchVisits(jql, space, limit) {
 
   const tickets = issues
     .map((issue) => {
-      const ticket = toTicket(issue, SPACES, 0);
+      const ticket = toTicket(issue, onlySpace(space), 0);
       return ticket && { ...ticket, region: (regionField && issue.fields?.[regionField]?.value) || null };
     })
     .filter(Boolean);
@@ -214,8 +214,8 @@ export async function assignablePeople(space) {
  *     reachKm, measuredAt, distanceSource }
  * or { spaces: [] } when the viewer may dispatch in no field visit space.
  */
-export async function loadDispatchGrid(requestedSpaceId) {
-  const spaces = await dispatchSpaces();
+export async function loadDispatchGrid(requestedSpaceId, site) {
+  const spaces = await dispatchSpaces(site);
   if (!spaces.length) return { spaces: [] };
 
   const chosen = spaces.find((space) => space.id === String(requestedSpaceId)) || spaces[0];
@@ -223,7 +223,7 @@ export async function loadDispatchGrid(requestedSpaceId) {
   const queries = countQueries(space);
 
   const [read, countValues, rating] = await Promise.all([
-    readSpace(space),
+    readSpace(space, {}, site),
     Promise.all(queries.map((query) => countVisits(query.jql))),
     recentRating(space)
   ]);
@@ -242,7 +242,7 @@ export async function loadDispatchGrid(requestedSpaceId) {
     limit: OLA_MAPS_SETTINGS.maxDispatcherTickets
   });
   // These drive times also teach the app the city's traffic (src/traffic.js).
-  await learnTraffic(travelMatrix);
+  await learnTraffic(travelMatrix, new Date(), site.timeZone);
   const onDutyIds = new Set(onDuty.map((tech) => tech.accountId));
 
   return {
@@ -278,11 +278,11 @@ export async function loadDispatchGrid(requestedSpaceId) {
  * the Field Trip panel on that visit) the brief covers that one visit.
  * Returns the brief (lib/rovo-decide.js briefAnswer) or { error }.
  */
-export async function loadDecideBrief(spaceId, { visitKey = null } = {}) {
-  const spaces = await dispatchSpaces();
+export async function loadDecideBrief(spaceId, { visitKey = null } = {}, site) {
+  const spaces = await dispatchSpaces(site);
   const chosen = spaces.find((space) => space.id === String(spaceId));
   if (!chosen) return { error: "You can't assign visits in this space any more." };
-  const { brief } = await decideFor(chosen.entry, { visitKey });
+  const { brief } = await decideFor(chosen.entry, { visitKey }, site);
   return brief;
 }
 
@@ -293,8 +293,8 @@ export async function loadDecideBrief(spaceId, { visitKey = null } = {}) {
  * Cost for one visit: the reads of readSpace with a one-issue search, and
  * one Ola Maps request for at most DECIDE_SETTINGS.candidates pairs.
  */
-async function decideFor(space, { visitKey = null } = {}) {
-  const { waitingRows, assignedRows, measurable, states, openVisits } = await readSpace(space, { visitKey });
+async function decideFor(space, { visitKey = null } = {}, site) {
+  const { waitingRows, assignedRows, measurable, states, openVisits } = await readSpace(space, { visitKey }, site);
   if (visitKey && !waitingRows.length) {
     return { brief: { error: `${visitKey} can't be assigned now: it is not waiting for a technician in ${space.key}.` }, plan: null };
   }
@@ -312,7 +312,7 @@ async function decideFor(space, { visitKey = null } = {}) {
     onRow: decidePlanSettings.onRow,
     maxRounds: Infinity
   });
-  await learnTraffic(travelMatrix);
+  await learnTraffic(travelMatrix, new Date(), site.timeZone);
 
   const brief = briefAnswer({
     space: { key: space.key },
@@ -336,15 +336,15 @@ async function decideFor(space, { visitKey = null } = {}) {
  * Cost: 1 issue read and 1 permission check, then decideFor's reads; none
  * of it for a status that can't be assigned.
  */
-export async function loadVisitDispatch(issueKey) {
+export async function loadVisitDispatch(issueKey, site) {
   if (!ISSUE_KEY.test(issueKey || '')) return { mode: 'none' };
   const issue = await getAsUser(route`/rest/api/3/issue/${issueKey}?fields=project,status`, `Loading ${issueKey}`);
-  const space = spaceById(issue.fields?.project?.id);
+  const space = spaceById(issue.fields?.project?.id, site?.spaces);
   const statuses = dispatchStatuses(space);
   if (!statuses || !statuses.assignable.includes(String(issue.fields?.status?.id))) return { mode: 'none' };
   if (!(await viewerCanDispatch(space))) return { mode: 'none' };
 
-  const { brief, plan } = await decideFor(space, { visitKey: issueKey });
+  const { brief, plan } = await decideFor(space, { visitKey: issueKey }, site);
   return visitDispatchAnswer({ space: { id: space.id, key: space.key }, brief, plan });
 }
 
@@ -354,7 +354,7 @@ export async function loadVisitDispatch(issueKey) {
  * viewer may assign, and the technicians on duty with fresh positions and
  * what each is doing.
  */
-async function readSpace(space, { visitKey = null } = {}) {
+async function readSpace(space, { visitKey = null } = {}, site) {
   const statuses = dispatchStatuses(space);
   const grid = gridQueries(space);
   // One visit (the Field Trip panel, a one-visit run): read only that one
@@ -367,7 +367,7 @@ async function readSpace(space, { visitKey = null } = {}) {
   const [waitingRead, committedRead, technicians, people] = await Promise.all([
     searchVisits(waitingJql, space, visitKey ? 1 : GRID_LIMITS.waitingRows),
     searchVisits(grid.committed, space, GRID_LIMITS.committedVisits),
-    listTechnicianLocations({ projectId: space.id }),
+    listTechnicianLocations({ projectId: space.id, space, timeZone: site.timeZone }),
     assignablePeople(space)
   ]);
   if (!committedRead.complete) {
@@ -409,11 +409,11 @@ async function readSpace(space, { visitKey = null } = {}) {
  * planAssign), read as the viewer, with its space. Throws for a key that is
  * not a visit of a field visit space the viewer may dispatch in.
  */
-async function assignContext(issueKey) {
+async function assignContext(issueKey, site) {
   if (!ISSUE_KEY.test(issueKey || '')) throw new Error('Unexpected issue key.');
 
   const issue = await getAsUser(route`/rest/api/3/issue/${issueKey}?fields=project,issuetype,status,assignee`, `Loading ${issueKey}`);
-  const space = spaceById(issue.fields?.project?.id);
+  const space = spaceById(issue.fields?.project?.id, site?.spaces);
   const statuses = dispatchStatuses(space);
   if (!statuses) throw new Error(`${issueKey} is not a field visit.`);
   if (!(await viewerCanDispatch(space))) throw new Error(`You can't assign visits in ${space.key}.`);
@@ -458,8 +458,8 @@ function withRegion(fields, values, space, region) {
  * What the page needs to show before Assign: the fields to fill, if any,
  * each with the value it starts with (Visit Region from `region`).
  */
-export async function loadAssignForm(issueKey, region) {
-  const { space, plan } = await assignContext(issueKey);
+export async function loadAssignForm(issueKey, region, site) {
+  const { space, plan } = await assignContext(issueKey, site);
   if (plan.mode !== 'transition') return plan;
   const start = withRegion(plan.fields, {}, space, region);
   return {
@@ -614,10 +614,10 @@ async function changedSince(issueKey, accountId, { space, statuses }, { expected
  * either (a Rovo action), the assignment is made as asked.
  * Returns { ok: true } or { ok: false, error }.
  */
-export async function assignVisit(issueKey, accountId, values, region, { fromPlan = false, expectedAssignee, notOnTrip = false } = {}) {
+export async function assignVisit(issueKey, accountId, values, region, { fromPlan = false, expectedAssignee, notOnTrip = false } = {}, site) {
   if (!ACCOUNT_ID.test(accountId || '')) return { ok: false, error: 'Unexpected technician.' };
 
-  const context = await assignContext(issueKey);
+  const context = await assignContext(issueKey, site);
   const { space, plan } = context;
   if (plan.mode === 'blocked') return { ok: false, error: plan.error };
 

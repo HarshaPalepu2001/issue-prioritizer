@@ -3,7 +3,7 @@
 //
 // How it stays current:
 //   - Jira events (issue created / updated / assigned / deleted in any
-//     configured space, src/spaces.js) call
+//     configured space, this site's settings) call
 //     handleIssueEvent, which re-reads that one issue and moves it onto, off,
 //     or between technicians' lists. See the `trigger` module in manifest.yml.
 //   - Once a day per technician (JOB_RESYNC_HOURS), or the first time they
@@ -25,8 +25,7 @@ import { locateTickets } from './geo.js';
 import { syncSiteCoordinates } from './visit-jira.js';
 import { tripFor } from './lib/trip-capture.js';
 import { isOpenJob, isOpenVisit } from './lib/tickets.js';
-import { SPACES } from './spaces.js';
-import { visitSpaceFor } from './field-visit-config.js';
+import { visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
 import { JOB_RESYNC_HOURS } from './config.js';
 
 // Addresses geocoded while rebuilding a list (sequential Geoapify calls).
@@ -58,8 +57,8 @@ const VISIBLE_FIELDS = [
 ];
 
 /** True when a ticket belongs on its assignee's job list (lib/tickets.js). */
-function isOpenAssignedJob(ticket) {
-  return isOpenJob(ticket, SPACES);
+function isOpenAssignedJob(ticket, spaces) {
+  return isOpenJob(ticket, spaces);
 }
 
 /**
@@ -85,7 +84,7 @@ function jobLocation(ticket) {
 }
 
 /** The job fields stored and sent to the technician app. */
-function toJob(ticket) {
+function toJob(ticket, spaces) {
   return {
     key: ticket.key,
     space: ticket.space ?? null,
@@ -108,8 +107,8 @@ function toJob(ticket) {
     ...jobLocation(ticket),
     // Field visits: true, and the trip the technician can record next
     // ({ action: 'start' | 'end', thresholds }) or null.
-    visit: visitSpaceFor(ticket.projectId) !== null,
-    trip: tripFor(ticket),
+    visit: visitSpaceFor(ticket.projectId, visitSpacesFrom(spaces)) !== null,
+    trip: tripFor(ticket, spaces),
     tripStartedAt: ticket.tripStartedAt ?? null
   };
 }
@@ -152,9 +151,9 @@ export async function readCachedJobs(accountId) {
 }
 
 /** Rebuild one technician's list from a Jira search. Returns the new meta. */
-async function syncJobs(accountId) {
-  const tickets = (await getOpenJobsFor(accountId)).filter(isOpenAssignedJob);
-  const jobs = (await syncSiteCoordinates(await locateTickets(tickets, SYNC_GEOCODE_LIMIT))).map(toJob);
+async function syncJobs(accountId, spaces) {
+  const tickets = (await getOpenJobsFor(accountId, spaces)).filter((ticket) => isOpenAssignedJob(ticket, spaces));
+  const jobs = (await syncSiteCoordinates(await locateTickets(tickets, SYNC_GEOCODE_LIMIT), spaces)).map((ticket) => toJob(ticket, spaces));
   const cached = await readCachedJobs(accountId);
 
   const freshKeys = new Set(jobs.map((job) => job.key));
@@ -193,7 +192,7 @@ async function syncJobs(accountId) {
  * Jira only when it has never been built, is older than JOB_RESYNC_HOURS,
  * or was built by an older version of this app (JOB_SCHEMA).
  */
-export async function listJobs(accountId) {
+export async function listJobs(accountId, spaces) {
   let meta = await kvs.get(metaKey(accountId));
 
   if (
@@ -201,7 +200,7 @@ export async function listJobs(accountId) {
     meta.schema !== JOB_SCHEMA ||
     Date.now() - meta.syncedAt > JOB_RESYNC_HOURS * 3600000
   ) {
-    meta = await syncJobs(accountId);
+    meta = await syncJobs(accountId, spaces);
   }
 
   return { version: meta.version, jobs: await readCachedJobs(accountId) };
@@ -224,13 +223,13 @@ export async function isAssignedTo(accountId, issueKey) {
  * open field visit's Site Coordinates in step with its address, assigned or
  * not (visit-jira.js syncSiteCoordinates).
  */
-export async function refreshJob(issueKey) {
+export async function refreshJob(issueKey, spaces) {
   const [ticket, previousOwner] = await Promise.all([
-    getProjectIssue(issueKey),
+    getProjectIssue(issueKey, spaces),
     kvs.get(ownerKey(issueKey))
   ]);
 
-  const owner = isOpenAssignedJob(ticket) ? ticket.assignee.accountId : null;
+  const owner = isOpenAssignedJob(ticket, spaces) ? ticket.assignee.accountId : null;
 
   if (previousOwner && previousOwner !== owner) {
     await kvs.delete(jobKey(previousOwner, issueKey));
@@ -242,12 +241,12 @@ export async function refreshJob(issueKey) {
     // "Site located" (on create and on Site Address change) does not wait
     // for an assignee. Cost: two storage reads; a geocode only for a new or
     // changed address; a Jira write only when Site Coordinates change.
-    if (isOpenVisit(ticket, SPACES)) await syncSiteCoordinates(await locateTickets([ticket], 1));
+    if (isOpenVisit(ticket, spaces)) await syncSiteCoordinates(await locateTickets([ticket], 1), spaces);
     return null;
   }
 
-  const [located] = await syncSiteCoordinates(await locateTickets([ticket], 1));
-  const job = toJob(located);
+  const [located] = await syncSiteCoordinates(await locateTickets([ticket], 1), spaces);
+  const job = toJob(located, spaces);
   const before = previousOwner === owner ? await kvs.get(jobKey(owner, issueKey)) : null;
 
   await kvs.set(jobKey(owner, issueKey), job);
@@ -267,8 +266,13 @@ async function removeJob(issueKey) {
   await bumpVersion(owner);
 }
 
-/** Forge trigger entry point for Jira issue events in a configured space. */
-export async function handleIssueEvent(event) {
+/**
+ * Jira issue event (the trigger's job-cache half). `spaces` is this site's
+ * settings, read once by the trigger. An issue in a project that is not a
+ * configured space costs nothing: no Jira call, no storage write. A delete
+ * still clears the cache, since a job may be left from before.
+ */
+export async function handleIssueEvent(event, spaces) {
   const issueKey = event?.issue?.key;
   if (!issueKey) return;
 
@@ -276,7 +280,10 @@ export async function handleIssueEvent(event) {
     if (event.eventType === 'avi:jira:deleted:issue') {
       await removeJob(issueKey);
     } else {
-      await refreshJob(issueKey);
+      // Only this site's configured spaces; none when not set up.
+      const projectId = event.issue.fields?.project?.id;
+      if (!Object.keys(spaces || {}).length || (projectId && !spaces[String(projectId)])) return;
+      await refreshJob(issueKey, spaces);
     }
   } catch (error) {
     // The daily resync repairs anything missed here.

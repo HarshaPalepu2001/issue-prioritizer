@@ -17,6 +17,11 @@ import * as tokens from '../src/lib/tokens.js';
 import * as techStatus from '../src/lib/technician-status.js';
 import * as mobileTrips from '../src/lib/mobile-trips.js';
 import * as distance from '../src/lib/distance.js';
+import { NOT_SET_UP } from '../src/lib/settings-check.js';
+import { MGTECHDEMO_SPACES } from './fixtures/mgtechdemo-settings.js';
+
+// This site's settings, as src/settings.js loadSite gives them.
+const SITE = { spaces: MGTECHDEMO_SPACES, timeZone: 'Asia/Kolkata' };
 
 class NeedsAuthenticationError extends Error {
   constructor(message = 'OAuth consent required') {
@@ -102,6 +107,7 @@ test('workflow-validator validateVisit sets 20s budget and fails closed with COU
     },
     ...fieldVisitConfig,
     ...workflowValidatorLib,
+    loadSpaces: async () => MGTECHDEMO_SPACES,
     console: { log() {}, warn() {}, error() {} }
   }, ['validateVisit']);
 
@@ -153,7 +159,7 @@ test('dispatch assignVisit does not replay PUT on timeout and returns { ok: fals
     throw new Error(`Unexpected path: ${method} ${path}`);
   });
 
-  const result = await mod.assignVisit('FV-1', 'tech-1', {}, null);
+  const result = await mod.assignVisit('FV-1', 'tech-1', {}, null, {}, SITE);
   assert.equal(putCalls, 1);
   assert.equal(putSignal.aborted, true);
   assert.equal(result.ok, false);
@@ -178,7 +184,7 @@ test('dispatch assignVisit does not replay POST on timeout and preserves NeedsAu
     throw new Error(`Unexpected path: ${method} ${path}`);
   });
 
-  const result = await mod.assignVisit('FV-1', 'tech-1', {}, null);
+  const result = await mod.assignVisit('FV-1', 'tech-1', {}, null, {}, SITE);
   assert.equal(postCalls, 1);
   assert.equal(postSignal.aborted, true);
   assert.equal(result.ok, false);
@@ -198,7 +204,7 @@ test('dispatch assignVisit does not replay POST on timeout and preserves NeedsAu
     if (path.includes('/issue/FV-1')) return jsonReply(200, { fields: { project: { id: '11924' }, issuetype: { id: '10001' }, status: { id: '1' }, assignee: null } });
     throw new Error(`Unexpected path: ${method} ${path}`);
   });
-  await assert.rejects(authMod.assignVisit('FV-1', 'tech-1', {}, null), e => e instanceof NeedsAuthenticationError);
+  await assert.rejects(authMod.assignVisit('FV-1', 'tech-1', {}, null, {}, SITE), e => e instanceof NeedsAuthenticationError);
   assert.equal(authCalls, 1);
 });
 
@@ -217,7 +223,7 @@ test('dispatch getAsUser and postAsUser bound hung Jira responses cleanly', asyn
   await assert.rejects(mod.assignablePeople({ key: 'FV' }), e => e.code === 'UPSTREAM_TIMEOUT');
   assert.equal(getSignal.aborted, true);
 
-  await assert.rejects(mod.searchVisits('project = 11924', spaces.spaceById('11924'), 10), e => e.code === 'UPSTREAM_TIMEOUT' && e.uncertain === true);
+  await assert.rejects(mod.searchVisits('project = 11924', spaces.spaceById('11924', MGTECHDEMO_SPACES), 10), e => e.code === 'UPSTREAM_TIMEOUT' && e.uncertain === true);
   assert.equal(postCalls, 1);
   assert.equal(postSignal.aborted, true);
 });
@@ -255,6 +261,8 @@ test('rovo-actions bound hung Jira read and POST search responses within request
     savePicks: async () => {},
     ...rovoDecide,
     getTechnicianStatus: async () => ({}),
+    loadSite: async () => SITE,
+    NOT_SET_UP,
     ...spaces,
     ...coordinates,
     ...dispatchGrid,
@@ -377,6 +385,23 @@ test('sessions authorizedNativePositions bounds hung permissions GET and search 
   assert.equal(searchSignal.aborted, true);
 });
 
+test('technician locations use the configured space status when authorizing trip positions', async () => {
+  let checked;
+  const trip = { accountId: 'tech-1', projectId: '11924', issueKey: 'FV-1', phase: 'active' };
+  const sessions = backendModule('sessions.js', {
+    randomUUID: () => 'test', kvs: {}, WhereConditions: {},
+    api: { asUser: () => ({ requestJira: async (path) => path.includes('/mypermissions')
+      ? jsonReply(200, { permissions: { BROWSE_PROJECTS: { havePermission: true }, ASSIGN_ISSUES: { havePermission: true } } })
+      : jsonReply(200, { issues: [{ key: 'FV-1', fields: { assignee: { displayName: 'Tech' } } }] }) }) },
+    route, requestJiraWithDeadline: adapter, ...tokens, ...config, ...techStatus, ...mobileTrips,
+    positionForIssue: (_trip, _issue, options) => { checked = options; return null; }
+  }, ['listTechnicianLocations']);
+  await sessions.listTechnicianLocations({ projectId: '11924', space: MGTECHDEMO_SPACES['11924'] }, {
+    readAll: async (prefix) => prefix === 'mobiletrip:' ? new Map([['tech-1', trip]]) : new Map()
+  });
+  assert.equal(checked.enRouteStatus, '10893');
+});
+
 test('index queue-page resolvers rethrow NeedsAuthenticationError untouched instead of { success: false }', async () => {
   class Resolver {
     constructor() { this.defs = {}; }
@@ -396,6 +421,8 @@ test('index queue-page resolvers rethrow NeedsAuthenticationError untouched inst
       learnTraffic: async () => {},
       listTechnicianLocations: async () => [],
       getAppUrl: async () => 'https://fixture',
+      loadSite: async () => SITE,
+      loadSpaces: async () => SITE.spaces,
       ...spaces,
       handleIssueEvent: async () => {},
       stampAssignment: async () => {},

@@ -29,7 +29,7 @@ const latestTime = (...times) => times.filter(Boolean).sort().pop() || null;
 // Each job a technician closes from the app is remembered as
 // { key, summary, doneAt } so their day can show "2 of 5 done" and fill its
 // progress bar. Only today's entries count, "today" being the calendar day
-// where the technicians work (TRAFFIC_SETTINGS.timeZone), so the list starts
+// where the technicians work (the site's settings), so the list starts
 // empty every morning without a scheduled clean-up.
 
 /** The calendar date ("2026-12-03") of `time` in `timeZone`. */

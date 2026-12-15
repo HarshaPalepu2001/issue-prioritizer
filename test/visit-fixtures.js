@@ -2,7 +2,8 @@
 // space at an Indiranagar site, a technician, the app account and capture
 // records. (Not a *.test.js file, so the test runner only imports it.)
 
-import { DEFAULT_VISIT_SETTINGS, VISIT_SPACES } from '../src/field-visit-config.js';
+import { DEFAULT_VISIT_SETTINGS } from '../src/field-visit-config.js';
+import { MGTECHDEMO_VISIT_SPACES as VISIT_SPACES } from './fixtures/mgtechdemo-settings.js';
 import { formatCoordinates } from '../src/lib/coordinates.js';
 
 export const FV = VISIT_SPACES[11924];

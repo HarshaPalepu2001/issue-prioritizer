@@ -141,6 +141,7 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/sw\.js$/, name: 'serviceWorker' },
   { method: 'GET', pattern: /^\/auth\/start$/, name: 'authStart' },
   { method: 'GET', pattern: /^\/auth\/callback$/, name: 'authCallback' },
+  { method: 'GET', pattern: /^\/auth\/relay$/, name: 'authRelay' },
   { method: 'GET', pattern: /^\/auth\/mobile$/, name: 'mobileAuthStart' },
   { method: 'POST', pattern: /^\/auth\/mobile-exchange$/, name: 'mobileAuthExchange' },
   { method: 'GET', pattern: /^\/api\/mobile\/trip$/, name: 'mobileTrip' },

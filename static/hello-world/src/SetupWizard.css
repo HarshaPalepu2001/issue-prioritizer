@@ -1,0 +1,110 @@
+/* Field Trip Set up wizard. Reuses App.css (colours, buttons, lozenges,
+   flags, avatars) and Manager.css (.mgr page, header). One narrow column,
+   like Jira's own create-space flow. */
+
+.sw-body { max-width: 640px; margin: 32px auto 0; }
+.sw-title h2 { font-size: 20px; line-height: 24px; font-weight: 653; margin: 0; }
+.sw-title p { margin: 6px 0 0; color: var(--text-subtle); }
+.sw .sw-title { margin-bottom: 20px; }
+
+.sw-box { border: 1px solid var(--border); border-radius: 6px; padding: 20px 24px; background: var(--surface); }
+.sw-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.sw-hint { font-size: 12px; line-height: 16px; color: var(--text-subtlest); margin-top: 4px; }
+.sw-error { font-size: 12px; line-height: 16px; color: var(--danger-text); margin-top: 4px; }
+.sw-note { color: var(--text-subtle); }
+
+/* Start: one template card */
+.sw-card { display: flex; gap: 16px; border: 1px solid var(--border); border-radius: 6px; padding: 20px 24px; }
+.sw-card-icon { flex: none; width: 40px; height: 40px; border-radius: 6px; background: var(--brand); color: #fff;
+                display: grid; place-items: center; font-weight: 653; font-size: 14px; letter-spacing: .02em; }
+.sw-card h3 { font-size: 16px; line-height: 20px; font-weight: 653; margin: 0; }
+.sw-card p { margin: 4px 0 16px; color: var(--text-subtle); }
+
+/* What you'll get */
+.sw-get + .sw-get { margin-top: 18px; }
+.sw-get h4 { font-size: 12px; line-height: 16px; font-weight: 653; color: var(--text-subtle); margin: 0 0 6px; }
+.sw-get p { margin: 0; }
+.sw-get ul { margin: 0; padding-left: 18px; }
+.sw-get li + li { margin-top: 2px; }
+.sw-fill { margin-top: 20px; }
+.sw-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sw-arrow, .sw-or { color: var(--text-subtlest); font-size: 12px; }
+.sw-or { margin: 0 4px 0 8px; }
+
+/* Set up your space */
+.sw-form { display: grid; gap: 20px; }
+.sw-field label { display: block; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-subtle); margin-bottom: 4px; }
+.sw-req { color: var(--danger-text); margin-left: 2px; }
+.sw-input { font: inherit; width: 100%; height: 36px; padding: 0 8px; border: 2px solid var(--border); border-radius: 3px;
+            background: var(--surface-sunken); color: var(--text); box-sizing: border-box; }
+.sw-input:hover { background: #F1F2F4; }
+.sw-input:focus { outline: none; border-color: var(--focus); background: var(--surface); }
+.sw-field.invalid .sw-input { border-color: var(--danger); }
+.sw-key { width: 160px; text-transform: uppercase; font-variant-numeric: tabular-nums; }
+select.sw-input { cursor: pointer; }
+
+.sw-people { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.sw-people li { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 4px 0 4px; border-radius: 16px; background: var(--neutral-hover); }
+.sw-person { font-weight: 500; }
+.sw-remove { font: inherit; font-size: 16px; line-height: 1; width: 24px; height: 24px; border: 0; border-radius: 50%; background: none;
+             color: var(--text-subtle); cursor: pointer; }
+.sw-remove:hover { background: var(--neutral-pressed); }
+.sw-results { margin-top: 4px; border: 1px solid var(--border); border-radius: 3px; padding: 4px 0; box-shadow: 0 4px 8px #091E4226; background: var(--surface); }
+.sw-results > .sw-hint, .sw-results > .sw-error { padding: 4px 12px; margin: 0; }
+.sw-result { font: inherit; display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 12px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.sw-result:hover:not(:disabled) { background: var(--neutral-hover); }
+.sw-result:disabled { cursor: default; opacity: .6; }
+.sw-result .sw-hint { margin: 0 0 0 auto; }
+
+.sw-place { border-top: 1px solid var(--border); padding-top: 16px; }
+.sw-place-label { display: block; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-subtle); margin-bottom: 4px; }
+.sw-place-edit { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 560px) { .sw-place-edit { grid-template-columns: 1fr; } }
+
+/* Setting up… */
+.sw-steps { list-style: none; margin: 0; padding: 8px 24px; }
+.sw-step { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; }
+.sw-step + .sw-step { border-top: 1px solid #F1F2F4; }
+.sw-step-label { line-height: 20px; }
+.sw-step.waiting .sw-step-label { color: var(--text-subtlest); }
+.sw-step.running .sw-step-label { font-weight: 600; }
+.sw-step-error { margin-top: 4px; color: var(--danger-text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sw-retry { margin-top: 8px; }
+.sw-icon { flex: none; width: 16px; height: 16px; margin-top: 2px; }
+.sw-icon.done circle { fill: var(--success); }
+.sw-icon.failed circle { fill: var(--danger); }
+.sw-icon path { fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sw-icon.waiting { display: inline-block; box-sizing: border-box; border: 2px solid var(--border); border-radius: 50%; }
+.sw-spinner { flex: none; width: 16px; height: 16px; margin-top: 2px; box-sizing: border-box; border: 2px solid var(--selected);
+              border-top-color: var(--brand); border-radius: 50%; animation: sw-spin .8s linear infinite; }
+@keyframes sw-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .sw-spinner { animation-duration: 2.4s; } }
+.sw-warnings { margin: 4px 0 0; padding-left: 18px; }
+
+/* Ready */
+.sw-done-mark { width: 40px; height: 40px; border-radius: 50%; background: var(--success); display: grid; place-items: center; margin-bottom: 16px; }
+.sw-done-mark svg { width: 24px; height: 24px; fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sw-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 0; }
+@media (max-width: 560px) { .sw-summary { grid-template-columns: 1fr 1fr; } }
+.sw-summary dt { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-subtle); }
+.sw-summary dd { margin: 4px 0 0; font-weight: 600; overflow-wrap: anywhere; }
+.sw-next { margin-top: 24px; }
+.sw-next h3 { font-size: 14px; line-height: 20px; font-weight: 653; margin: 0; }
+.sw-next p { margin: 4px 0 0; }
+.sw-url-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.sw-url { flex: 1; min-width: 0; padding: 7px 8px; border-radius: 3px; background: var(--surface-sunken); font-size: 12px;
+          overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw-test label { display: block; }
+
+/* Settings file (Start screen): collapsed until opened. */
+.sw-settings { margin-top: 32px; }
+.sw-settings summary { cursor: pointer; font-size: 14px; color: var(--text-subtle); }
+.sw-settings .sw-field { margin-top: 12px; }
+.sw-textarea { height: auto; padding: 8px; font-size: 12px; resize: vertical; }
+.sw-settings .sw-actions { justify-content: flex-start; margin-top: 8px; }
+.sw-settings .flag ul { margin: 4px 0 0; padding-left: 20px; }
+
+/* Readiness checks under the last step. */
+.sw-checks { list-style: none; margin: 8px 0 0; padding: 0; }
+.sw-check { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; }
+.sw-check .sw-hint { margin-top: 0; }

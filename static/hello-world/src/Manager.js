@@ -33,6 +33,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, rovo, router } from '@forge/bridge';
 import { Avatar } from './App';
+import SetupWizard from './SetupWizard';
 import './Manager.css';
 
 // Technicians on a row; the rest open under "More".
@@ -529,6 +530,9 @@ export default function Manager() {
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState(null);
   const [now, setNow] = useState(Date.now());
+  // The Set up wizard: opened from the header, or shown on its own while
+  // this site has no Field Trip space (getDispatchGrid says notSetUp).
+  const [setupOpen, setSetupOpen] = useState(false);
   const loadedAt = useRef(0);
   const dispatcher = useDispatcher();
 
@@ -536,7 +540,7 @@ export default function Manager() {
     setLoading(true);
     try {
       const result = await invoke('getDispatchGrid', { spaceId: id });
-      if (result?.success) {
+      if (result?.success || result?.notSetUp) {
         setData(result);
         setError(null);
         loadedAt.current = Date.now();
@@ -582,6 +586,14 @@ export default function Manager() {
     load(spaceId);
   };
 
+  if (setupOpen || data?.notSetUp) {
+    const back = () => {
+      setSetupOpen(false);
+      load(spaceId);
+    };
+    return <SetupWizard onClose={setupOpen ? back : undefined} onDone={back} />;
+  }
+
   if (!data && loading) {
     return (
       <main className="mgr">
@@ -609,6 +621,7 @@ export default function Manager() {
       <main className="mgr">
         <h1>Field Trip</h1>
         <p className="empty">You can't assign visits in any field visit space. A Jira admin can give you the Assign issues permission.</p>
+        <button type="button" className="btn" onClick={() => setSetupOpen(true)}>Set up a space</button>
       </main>
     );
   }
@@ -732,6 +745,7 @@ export default function Manager() {
             Brief me
           </button>
         )}
+        <button type="button" className="btn" disabled={running} onClick={() => setSetupOpen(true)}>Set up</button>
         <button type="button" className="btn icon" aria-label="Refresh" title="Refresh" disabled={loading || running} onClick={() => load(spaceId)}>
           <RefreshIcon />
         </button>

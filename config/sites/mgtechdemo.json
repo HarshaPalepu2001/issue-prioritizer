@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "timeZone": "Asia/Kolkata",
+  "spaces": {
+    "11920": {
+      "id": "11920",
+      "key": "DIST",
+      "addressField": "customfield_13631",
+      "urgencyField": "customfield_10070",
+      "slaFields": [
+        {
+          "id": "customfield_10657",
+          "name": "Time to done"
+        },
+        {
+          "id": "customfield_10040",
+          "name": "Time to first response"
+        }
+      ],
+      "visit": null,
+      "country": "in"
+    },
+    "11924": {
+      "id": "11924",
+      "key": "FV",
+      "addressField": "customfield_13636",
+      "urgencyField": null,
+      "slaFields": [
+        {
+          "id": "customfield_13668",
+          "name": "Time to dispatch"
+        },
+        {
+          "id": "customfield_13669",
+          "name": "Time to start trip"
+        },
+        {
+          "id": "customfield_13670",
+          "name": "Time to arrive on site"
+        },
+        {
+          "id": "customfield_10039",
+          "name": "Time to resolution"
+        },
+        {
+          "id": "customfield_13671",
+          "name": "Time to collect feedback"
+        }
+      ],
+      "visit": {
+        "stages": {
+          "6": "close",
+          "10005": "end",
+          "10893": "start",
+          "10894": "complete"
+        },
+        "jobDoneStatuses": [
+          "10894"
+        ],
+        "assignableStatuses": [
+          "1",
+          "10842"
+        ],
+        "trips": {
+          "start": {
+            "fromStatus": "10842",
+            "transitionId": "21",
+            "toStatus": "10893"
+          },
+          "end": {
+            "fromStatus": "10893",
+            "transitionId": "31",
+            "toStatus": "10005"
+          }
+        },
+        "fields": {
+          "siteCoordinates": "customfield_13674",
+          "technicianAssignedAt": "customfield_13677",
+          "dispatchedBy": "customfield_13676",
+          "fieldTechnician": "customfield_13675",
+          "tripStartedAt": "customfield_13645",
+          "tripStartCoordinates": "customfield_13672",
+          "tripStartMap": "customfield_13646",
+          "tripStartGpsAccuracy": "customfield_13644",
+          "dispatchTime": "customfield_13652",
+          "travelDistance": "customfield_13654",
+          "tripEndedAt": "customfield_13650",
+          "tripEndCoordinates": "customfield_13673",
+          "tripEndGpsAccuracy": "customfield_13649",
+          "tripEndMap": "customfield_13651",
+          "arrivalDistance": "customfield_13655",
+          "travelTime": "customfield_13653",
+          "completedBy": "customfield_13678",
+          "feedbackCallOutcome": "customfield_13664",
+          "customerRating": "customfield_13665",
+          "visitCompletedAt": "customfield_13658",
+          "proofSubmittedAt": "customfield_13679",
+          "customerFeedback": "customfield_13666",
+          "auditFlags": "customfield_13682",
+          "auditNotes": "customfield_13683"
+        },
+        "reachedOption": {
+          "id": "19268",
+          "value": "Reached"
+        },
+        "auditFlagOptions": {
+          "lowEndAccuracy": "Low GPS accuracy at End trip"
+        },
+        "checklistForm": "On-site completion checklist",
+        "minSitePrecision": "exact",
+        "regions": {
+          "field": "customfield_13684",
+          "centres": [
+            {
+              "name": "North",
+              "latitude": 13.0358,
+              "longitude": 77.597
+            },
+            {
+              "name": "South",
+              "latitude": 12.9063,
+              "longitude": 77.5857
+            },
+            {
+              "name": "East",
+              "latitude": 12.9698,
+              "longitude": 77.75
+            },
+            {
+              "name": "West",
+              "latitude": 12.9719,
+              "longitude": 77.53
+            },
+            {
+              "name": "Central",
+              "latitude": 12.9716,
+              "longitude": 77.5946
+            }
+          ]
+        },
+        "settings": {}
+      },
+      "country": "in"
+    }
+  }
+}

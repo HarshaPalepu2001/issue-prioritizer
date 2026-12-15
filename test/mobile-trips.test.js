@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { MGTECHDEMO_SPACES } from './fixtures/mgtechdemo-settings.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { backendModule } from './backend-fixture.js';
@@ -240,7 +241,7 @@ test('mobile-trips adapter calls captureTrip once without invoking a post-commit
     console: { warn() {} }
   }, ['handleMobileTrip']);
 
-  const startReply = await mod.handleMobileTrip(SESSION, 'start', { ...start, reading: reading(now) });
+  const startReply = await mod.handleMobileTrip(SESSION, 'start', { ...start, reading: reading(now) }, MGTECHDEMO_SPACES);
   assert.equal(startReply.status, 200);
   assert.equal(captureCalls, 1);
   assert.equal(refreshCalls, 0);
@@ -250,7 +251,7 @@ test('mobile-trips adapter calls captureTrip once without invoking a post-commit
     tripId: startReply.body.trip.id,
     operationId: 'end-123456789012',
     reading: reading(now)
-  });
+  }, MGTECHDEMO_SPACES);
   assert.equal(endReply.status, 200);
   assert.equal(captureCalls, 2);
   assert.equal(refreshCalls, 0);

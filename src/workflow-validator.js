@@ -5,12 +5,9 @@
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { requestJiraWithDeadline, withRequestBudget } from './lib/request.js';
-import { APP_ACCOUNT_KEY, captureKey, visitFieldsToRead, visitSettingsKey } from './field-visit-config.js';
+import { APP_ACCOUNT_KEY, captureKey, visitSettingsKey } from './field-visit-config.js';
+import { loadSpaces } from './settings.js';
 import { createWorkflowValidator } from './lib/workflow-validator.js';
-
-// Built once per function instance: the configured spaces don't change
-// between deploys.
-const FIELDS = visitFieldsToRead().join(',');
 
 /** Throws with the status code when Jira answers with an error. */
 async function readJson(response, what) {
@@ -23,8 +20,8 @@ async function readJson(response, what) {
  * atlassian-addons-project-access role, so it can browse every visit
  * whoever runs the transition.
  */
-async function getIssue(issueKey) {
-  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}?fields=${FIELDS}`, {
+async function getIssue(issueKey, fields) {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}?fields=${fields.join(',')}`, {
     headers: { Accept: 'application/json' },
   });
   return readJson(response, 'Reading the issue');
@@ -90,6 +87,7 @@ const log = {
 };
 
 const validate = createWorkflowValidator({
+  loadSpaces,
   getIssue,
   getCapture,
   getSettings,

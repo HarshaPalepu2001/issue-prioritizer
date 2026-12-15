@@ -23,6 +23,7 @@ import { createWorkflowValidator } from '../src/lib/workflow-validator.js';
 import { captureKey } from '../src/field-visit-config.js';
 import { formatCoordinates } from '../src/lib/coordinates.js';
 import { F, FAR_AWAY, FV, FV_PROJECT, ISSUE_KEY, NEAR_SITE, NOW, SITE, STATUS, TECH } from './visit-fixtures.js';
+import { MGTECHDEMO_SPACES } from './fixtures/mgtechdemo-settings.js';
 
 const iso = (ms) => new Date(ms).toISOString();
 const CREATED = NOW - 45 * 60_000;
@@ -65,6 +66,7 @@ function world({ status = STATUS.ASSIGNED, fields = {}, route = ROUTE, fail = {}
   const clone = () => structuredClone(issue);
 
   const validate = createWorkflowValidator({
+    loadSpaces: async () => MGTECHDEMO_SPACES,
     getIssue: async () => clone(),
     getCapture: async (key, action) => kvs.get(captureKey(key, action)) ?? null,
     getSettings: async () => settings,
@@ -132,7 +134,9 @@ function world({ status = STATUS.ASSIGNED, fields = {}, route = ROUTE, fail = {}
     log
   };
 
-  return { issue, kvs, properties, calls, logs, locks, captureTrip: createTripCapture(deps) };
+  // The site's settings come in with each request, as from src/technician-app.js.
+  const capture = createTripCapture(deps);
+  return { issue, kvs, properties, calls, logs, locks, captureTrip: (input) => capture({ spaces: MGTECHDEMO_SPACES, ...input }) };
 }
 
 const reading = (point, accuracy = 15) => ({ ...point, accuracy });
@@ -545,11 +549,11 @@ test('forensicRecord keeps only numbers and a short user agent', () => {
 });
 
 test('tripFor gives the next trip and its GPS threshold', () => {
-  assert.deepEqual(tripFor({ projectId: '11924', statusId: STATUS.ASSIGNED }), { action: 'start', maxAccuracyM: 100 });
-  assert.deepEqual(tripFor({ projectId: '11924', statusId: STATUS.EN_ROUTE }), { action: 'end', maxAccuracyM: 50, arrivalRadiusM: 50 });
-  assert.equal(tripFor({ projectId: '11924', statusId: STATUS.IN_PROGRESS }), null);
-  assert.equal(tripFor({ projectId: '11920', statusId: '10842' }), null);
-  assert.equal(tripFor(null), null);
+  assert.deepEqual(tripFor({ projectId: '11924', statusId: STATUS.ASSIGNED }, MGTECHDEMO_SPACES), { action: 'start', maxAccuracyM: 100 });
+  assert.deepEqual(tripFor({ projectId: '11924', statusId: STATUS.EN_ROUTE }, MGTECHDEMO_SPACES), { action: 'end', maxAccuracyM: 50, arrivalRadiusM: 50 });
+  assert.equal(tripFor({ projectId: '11924', statusId: STATUS.IN_PROGRESS }, MGTECHDEMO_SPACES), null);
+  assert.equal(tripFor({ projectId: '11920', statusId: '10842' }, MGTECHDEMO_SPACES), null);
+  assert.equal(tripFor(null, MGTECHDEMO_SPACES), null);
 });
 
 test('Site Coordinates: written only from a building-level geocode', () => {

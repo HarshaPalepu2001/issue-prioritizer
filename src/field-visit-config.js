@@ -1,10 +1,8 @@
-// Field visit settings: the spaces with a `visit` setup (from src/spaces.js),
-// the default thresholds, and the storage keys shared by the trip capture
-// and the workflow validator.
+// Field visit settings: the spaces with a `visit` setup (from this site's
+// settings, passed in), the default thresholds, and the storage keys shared
+// by the trip capture and the workflow validator.
 //
 // No Forge imports, so the validator rules can be unit tested with Node.
-
-import { SPACES } from './spaces.js';
 
 /**
  * Default thresholds for every space. A space can override any of them in
@@ -34,31 +32,29 @@ export const DEFAULT_VISIT_SETTINGS = {
 };
 
 /**
- * The field visit spaces: every space in src/spaces.js that has a `visit`
+ * The field visit spaces: every space in the settings that has a `visit`
  * setup, keyed by project id, flattened to { key, id, ...visit } so the
  * rules read `space.fields`, `space.stages`, `space.trips` directly.
  */
-export const VISIT_SPACES = visitSpacesFrom(SPACES);
-
 export function visitSpacesFrom(spaces) {
   const result = {};
-  for (const space of Object.values(spaces)) {
+  for (const space of Object.values(spaces || {})) {
     if (space.visit) result[space.id] = { id: space.id, key: space.key, ...space.visit };
   }
   return result;
 }
 
 /** The space for a Jira project id, or null when it isn't configured. */
-export function visitSpaceFor(projectId, spaces = VISIT_SPACES) {
-  return spaces[String(projectId)] ?? null;
+export function visitSpaceFor(projectId, spaces) {
+  return spaces?.[String(projectId)] ?? null;
 }
 
 /**
  * Every status id that is a checked stage in some space. Lets the validator
  * pass any other transition without a single API call.
  */
-export function checkedStatusIds(spaces = VISIT_SPACES) {
-  return new Set(Object.values(spaces).flatMap((space) => Object.keys(space.stages)));
+export function checkedStatusIds(spaces) {
+  return new Set(Object.values(spaces || {}).flatMap((space) => Object.keys(space.stages)));
 }
 
 /**
@@ -66,9 +62,9 @@ export function checkedStatusIds(spaces = VISIT_SPACES) {
  * visit field of every space. One REST call whatever the space; Jira ignores
  * ids that don't apply. Spaces are few, so the list stays short.
  */
-export function visitFieldsToRead(spaces = VISIT_SPACES) {
+export function visitFieldsToRead(spaces) {
   const ids = new Set(['project', 'status', 'assignee', 'attachment']);
-  for (const space of Object.values(spaces)) {
+  for (const space of Object.values(spaces || {})) {
     for (const id of Object.values(space.fields)) ids.add(id);
   }
   return [...ids];

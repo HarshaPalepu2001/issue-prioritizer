@@ -3,7 +3,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SPACES } from '../src/spaces.js';
+import { MGTECHDEMO_SPACES as SPACES } from './fixtures/mgtechdemo-settings.js';
 import { hasAddressJql, isOpenJob, isOpenVisit, jqlField, openJobsJql, spaceTicketsJql, ticketFields, toTicket } from '../src/lib/tickets.js';
 import { combineSpaceAccess } from '../src/lib/oauth.js';
 import { matchRoute } from '../src/lib/http.js';

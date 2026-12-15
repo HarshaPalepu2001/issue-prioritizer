@@ -18,7 +18,7 @@ test('getTechnicianStatus returns active gps position when technician is off dut
     latest: { latitude: 12.9716, longitude: 77.5946, accuracy: 9, recordedAt, isMock: false }
   };
 
-  const offDuty = await getTechnicianStatus('tech-1', {
+  const offDuty = await getTechnicianStatus('tech-1', 'Asia/Kolkata', {
     readDuty: async () => ({ accountId: 'tech-1', displayName: 'Asha', onDuty: false, dayStartedAt: recentIso(-3600000), dayEndedAt: recentIso(-1800000) }),
     readPosition: async () => null,
     readJobs: async () => null,
@@ -30,7 +30,7 @@ test('getTechnicianStatus returns active gps position when technician is off dut
   assert.equal(offDuty.longitude, 77.5946);
   assert.equal(offDuty.positionKind, 'gps');
 
-  const noDuty = await getTechnicianStatus('tech-1', {
+  const noDuty = await getTechnicianStatus('tech-1', 'Asia/Kolkata', {
     readDuty: async () => null,
     readPosition: async () => null,
     readJobs: async () => null,
@@ -53,7 +53,7 @@ test('getTechnicianStatus returns active gps position even when receivedAt is be
     latest: { latitude: 12.98, longitude: 77.61, accuracy: 7, recordedAt, isMock: false }
   };
 
-  const status = await getTechnicianStatus('tech-2', {
+  const status = await getTechnicianStatus('tech-2', 'Asia/Kolkata', {
     readDuty: async () => ({ accountId: 'tech-2', displayName: 'Ravi', onDuty: true, dayStartedAt }),
     readPosition: async () => null,
     readJobs: async () => null,
@@ -77,7 +77,7 @@ test('getTechnicianStatus keeps ended site trip position hidden when off duty', 
     endCapture: { site: { latitude: 12.95, longitude: 77.65 } }
   };
 
-  const offDuty = await getTechnicianStatus('tech-3', {
+  const offDuty = await getTechnicianStatus('tech-3', 'Asia/Kolkata', {
     readDuty: async () => ({ accountId: 'tech-3', displayName: 'Meera', onDuty: false, dayStartedAt: recentIso(-3600000), dayEndedAt: endedAt }),
     readPosition: async () => null,
     readJobs: async () => null,
@@ -87,7 +87,7 @@ test('getTechnicianStatus keeps ended site trip position hidden when off duty', 
   assert.equal(offDuty.latitude, null);
   assert.equal(offDuty.longitude, null);
 
-  const onDuty = await getTechnicianStatus('tech-3', {
+  const onDuty = await getTechnicianStatus('tech-3', 'Asia/Kolkata', {
     readDuty: async () => ({ accountId: 'tech-3', displayName: 'Meera', onDuty: true, dayStartedAt: recentIso(-3600000) }),
     readPosition: async () => null,
     readJobs: async () => null,

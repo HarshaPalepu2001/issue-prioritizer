@@ -26,7 +26,8 @@ import { fetchPairs } from './ola-maps.js';
 import { learnTraffic } from './traffic.js';
 import { listTechnicianLocations } from './sessions.js';
 import { getAppUrl } from './atlassian-auth.js';
-import { allSpaces } from './spaces.js';
+import { spaceByKey } from './spaces.js';
+import { loadSite, loadSpaces } from './settings.js';
 import { handleIssueEvent } from './jobs.js';
 import { stampAssignment } from './visit-jira.js';
 import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
@@ -37,6 +38,7 @@ import { getLiveTrip } from './live-trip.js';
 import { withRequestBudget } from './lib/request.js';
 import { createRun, getRun, latestRun, readPicks, RUN_REFUSAL, subscribeToken } from './rovo-runs.js';
 import { runVisits } from './lib/rovo-decide.js';
+import { createSetupHandlers, SetupRefusal } from './setup.js';
 
 const resolver = new Resolver();
 
@@ -64,10 +66,10 @@ function withNearestTechnician(tickets, technicians, travelMatrix = null) {
 
 /**
  * The space whose queue page is open (the queue page shows in every service
- * space). DIST when the context has no project, as before.
+ * space), or null when the context has no project.
  */
 function queueProjectKey(req) {
-  return req?.context?.extension?.project?.key || 'DIST';
+  return req?.context?.extension?.project?.key || null;
 }
 
 // Tickets for the queue page, with cached coordinates and nearest technician.
@@ -75,9 +77,10 @@ resolver.define('getProjectTickets', (req) =>
   withRequestBudget(async () => {
     try {
       const projectKey = queueProjectKey(req);
+      const { spaces, timeZone } = await loadSite();
       const [tickets, technicians] = await Promise.all([
-        getTickets({ projectKey }).then(attachLocations),
-        listTechnicianLocations({ projectId: allSpaces().find((space) => space.key === projectKey)?.id })
+        getTickets({ projectKey }, spaces).then(attachLocations),
+        listTechnicianLocations({ projectId: spaceByKey(projectKey, spaces)?.id ?? null, space: spaceByKey(projectKey, spaces), timeZone })
       ]);
 
       // Only technicians currently on duty can be sent to a ticket.
@@ -95,7 +98,7 @@ resolver.define('getProjectTickets', (req) =>
       );
       // These drive times are also a sample of the city's traffic at this
       // hour, for planning technicians' days (src/traffic.js).
-      await learnTraffic(travelMatrix);
+      await learnTraffic(travelMatrix, new Date(), timeZone);
 
       return {
         success: true,
@@ -117,7 +120,7 @@ resolver.define('getProjectTickets', (req) =>
 resolver.define('geocodePendingTickets', (req) =>
   withRequestBudget(async () => {
     try {
-      const located = await attachLocations(await getTickets({ projectKey: queueProjectKey(req) }));
+      const located = await attachLocations(await getTickets({ projectKey: queueProjectKey(req) }, await loadSpaces()));
       const { processed, remaining, results } = await geocodePending(located);
       return { success: true, processed, remaining, results };
     } catch (error) {
@@ -133,7 +136,9 @@ resolver.define('listTechnicians', (req) =>
   withRequestBudget(async () => {
     try {
       // Positions are shown only for technicians who are on duty.
-      const technicians = await listTechnicianLocations({ projectId: allSpaces().find((space) => space.key === queueProjectKey(req))?.id });
+      const { spaces, timeZone } = await loadSite();
+      const space = spaceByKey(queueProjectKey(req), spaces);
+      const technicians = await listTechnicianLocations({ projectId: space?.id ?? null, space, timeZone });
       return { success: true, technicians: technicians.map(forDispatcher) };
     } catch (error) {
       if (error instanceof NeedsAuthenticationError) throw error;
@@ -179,7 +184,10 @@ function pageError(error, action) {
 managerResolver.define('getDispatchGrid', (req) =>
   withRequestBudget(async () => {
     try {
-      return { success: true, ...(await loadDispatchGrid(req.payload?.spaceId)) };
+      const site = await loadSite();
+      // No space on this site yet: the page opens Set up instead.
+      if (!Object.keys(site.spaces).length) return { success: true, notSetUp: true };
+      return { success: true, ...(await loadDispatchGrid(req.payload?.spaceId, site)) };
     } catch (error) {
       return pageError(error, 'Loading the plan');
     }
@@ -191,7 +199,7 @@ managerResolver.define('getDispatchGrid', (req) =>
 managerResolver.define('getAssignForm', (req) =>
   withRequestBudget(async () => {
     try {
-      return { success: true, ...(await loadAssignForm(req.payload?.issueKey, req.payload?.region)) };
+      return { success: true, ...(await loadAssignForm(req.payload?.issueKey, req.payload?.region, await loadSite())) };
     } catch (error) {
       return pageError(error, 'Loading the assignment');
     }
@@ -215,7 +223,7 @@ managerResolver.define('assignVisit', (req) =>
           // From the "Let Rovo decide" widget: refuse if the technician has
           // started a trip meanwhile (for any widget choice).
           notOnTrip: notOnTrip === true
-        }))
+        }, await loadSite()))
       };
     } catch (error) {
       return pageError(error, 'Assigning');
@@ -235,7 +243,7 @@ managerResolver.define('getVisitDispatch', (req) =>
     try {
       const issueKey = panelIssueKey(req);
       if (!issueKey) return { success: true, mode: 'none' };
-      return { success: true, ...(await loadVisitDispatch(issueKey)) };
+      return { success: true, ...(await loadVisitDispatch(issueKey, await loadSite())) };
     } catch (error) {
       return pageError(error, 'Loading who could take this visit');
     }
@@ -253,7 +261,7 @@ managerResolver.define('startRovoRun', (req) =>
   withRequestBudget(async () => {
     try {
       const accountId = req.context?.accountId;
-      const spaces = await dispatchSpaces();
+      const spaces = await dispatchSpaces(await loadSite());
       const space = spaces.find((entry) => entry.id === String(req.payload?.spaceId));
       if (!accountId || !space) return { success: false, message: "You can't assign visits in this space." };
       const visitKey = req.payload?.forThisVisit === true ? panelIssueKey(req) : null;
@@ -297,17 +305,34 @@ managerResolver.define('getRovoRun', async (req) => {
   }
 });
 
+// Set up (Apps → Field Trip → Set up, static/hello-world/src/SetupWizard.js).
+// Each checks that the caller is a Jira admin (src/setup.js); a refusal comes
+// back as { success: false, message } for the page to show.
+for (const name of ['getSetupState', 'searchPeople', 'checkSpaceKey', 'startSetup', 'discardSetup', 'diagnoseDesk', 'runSetupStep', 'createTestVisit', 'exportSettings', 'importSettings']) {
+  managerResolver.define(name, (req) =>
+    withRequestBudget(async () => {
+      try {
+        return await createSetupHandlers()[name](req.payload || {}, { accountId: req.context?.accountId, cloudId: req.context?.cloudId });
+      } catch (error) {
+        if (error instanceof SetupRefusal) return { success: false, message: error.message };
+        return pageError(error, 'Setup');
+      }
+    })
+  );
+}
+
 export const managerHandler = managerResolver.getDefinitions();
 
 // Web trigger: the technician web app and its API.
 export const technicianApp = handleTechnicianRequest;
 
-// Trigger: Jira issue created / updated / assigned / deleted in a
-// configured space (src/spaces.js).
+// Trigger: Jira issue created / updated / assigned / deleted. One settings
+// read; an issue outside this site's configured spaces costs nothing more.
 export async function issueEvents(event) {
   return withRequestBudget(async () => {
-    await handleIssueEvent(event);
-    await stampAssignment(event);
+    const spaces = await loadSpaces();
+    await handleIssueEvent(event, spaces);
+    await stampAssignment(event, spaces);
   });
 }
 

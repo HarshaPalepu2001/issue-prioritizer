@@ -22,7 +22,7 @@ import {
   visitPoint,
   withFreshPositions
 } from '../src/lib/dispatch-grid.js';
-import { SPACES } from '../src/spaces.js';
+import { MGTECHDEMO_SPACES as SPACES } from './fixtures/mgtechdemo-settings.js';
 import { pairKey } from '../src/lib/ola-maps.js';
 
 const FV = SPACES[11924];

@@ -20,7 +20,7 @@ import { describeScreenFields } from './lib/transition-screen.js';
 import { isSubmitted } from './lib/forms.js';
 import { proofStatus } from './lib/visit-rules.js';
 import { effectiveSettings } from './lib/workflow-validator.js';
-import { visitSettingsKey, visitSpaceFor } from './field-visit-config.js';
+import { visitSettingsKey, visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
 
 /** Form names compared without case or extra spaces. */
 const tidy = (text) => String(text || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -37,7 +37,7 @@ const tidy = (text) => String(text || '').trim().replace(/\s+/g, ' ').toLowerCas
  *                  [{ id, name, submitted }]
  *           add    form templates to attach first [{ templateId, name }]
  */
-export async function loadTransitionScreens(session, issueKey, { hiddenIds = new Set() } = {}) {
+export async function loadTransitionScreens(session, issueKey, { hiddenIds = new Set(), spaces } = {}) {
   const transitions = (await getTransitions(session, issueKey)).filter(
     (transition) => !hiddenIds.has(String(transition.id))
   );
@@ -48,7 +48,7 @@ export async function loadTransitionScreens(session, issueKey, { hiddenIds = new
   const firstFields = await getIssueFields(session, issueKey, [...screenIds]);
 
   const projectId = firstFields.project?.id ? String(firstFields.project.id) : null;
-  const space = visitSpaceFor(projectId);
+  const space = visitSpaceFor(projectId, visitSpacesFrom(spaces));
   let issueFields = firstFields;
   if (space && !(space.fields.tripEndedAt in issueFields)) {
     // Ask for the arrival time too (needed to count on-site photos).

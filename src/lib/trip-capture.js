@@ -24,7 +24,7 @@
 // Everything that talks to Forge is passed in as `deps` (src/visit-jira.js),
 // so the flow is unit tested with fakes. No coordinates are ever logged.
 
-import { DEFAULT_VISIT_SETTINGS, visitSpaceFor, VISIT_SPACES } from '../field-visit-config.js';
+import { DEFAULT_VISIT_SETTINGS, visitSpaceFor, visitSpacesFrom } from '../field-visit-config.js';
 import { effectiveSettings } from './workflow-validator.js';
 import { STAGE_RULES, weakEndFlag } from './visit-rules.js';
 import { formatCoordinates, parseCoordinates } from './coordinates.js';
@@ -216,8 +216,8 @@ export function forensicRecord(capture, device = {}) {
  * The trip a technician can record next on a visit, or null: what the
  * phone needs to show the right button and read GPS well enough.
  */
-export function tripFor(ticket, spaces = VISIT_SPACES) {
-  const space = visitSpaceFor(ticket?.projectId, spaces);
+export function tripFor(ticket, spaces) {
+  const space = visitSpaceFor(ticket?.projectId, visitSpacesFrom(spaces));
   if (!space?.trips) return null;
 
   const settings = effectiveSettings(space.settings);
@@ -271,14 +271,16 @@ const reply = (status, body) => ({ status, body });
  * { status, body }: 200 when the trip was recorded, otherwise an HTTP
  * status and { error } the phone shows as is.
  *
- * deps: getIssue(key) → issue | null, getSettings(projectId),
+ * `spaces` is this site's settings (read once by the caller).
+ *
+ * deps: getIssue(key, visitSpaces) → issue | null, getSettings(projectId),
  *       getRoute(from, to) → { distanceKm, source, requestId, askedAt, site } | null (throws when
  *       the route service can't answer), lock(key) → boolean, unlock(key),
  *       saveCapture(key, action, record), deleteCapture(key, action),
  *       registerStart(projectId, accountId, key), unregisterEnd(projectId, accountId, key),
  *       updateFields(key, fields), transition(key, transitionId),
  *       recordRefusal(key, entry), saveForensics(key, action, record),
- *       afterTrip(key), now(), log
+ *       afterTrip(key, spaces), now(), log
  */
 export function createTripCapture(deps) {
   const log = deps.log ?? console;
@@ -327,7 +329,7 @@ export function createTripCapture(deps) {
   }
 
   async function record(context) {
-    const { issueKey, action, accountId, space, trip, settings, issue } = context;
+    const { issueKey, action, accountId, space, trip, settings, issue, spaces } = context;
     let capture = context.capture;
 
     // Every rule except "a route exists" first, so a refused tap costs no
@@ -397,7 +399,7 @@ export function createTripCapture(deps) {
     const after = await Promise.allSettled([
       deps.deleteCapture(issueKey, action),
       deps.saveForensics(issueKey, action, forensicRecord(capture, context.device)),
-      deps.afterTrip(issueKey),
+      deps.afterTrip(issueKey, spaces),
       ...(action === 'end' ? [deps.unregisterEnd(space.id, accountId, issueKey)] : [])
     ]);
     for (const result of after) {
@@ -418,7 +420,7 @@ export function createTripCapture(deps) {
     });
   }
 
-  return async function captureTrip({ accountId, issueKey, action, reading, device = {} }) {
+  return async function captureTrip({ accountId, issueKey, action, reading, device = {}, spaces }) {
     const label = TRIP_LABELS[action];
     if (!label) return reply(404, { error: 'Not found.' });
 
@@ -426,10 +428,11 @@ export function createTripCapture(deps) {
       return reply(400, { error: 'Your phone did not say how accurate its location is; try again outdoors.' });
     }
 
-    const issue = await deps.getIssue(issueKey);
+    const visitSpaces = visitSpacesFrom(spaces);
+    const issue = await deps.getIssue(issueKey, visitSpaces);
     if (!issue) return reply(404, { error: 'Jira could not find that visit.' });
 
-    const space = visitSpaceFor(issue.fields?.project?.id);
+    const space = visitSpaceFor(issue.fields?.project?.id, visitSpaces);
     const trip = space?.trips?.[action];
     if (!trip) return reply(409, { error: `This job has no ${label} step.` });
 
@@ -456,7 +459,7 @@ export function createTripCapture(deps) {
     try {
       const capture = buildCapture({ action, issueKey, accountId, now: deps.now(), reading });
       const site = parseCoordinates(issue.fields[space.fields.siteCoordinates]);
-      return await record({ issueKey, action, accountId, space, trip, settings, issue, capture, site, device });
+      return await record({ issueKey, action, accountId, space, trip, settings, issue, capture, site, device, spaces });
     } finally {
       await Promise.resolve(deps.unlock(issueKey)).catch((error) =>
         log.error('Releasing the trip lock failed', { issueKey, error: error?.message })

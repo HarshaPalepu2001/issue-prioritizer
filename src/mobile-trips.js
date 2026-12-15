@@ -65,19 +65,19 @@ const deps = {
       } catch { console.warn('Trip view update notification failed; Refresh can recover it.'); }
     }
   },
-  async issue(session, key) {
+  async issue(session, key, spaces) {
     const fields = await getIssueFields(session, key, ['project', 'assignee', 'status']);
-    const space = spaceById(fields.project?.id);
-    return { projectId: String(fields.project?.id), assigned: Boolean(spaceById(fields.project?.id)) && fields.assignee?.accountId === session.accountId,
+    const space = spaceById(fields.project?.id, spaces);
+    return { projectId: String(fields.project?.id), assigned: Boolean(space) && fields.assignee?.accountId === session.accountId,
       done: fields.status?.statusCategory?.key === 'done',
       trackingAllowed: !space?.visit || String(fields.status?.id) === space.visit.trips.start.toStatus };
   },
-  async capture(session, trip, action, reading) {
-    const configuredSpace = spaceById(trip.projectId);
+  async capture(session, trip, action, reading, spaces) {
+    const configuredSpace = spaceById(trip.projectId, spaces);
     const siteField = configuredSpace?.visit?.fields?.siteCoordinates;
     const issue = await getIssueFields(session, trip.issueKey, ['project', 'assignee', 'status', 'summary', ...(siteField ? [siteField, configuredSpace.visit.fields.tripStartedAt] : [])]);
     const site = siteField ? parseCoordinates(issue[siteField]) : null;
-    const space = spaceById(issue.project?.id);
+    const space = spaceById(issue.project?.id, spaces);
     if (!space || issue.assignee?.accountId !== session.accountId) return { status: 403, body: { error: 'This issue is no longer assigned to you.' } };
     const step = space.visit?.trips?.[action];
     const rememberArrival = async (recordedAt) => {
@@ -104,7 +104,7 @@ const deps = {
       }
       return { status: 409, body: { error: 'The issue changed outside this trip. Refresh and resolve it.' } };
     }
-    const result = await captureTrip({ accountId: session.accountId, issueKey: trip.issueKey, action, reading,
+    const result = await captureTrip({ accountId: session.accountId, issueKey: trip.issueKey, action, reading, spaces,
       device: { captureSource: session.nativeDeviceId ? 'android' : 'web', trackingTripId: trip.id, deviceTime: Date.parse(reading.recordedAt) } });
     if (result.status === 200) { if (action === 'end') result.body.site = site; await rememberArrival(result.body.recordedAt); }
     return result;
@@ -115,7 +115,7 @@ const deps = {
 export const handleMobileTrip = createMobileTrips(deps);
 
 /** Exact trip location is read only after project-manager and issue access. */
-export async function readIssueTrip(issueKey) {
+export async function readIssueTrip(issueKey, spaces) {
   if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(issueKey || '')) throw new Error('Unexpected issue.');
   const response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}?fields=project,assignee,status`);
   if (!response.ok) throw new Error('Jira did not allow access to this issue.');
@@ -129,7 +129,7 @@ export async function readIssueTrip(issueKey) {
   const trip = tripView(current?.issueKey === issueKey ? current : indexed ? await kvs.get(`mobiletriprecord:${indexed.tripId}`) : null);
   if (!trip || trip.issueKey !== issueKey || trip.projectId !== projectId) return null;
   if (['starting', 'rejected'].includes(trip.phase)) return null;
-  const space = spaceById(projectId);
+  const space = spaceById(projectId, spaces);
   if (trip.phase === 'active' && (trip.accountId !== fields.assignee?.accountId ||
       (space?.visit && String(fields.status?.id) !== space.visit.trips.start.toStatus) || fields.status?.statusCategory?.key === 'done')) {
     trip.phase = 'abandoned'; trip.fresh = false;

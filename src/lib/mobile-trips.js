@@ -31,7 +31,8 @@ function validPoint(point, now, fresh = false) {
     point.accuracy >= 0 && point.accuracy <= 1000 && Number.isFinite(time) && time <= now + 5000 && now - time <= (fresh ? 120000 : 86400000);
 }
 export function createMobileTrips(deps) {
-  return async function handle(session, action, body = {}) {
+  // `spaces`: this site's settings, read once by the caller.
+  return async function handle(session, action, body = {}, spaces = {}) {
     const accountId = session.accountId, now = deps.now();
     const deviceIdentity = session.nativeDeviceId || session.trackingDeviceId;
     if (!(await deps.lock(accountId))) return fail(409, 'Trip is being updated. Try again.', 'BUSY', true);
@@ -58,14 +59,14 @@ export function createMobileTrips(deps) {
           if (trip.startCapture || !OPEN.has(trip.phase)) return reply({ capture: trip.startCapture });
         } else if (trip && OPEN.has(trip.phase)) return fail(409, 'End or release your existing trip before starting another.', 'ACTIVE_TRIP');
         if (!receipt) {
-          const issue = await deps.issue(session, body.issueKey);
+          const issue = await deps.issue(session, body.issueKey, spaces);
           if (!issue?.assigned) return fail(403, 'Only the assigned technician can start this issue.', 'ISSUE_CHANGED');
           if (issue.done) return fail(409, 'This issue is already complete.', 'ISSUE_CHANGED');
           trip = { id: deps.id(), accountId, deviceId: deviceIdentity, issueKey: body.issueKey, projectId: issue.projectId,
             phase: 'starting', startedAt: new Date(now).toISOString(), startOperation: body.operationId, sequence: 0, latest: body.reading };
         }
         trip.phase = 'starting'; await deps.write(accountId, trip);
-        const captured = await deps.capture(session, trip, 'start', body.reading);
+        const captured = await deps.capture(session, trip, 'start', body.reading, spaces);
         if (captured.status !== 200) {
           const refusal = fail(captured.status, captured.body.error || 'Jira did not accept Start trip.', captured.status < 500 ? 'CAPTURE_REFUSED' : 'TEMPORARY', captured.status >= 500);
           if (captured.status < 500) { trip.phase = 'rejected'; trip.startFailure = refusal; await deps.write(accountId, trip); }
@@ -91,7 +92,7 @@ export function createMobileTrips(deps) {
         if (!['active', 'ended', 'interrupted', 'abandoned'].includes(trip.phase)) return fail(409, 'This trip is not sharing location.', 'TRIP_TERMINAL');
         if (trip.phase === 'active') {
           let issue;
-          try { issue = await deps.issue(session, trip.issueKey); }
+          try { issue = await deps.issue(session, trip.issueKey, spaces); }
           catch (error) { if (![403, 404].includes(error.status)) throw error; }
           if (!issue?.assigned || issue.done || issue.trackingAllowed === false || String(issue.projectId) !== String(trip.projectId)) {
             trip.phase = 'abandoned'; trip.endedAt = new Date(now).toISOString(); trip.reason = 'issue-changed';
@@ -119,7 +120,7 @@ export function createMobileTrips(deps) {
       }
       if (action === 'resume') {
         if (trip.phase !== 'interrupted' || !trip.startCapture || trip.endOperation || !validPoint(body.reading, now, true)) return fail(409, 'Resolve pending Start/End trip first, or provide fresh location.', 'TRIP_PENDING');
-        const issue = await deps.issue(session, trip.issueKey);
+        const issue = await deps.issue(session, trip.issueKey, spaces);
         if (!issue?.assigned || issue.done || issue.trackingAllowed === false) return fail(409, 'This issue is no longer assigned and en route. Release the trip.', 'ISSUE_CHANGED');
         trip.phase = 'active'; trip.latest = body.reading;
         await deps.write(accountId, trip); return reply();
@@ -132,7 +133,7 @@ export function createMobileTrips(deps) {
         if (trip.phase !== 'ending') trip.endFromPhase = trip.phase;
         trip.phase = 'ending'; trip.endOperation = body.operationId;
         await deps.write(accountId, trip);
-        const captured = await deps.capture(session, trip, 'end', body.reading);
+        const captured = await deps.capture(session, trip, 'end', body.reading, spaces);
         if (captured.status !== 200) {
           if (captured.status < 500) { trip.phase = trip.endFromPhase || 'interrupted'; delete trip.endOperation; delete trip.endFromPhase; await deps.write(accountId, trip); }
           return fail(captured.status, captured.body.error || 'Jira did not accept End trip.', captured.status < 500 ? 'CAPTURE_REFUSED' : 'TEMPORARY', captured.status >= 500);

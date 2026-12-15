@@ -2,18 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorkflowValidator, effectiveSettings, mergeFields } from '../src/lib/workflow-validator.js';
 import {
-  COULD_NOT_CHECK, DEFAULT_VISIT_SETTINGS, SPACE_NOT_SET_UP, VISIT_SPACES, checkedStatusIds, visitFieldsToRead,
+  COULD_NOT_CHECK, DEFAULT_VISIT_SETTINGS, SPACE_NOT_SET_UP, checkedStatusIds, visitFieldsToRead,
 } from '../src/field-visit-config.js';
+import { MGTECHDEMO_SPACES, MGTECHDEMO_VISIT_SPACES as VISIT_SPACES } from './fixtures/mgtechdemo-settings.js';
 import {
   APP, DISPATCHER, F, FV, ISSUE_KEY, NOW, STATUS, SUBMITTED_CHECKLIST, TECH,
   endCapture, fieldsBeforeComplete, fieldsBeforeEnd, fieldsBeforeStart, startCapture,
 } from './visit-fixtures.js';
 
 /** Fake dependencies that count what the validator asked for. */
-function fakeDeps({ fields, capture = null, settings = null, forms = SUBMITTED_CHECKLIST, appAccountId = APP, ...overrides } = {}) {
-  const calls = { getIssue: 0, getCapture: [], getSettings: [], getAppAccountId: 0, getForms: 0, logs: [] };
+function fakeDeps({ fields, capture = null, settings = null, forms = SUBMITTED_CHECKLIST, appAccountId = APP, spaces = MGTECHDEMO_SPACES, ...overrides } = {}) {
+  const calls = { loadSpaces: 0, getIssue: 0, getCapture: [], getSettings: [], getAppAccountId: 0, getForms: 0, logs: [] };
   const deps = {
-    getIssue: async (key) => { calls.getIssue++; return { key, fields }; },
+    loadSpaces: async () => { calls.loadSpaces++; return spaces; },
+    getIssue: async (key, wanted) => { calls.getIssue++; calls.fieldsAsked = wanted; return { key, fields }; },
     getCapture: async (key, action) => { calls.getCapture.push(`${key}:${action}`); return capture; },
     getSettings: async (projectId) => { calls.getSettings.push(projectId); return settings; },
     getAppAccountId: async () => { calls.getAppAccountId++; return appAccountId; },
@@ -46,6 +48,23 @@ test('a transition to a status no space checks costs no API call', async () => {
   assert.deepEqual(await validate(event(STATUS.EN_ROUTE, STATUS.CANCELLED, DISPATCHER)), { result: true });
   assert.deepEqual(await validate({}), { result: true });
   assert.equal(calls.getIssue, 0);
+  assert.equal(calls.loadSpaces, 3); // one settings read per event, never cached
+});
+
+test('a site where Field Trip is not set up refuses every visit transition, without a Jira call', async () => {
+  for (const spaces of [{}, { 11920: MGTECHDEMO_SPACES[11920] }]) {
+    const { deps, calls } = fakeDeps({ fields: fieldsBeforeStart(), spaces });
+    const validate = createWorkflowValidator(deps);
+    for (const [from, to] of [[STATUS.ASSIGNED, STATUS.EN_ROUTE], [STATUS.EN_ROUTE, STATUS.IN_PROGRESS], [STATUS.OPEN, STATUS.ASSIGNED]]) {
+      assert.deepEqual(await validate(event(from, to, APP)), { result: false, errorMessage: SPACE_NOT_SET_UP });
+    }
+    assert.equal(calls.getIssue, 0);
+  }
+});
+
+test('settings that cannot be read refuse with "could not check", never pass', async () => {
+  const { deps } = fakeDeps({ fields: fieldsBeforeStart(), loadSpaces: async () => { throw new Error('kvs down'); } });
+  assert.deepEqual(await createWorkflowValidator(deps)(event(STATUS.ASSIGNED, STATUS.EN_ROUTE, APP)), { result: false, errorMessage: COULD_NOT_CHECK });
 });
 
 test('Start trip: one issue read, one settings read, the start capture, the app id; no forms', async () => {
@@ -76,8 +95,11 @@ test('an unconfigured space is refused, not waved through', async () => {
   assert.deepEqual(calls.getCapture, []);
 });
 
+/** A settings entry (the stored shape) for a flattened visit space. */
+const entryOf = ({ id, key, ...visit }) => ({ id, key, visit });
+
 test('a second space with its own statuses and fields is checked by the same validator', async () => {
-  const spaces = {
+  const visitSpaces = {
     ...VISIT_SPACES,
     // A made-up space whose "On site" status (20001) is its End trip and
     // whose fields have other ids.
@@ -89,6 +111,7 @@ test('a second space with its own statuses and fields is checked by the same val
       settings: { arrivalRadiusM: 25 },
     },
   };
+  const spaces = Object.fromEntries(Object.entries(visitSpaces).map(([id, space]) => [id, entryOf({ ...space, id })]));
   const fields = { ...fieldsBeforeEnd(), project: { id: '22222', key: 'HV' }, customfield_90001: fieldsBeforeEnd()[F.siteCoordinates] };
   const { deps } = fakeDeps({ fields, capture: endCapture(), spaces });
   const validate = createWorkflowValidator(deps);
@@ -100,19 +123,19 @@ test('a second space with its own statuses and fields is checked by the same val
 });
 
 test('a status that is a stage in another space only passes through this space', async () => {
-  const spaces = { ...VISIT_SPACES, 22222: { ...FV, key: 'HV', stages: { 20001: 'end' } } };
+  const spaces = { ...MGTECHDEMO_SPACES, 22222: entryOf({ ...FV, id: '22222', key: 'HV', stages: { 20001: 'end' } }) };
   const { deps } = fakeDeps({ fields: fieldsBeforeStart(), spaces });
   // 20001 is checked somewhere, but the issue is in FV where it isn't a stage.
   assert.deepEqual(await createWorkflowValidator(deps)(event('1', '20001', DISPATCHER)), { result: true });
 });
 
 test('every configured space reads all its fields in the one issue call', () => {
-  const fields = visitFieldsToRead();
+  const fields = visitFieldsToRead(VISIT_SPACES);
   for (const id of ['project', 'status', 'assignee', 'attachment', ...Object.values(FV.fields)]) {
     assert.ok(fields.includes(id), `missing ${id}`);
   }
   assert.equal(new Set(fields).size, fields.length);
-  assert.deepEqual([...checkedStatusIds()].sort(), ['10005', '10893', '10894', '6']);
+  assert.deepEqual([...checkedStatusIds(VISIT_SPACES)].sort(), ['10005', '10893', '10894', '6']);
 });
 
 // --- stages through the validator -------------------------------------------

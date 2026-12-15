@@ -9,15 +9,19 @@ import * as oauth from '../src/lib/oauth.js';
 import * as spaces from '../src/spaces.js';
 import * as distance from '../src/lib/distance.js';
 import * as config from '../src/config.js';
-import { visitSpaceFor } from '../src/field-visit-config.js';
+import { visitSpaceFor, visitSpacesFrom } from '../src/field-visit-config.js';
+import { MGTECHDEMO_SPACES } from './fixtures/mgtechdemo-settings.js';
+
+// This site's settings, as src/settings.js loadSite gives them.
+const SITE = { spaces: MGTECHDEMO_SPACES, timeZone: 'Asia/Kolkata' };
 
 const session = { accountId: 'old', checkedAt: Date.now(), expiresAt: Date.now() + 60000 };
 const own = { project: { id: '11920' }, assignee: { accountId: 'old' } };
 const req = (body = {}) => ({ body: JSON.stringify(body) });
 function app(overrides = {}) {
   return backendModule('technician-app.js', {
-    ...http, ...validate, ...screen, ...forms, ...oauth, ...spaces, ...distance, ...config, visitSpaceFor,
-    getSession: async () => session, getCachedJob: async () => ({ projectId: '11920', summary: 'Fixture' }),
+    ...http, ...validate, ...screen, ...forms, ...oauth, ...spaces, ...distance, ...config, visitSpaceFor, visitSpacesFrom,
+    getSession: async () => session, loadSite: async () => SITE, getCachedJob: async () => ({ projectId: '11920', summary: 'Fixture' }),
     isAssignedTo: async () => true, getIssueFields: async () => own,
     readMobileTrip: async () => null, refreshJob: async () => ({ key: 'DIST-1' }),
     getTechnicianStatus: async () => ({}), getJobsVersion: async () => 1,
@@ -44,7 +48,7 @@ for (const [name, handler, request] of mutations) {
         listProjectFormTemplates: async () => [{ id: 'template' }],
         getIssueForm: async () => { formReads++; return { name: 'Checklist', design: { questions: {} }, state: {} }; }
       });
-      const reply = handler === 'handleSaveForm' ? await api[handler](session, 'DIST-1', 'form', request) : await api[handler](session, 'DIST-1', request);
+      const reply = handler === 'handleSaveForm' ? await api[handler](session, SITE, 'DIST-1', 'form', request) : await api[handler](session, SITE, 'DIST-1', request);
       assert.equal(writes, 0);
       assert.equal(formReads, 0);
       assert.equal(reply.statusCode, 404);
@@ -59,7 +63,7 @@ test('save form checks fresh ownership before reading the form even when submitt
     getIssueForm: async () => { formReads++; return { name: 'Checklist', design: { questions: {} }, state: { status: 'submitted' } }; },
     saveIssueForm: async () => { writes++; }
   });
-  const reply = await api.handleSaveForm(session, 'DIST-1', 'form', req({ answers: {} }));
+  const reply = await api.handleSaveForm(session, SITE, 'DIST-1', 'form', req({ answers: {} }));
   assert.equal(reply.statusCode, 404);
   assert.equal(formReads, 0);
   assert.equal(writes, 0);
@@ -71,20 +75,20 @@ for (const fields of [{ ...own, assignee: { accountId: 'new' } }, { ...own, proj
       loadTransitionScreens: async () => ({ transitions: [{ id: '41', fields: [] }], issueFields: fields }),
       transitionIssue: async () => { writes++; }
     });
-    const reply = await api.handleTransition(session, 'DIST-1', req({ transitionId: '41' }));
+    const reply = await api.handleTransition(session, SITE, 'DIST-1', req({ transitionId: '41' }));
     assert.equal(writes, 0); assert.equal(reply.statusCode, 404);
   });
 }
 test('fresh assignment authorizes notes even when the event cache has not caught up', async () => {
   let writes = 0;
   const api = app({ isAssignedTo: async () => false, addComment: async (actor) => { assert.equal(actor, session); writes++; } });
-  assert.equal((await api.handleComment(session, 'DIST-1', req({ text: 'Fresh owner' }))).statusCode, 200);
+  assert.equal((await api.handleComment(session, SITE, 'DIST-1', req({ text: 'Fresh owner' }))).statusCode, 200);
   assert.equal(writes, 1);
 });
 test('transition uses fresh project configuration for trip-only ids', async () => {
   let writes = 0;
   const api = app({ loadTransitionScreens: async () => ({ transitions: [{ id: '21', fields: [] }], issueFields: { ...own, project: { id: '11924' } } }), transitionIssue: async () => { writes++; } });
-  assert.equal((await api.handleTransition(session, 'FV-1', req({ transitionId: '21' }))).statusCode, 409);
+  assert.equal((await api.handleTransition(session, SITE, 'FV-1', req({ transitionId: '21' }))).statusCode, 409);
   assert.equal(writes, 0);
 });
 for (const phase of ['starting', 'active', 'ending', 'interrupted']) {

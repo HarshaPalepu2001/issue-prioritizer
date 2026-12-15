@@ -24,9 +24,10 @@ import {
   COULD_NOT_CHECK,
   DEFAULT_VISIT_SETTINGS,
   SPACE_NOT_SET_UP,
-  VISIT_SPACES,
   checkedStatusIds,
+  visitFieldsToRead,
   visitSpaceFor,
+  visitSpacesFrom,
 } from '../field-visit-config.js';
 import { STAGE_RULES } from './visit-rules.js';
 
@@ -78,26 +79,39 @@ export function mergeFields(issueFields, modifiedFields, { executorId = null, no
 
 /**
  * Builds the validator from its dependencies:
- *   getIssue(key)              → { key, fields } (fields from visitFieldsToRead)
+ *   loadSpaces()               → this site's spaces (settings), read once per event
+ *   getIssue(key, fields)      → { key, fields } (fields from visitFieldsToRead)
  *   getCapture(key, action)    → capture record or null
  *   getSettings(projectId)     → thresholds saved for the space, or null
  *   getAppAccountId()          → accountId of this app's user
  *   getForms(key)              → [{ name, submitted, … }] forms on the issue
  *   now()                      → current time in ms
  *   log                        → { info, warn, error }
- *   spaces                     → space list (defaults to VISIT_SPACES)
  */
 export function createWorkflowValidator(deps) {
-  const spaces = deps.spaces ?? VISIT_SPACES;
-  const statusesToCheck = checkedStatusIds(spaces);
   const { log } = deps;
 
   return async function validate(event) {
     const issueKey = event?.issue?.key ?? null;
     const toStatus = String(event?.transition?.to?.id ?? '');
 
+    let spaces;
+    try {
+      spaces = visitSpacesFrom(await deps.loadSpaces());
+    } catch (error) {
+      log.error('field visit validator could not read the settings', { issueKey, error: String(error?.message || error) });
+      return { result: false, errorMessage: COULD_NOT_CHECK };
+    }
+    // No field visit space on this site: Set up has not run (or its
+    // settings fail their check). The validator only sits on visit
+    // transitions, so refuse rather than wave the visit through.
+    if (!Object.keys(spaces).length) {
+      log.warn('field visit validator on a site with no field visit space', { issueKey });
+      return { result: false, errorMessage: SPACE_NOT_SET_UP };
+    }
+
     // Not a checked stage in any space: let it through without a call.
-    if (!statusesToCheck.has(toStatus)) {
+    if (!checkedStatusIds(spaces).has(toStatus)) {
       return { result: true };
     }
 
@@ -106,7 +120,7 @@ export function createWorkflowValidator(deps) {
       if (!issueKey) throw new Error('event has no issue key');
 
       // The issue tells us its project, which tells us the space and stage.
-      const issue = await deps.getIssue(issueKey);
+      const issue = await deps.getIssue(issueKey, visitFieldsToRead(spaces));
       if (!issue?.fields) throw new Error('issue could not be read');
 
       const projectId = issue.fields.project?.id;
