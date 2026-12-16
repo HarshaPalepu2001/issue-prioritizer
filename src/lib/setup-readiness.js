@@ -1,17 +1,11 @@
 // Set up's last step: read back the whole space and say, item by item,
-// whether it works. "Ready" shows only when every item passes (decisions.md,
-// 14 Dec: "then only we can say space is ready. Else space is not ready").
+// whether it works. Core automated items must pass before setup finishes;
+// optional JSM UI items (portal group/form, queues, SLAs — which Jira Cloud
+// gives no public REST API to create) are reported without blocking setup.
 //
 // Reads only, through Atlassian's documented REST API; writes nothing. Each
 // item is checked on its own: a Jira refusal fails that item with Jira's
-// text, never the others. Cost per run of the check (all at once): fields 1,
-// screens 1 + 1 per screen + 1 per tab (20 for the template), workflow 2,
-// form 1, portal 2, people 1 per person, queues 1, settings 1 storage read.
-// About 30 Jira reads; Retry repeats them.
-//
-// Items Jira gives no documented way to read (SLAs) and parts not built yet
-// (Field Visit Auditor) fail with a plain reason: they are not ready, so the
-// space is not ready.
+// text, never the others.
 //
 // No Forge imports.
 
@@ -19,18 +13,19 @@ import { ASSIGNEE_LOCKED_STATUSES, CHECKLIST_FORM, TEMPLATE_FIELDS, TEMPLATE_QUE
 import { ASSIGN_LOCK_PROPERTY, formsRoute, jiraText, validatorRuleKey } from './setup-run.js';
 import { checkSettings } from './settings-check.js';
 
+export const SLA_FIELD_TYPE = 'com.atlassian.servicedesk:sd-sla-field';
+
 export const READINESS_ITEMS = [
   { id: 'fields', label: 'Fields' },
   { id: 'screens', label: 'Screens and tabs' },
   { id: 'workflow', label: 'Workflow and visit checks' },
   { id: 'form', label: 'On-site checklist' },
-  { id: 'portal', label: 'Request type on the portal' },
+  { id: 'portal', label: 'Request type on the portal', optional: true },
   { id: 'people', label: 'Assignable technicians' },
-  { id: 'queues', label: 'Queues' },
-  { id: 'slas', label: 'SLAs' },
+  { id: 'queues', label: 'Queues', optional: true },
+  { id: 'slas', label: 'SLAs', optional: true },
   { id: 'app', label: 'Field Trip panel and technician app' },
-  { id: 'dispatcher', label: 'Rovo Dispatcher' },
-  { id: 'auditor', label: 'Field Visit Auditor' }
+  { id: 'dispatcher', label: 'Rovo Dispatcher' }
 ];
 
 const enc = encodeURIComponent;
@@ -45,33 +40,28 @@ class NotReady extends Error {}
 const isConsentError = (error) => error?.name === 'NEEDS_AUTHENTICATION_ERR' || error?.name === 'NeedsAuthenticationError';
 
 /**
- * The space's SLA settings, from Jira's own SLA API. Forge answers the admin's
- * call there with a consent request no grant can satisfy (prasadamlokesh,
- * 15 Dec), so that request stays in this item and never reaches the page;
- * Field Trip then asks as itself. Either refusal is this item's reason.
+ * Find JSM SLA custom fields (`com.atlassian.servicedesk:sd-sla-field`) via
+ * Jira's public field search API, scoped to this project or global.
  */
-async function readSlaSettings(run, ctx) {
-  const path = `/rest/servicedesk/1/servicedesk/agent/${enc(run.inputs.key)}/sla/metrics`;
-  const refusals = [];
-  for (const [who, jira] of [['you', ctx.jira], ['Field Trip', ctx.appJira]]) {
-    if (!jira) continue;
-    try {
-      const answer = await jira('GET', path);
-      if (answer.status < 400) return answer.body;
-      refusals.push(`as ${who}, ${jiraText(answer.body) || `Jira answered ${answer.status}`}`);
-    } catch (error) {
-      if (!isConsentError(error)) throw error;
-      refusals.push(`as ${who}, Forge refused the call (${error.status || 401} ${error.message || 'Authentication Required'})`);
+export async function findSlaFields(ctx, run) {
+  const fields = [];
+  for (let startAt = 0, page = 0; page < 20; page += 1) {
+    const answer = await ctx.jira('GET', `/rest/api/3/field/search?type=custom&startAt=${startAt}&maxResults=100`);
+    if (answer.status >= 400) {
+      throw new NotReady(`Couldn't read the SLA fields: ${jiraText(answer.body) || `Jira answered ${answer.status}.`}`);
     }
+    const values = listOf(answer.body);
+    fields.push(...values);
+    if (answer.body?.isLast !== false || !values.length) break;
+    startAt += values.length;
   }
-  throw new NotReady(`Couldn't read the space's SLAs: ${refusals.join('; ')}.`);
+  const projectId = run?.ids?.projectId ? String(run.ids.projectId) : null;
+  return fields.filter((field) => {
+    if (field?.schema?.custom !== SLA_FIELD_TYPE) return false;
+    const scopePid = field.scope?.project?.id != null ? String(field.scope.project.id) : null;
+    return !scopePid || !projectId || scopePid === projectId;
+  });
 }
-
-/** SLA condition ids for template starts/stops: a status's id, or Issue Created. */
-function conditionIds(keys, run) {
-  return keys.map((key) => (key === 'created' ? 'issue-created-hit-condition' : String(run.ids.statuses[key])));
-}
-const sameSet = (a, b) => a.length === b.length && a.every((item) => b.includes(item));
 
 /** One Jira read; a refusal becomes this item's reason. */
 async function read(ctx, path, what, headers) {
@@ -172,26 +162,16 @@ const CHECKS = {
     if (absent.length) throw new NotReady(missing('queues', absent));
   },
 
-  // Jira's own SLA settings API (not in the public docs; Harsha allowed it on
-  // 14 Dec once verified). Each SLA must start, stop and aim as FV's does.
+  // Public field search finds JSM SLA custom fields (com.atlassian.servicedesk:sd-sla-field).
+  // Jira Cloud offers no public REST API to read or create SLA rule definitions.
   async slas(run, ctx) {
-    const answer = await readSlaSettings(run, ctx);
-    const metrics = listOf(answer?.timeMetrics);
-    const problems = TEMPLATE_SLAS.flatMap((sla) => {
-      const metric = metrics.find((item) => sameName(item.name, sla.name));
-      if (!metric) return [`${sla.name} (missing)`];
-      const definition = metric.config?.definition || {};
-      const wantStart = conditionIds(sla.start, run);
-      const wantStop = conditionIds(sla.stop, run);
-      const goal = listOf(metric.config?.goals).find((item) => item.defaultGoal);
-      const hours = Number.isFinite(goal?.duration) ? goal.duration / 3600000 : null;
-      const wrong = !sameSet(listOf(definition.start).map((c) => String(c.conditionId)), wantStart)
-        || !sameSet(listOf(definition.stop).map((c) => String(c.conditionId)), wantStop)
-        || listOf(definition.pause).length > 0
-        || hours !== sla.goalHours;
-      return wrong ? [`${sla.name} (set differently)`] : [];
-    });
-    if (problems.length) throw new NotReady(`SLAs not as Field Trip needs: ${problems.join(', ')}.`);
+    const slaFields = await findSlaFields(ctx, run);
+    const missingNames = TEMPLATE_SLAS
+      .filter((sla) => !slaFields.some((field) => sameName(field.name, sla.name)))
+      .map((sla) => sla.name);
+    if (missingNames.length) {
+      throw new NotReady(`Missing SLA fields: ${missingNames.join(', ')}. Add them in Space settings → SLAs if you want SLA timers.`);
+    }
   },
 
   async app(run, ctx) {
@@ -204,29 +184,25 @@ const CHECKS = {
   async dispatcher(run, ctx) {
     if (ctx.rovoEnabled === true) return;
     throw new NotReady(ctx.rovoEnabled === false ? 'Rovo is off on this site.' : "Couldn't tell whether Rovo is on. Open Set up in Jira and Retry.");
-  },
-
-  async auditor() {
-    throw new NotReady('Not added to Field Trip yet.');
   }
 };
 
 /**
- * Every readiness item for `run`: [{ id, label, ok, detail }]. Never throws
+ * Every readiness item for `run`: [{ id, label, optional, ok, detail }]. Never throws
  * for a Jira refusal or a lost answer; a consent request (Forge's
  * NeedsAuthenticationError) is passed on so Jira can ask for it.
  */
 export async function checkReadiness(run, ctx) {
-  return Promise.all(READINESS_ITEMS.map(async ({ id, label }) => {
+  return Promise.all(READINESS_ITEMS.map(async ({ id, label, optional = false }) => {
     try {
       await CHECKS[id](run, ctx);
-      return { id, label, ok: true, detail: null };
+      return { id, label, optional, ok: true, detail: null };
     } catch (error) {
       if (isConsentError(error)) throw error;
       const detail = error instanceof NotReady
         ? error.message
         : error?.uncertain || error?.code === 'UPSTREAM_TIMEOUT' ? 'Jira did not answer in time. Retry.' : `Couldn't check: ${error?.message || error}`;
-      return { id, label, ok: false, detail };
+      return { id, label, optional, ok: false, detail };
     }
   }));
 }

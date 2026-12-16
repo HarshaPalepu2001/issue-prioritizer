@@ -104,3 +104,75 @@ export function countryName(code, locale) {
     return code.toUpperCase();
   }
 }
+
+const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+const cfClause = (fieldId, op) => {
+  const m = /^customfield_(\d+)$/.exec(String(fieldId || ''));
+  return m ? `cf[${m[1]}] ${op}` : null;
+};
+
+const SLA_SPECS = [
+  { name: 'Time to dispatch', text: 'Start on Issue Created; Stop on statuses Assigned, Cancelled; Goal: 2h' },
+  { name: 'Time to start trip', text: 'Start on status Assigned; Stop on statuses En Route, Cancelled; Goal: 1h' },
+  { name: 'Time to arrive on site', text: 'Start on Issue Created; Stop on statuses In Progress, Cancelled; Goal: 8h' },
+  { name: 'Time to resolution', text: 'Start on Issue Created; Stop on statuses Visit Complete, Closed, Cancelled; Goal: 16h' },
+  { name: 'Time to collect feedback', text: 'Start on status Visit Complete; Stop on status Closed; Goal: 16h' },
+  { name: 'On-site time', text: 'Start on status In Progress; Stop on statuses Visit Complete, Cancelled; Goal: No target' }
+];
+
+function extractMissing(detail, prefix, suffix = '') {
+  if (!detail || !detail.startsWith(prefix)) return [];
+  const rest = suffix && detail.includes(suffix) ? detail.slice(prefix.length, detail.indexOf(suffix)) : detail.slice(prefix.length);
+  return rest.replace(/\.$/, '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Prompts for Jira's default Rovo Chat slash skills (/manage-request-type,
+ * /manage-queue, /manage-sla) prefilled with this space's exact ids and JQL.
+ */
+export function rovoSlashPrompt(id, run) {
+  const key = run?.inputs?.key || 'FV';
+  const name = run?.inputs?.name || 'Field Visits';
+  const fields = run?.ids?.fields || {};
+  const item = (run?.readiness || []).find((entry) => entry.id === id);
+
+  if (id === 'portal') {
+    const siteAddr = fields.siteAddress?.id || 'Site Address';
+    const visitType = fields.visitType?.id || 'Visit Type';
+    return `/manage-request-type In Jira Service Management project ${key} (${name}), update the existing request type "Book a field visit":
+1. Add it to a visible portal group (such as General) so it appears on the customer portal.
+2. Add ONLY "Site Address" (id: ${siteAddr}) and "Visit Type" (id: ${visitType}) to its visible portal Request form (do not add Site Coordinates, Visit Region, or Preferred Visit Date).`;
+  }
+
+  if (id === 'queues') {
+    const auditParts = [
+      cfClause(fields.auditFlags?.id, 'IS NOT EMPTY'),
+      cfClause(fields.arrivalDistance?.id, '> 50')
+    ].filter(Boolean);
+    const auditJql = auditParts.length
+      ? `project = ${key} AND (${auditParts.join(' OR ')}) ORDER BY created DESC`
+      : `project = ${key} AND "Audit Flags" IS NOT EMPTY ORDER BY created DESC`;
+    const allQueues = [
+      { name: 'All field visits', jql: `project = ${key} ORDER BY created DESC` },
+      { name: 'Unassigned visits', jql: `project = ${key} AND status = "Open" AND assignee IS EMPTY ORDER BY created ASC` },
+      { name: 'Waiting to start trip', jql: `project = ${key} AND status = "Assigned" ORDER BY created ASC` },
+      { name: 'Technicians en route', jql: `project = ${key} AND status = "En Route" ORDER BY updated DESC` },
+      { name: 'Technicians on site', jql: `project = ${key} AND status = "In Progress" ORDER BY updated DESC` },
+      { name: 'Awaiting feedback call', jql: `project = ${key} AND status = "Visit Complete" ORDER BY updated ASC` },
+      { name: 'Audit exceptions', jql: auditJql },
+      { name: 'SLA breached', jql: `project = ${key} AND statusCategory != Done AND "Time to resolution" = breached() ORDER BY created ASC` }
+    ];
+    const missing = extractMissing(item?.detail, 'Missing queues: ');
+    const list = missing.length ? allQueues.filter((q) => missing.some((m) => sameName(m, q.name))) : allQueues;
+    return `/manage-queue In Jira Service Management project ${key} (${name}), create these queues:\n${list.map((q) => `- ${q.name}: ${q.jql}`).join('\n')}`;
+  }
+
+  if (id === 'slas') {
+    const missing = extractMissing(item?.detail, 'Missing SLA fields: ', '. Add them');
+    const list = missing.length ? SLA_SPECS.filter((s) => missing.some((m) => sameName(m, s.name))) : SLA_SPECS;
+    return `/manage-sla In Jira Service Management project ${key} (${name}), create these SLAs (no pause conditions):\n${list.map((s) => `- ${s.name}: ${s.text}`).join('\n')}`;
+  }
+
+  return '';
+}

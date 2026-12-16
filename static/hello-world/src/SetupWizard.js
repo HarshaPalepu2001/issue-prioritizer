@@ -20,10 +20,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, rovo, router } from '@forge/bridge';
 import { Avatar } from './App';
-import { SETUP_STEPS, checkInputs, countryName, isFinished, keyFromName, nextStep, stepRows } from './setupSteps';
+import { SETUP_STEPS, checkInputs, countryName, isFinished, keyFromName, nextStep, rovoSlashPrompt, stepRows } from './setupSteps';
 import './SetupWizard.css';
 
-const BRIDGE_API = { invoke, rovoEnabled: () => rovo.isEnabled() };
+const SETUP_GUIDE_AGENT = { type: 'forge', agentKey: 'field-trip-setup-guide', agentName: 'Field Trip Setup Guide' };
+const BRIDGE_API = {
+  invoke,
+  rovoEnabled: () => rovo.isEnabled(),
+  openRovo: (prompt) => rovo.open({ ...SETUP_GUIDE_AGENT, prompt }),
+  openDefaultRovo: (prompt) => rovo.open({ type: 'default', prompt })
+};
 const BRIDGE_NAV = { open: (url) => router.open(url), navigate: (path) => router.navigate(path) };
 const SEARCH_DELAY_MS = 300;
 
@@ -185,8 +191,9 @@ function SettingsFile({ api, onImported }) {
 
 // ── Screen 1: Start ──────────────────────────────────────────────────────
 
-function Start({ api, state, onStart, onResume, onDiscard, onImported }) {
+function Start({ api, state, onStart, onPreview, onViewReady, onResume, onDiscard, onImported }) {
   const unfinished = state.run && !isFinished(state.run);
+  const completed = state.run && isFinished(state.run);
   // Temporary diagnostic (remove before production): reads this space's queues and SLAs.
   const [diagnosis, setDiagnosis] = useState('');
   const diagnose = async () => {
@@ -215,11 +222,23 @@ function Start({ api, state, onStart, onResume, onDiscard, onImported }) {
                 Setup of <b>{state.run.inputs?.name}</b> ({state.run.inputs?.key}) stopped at “
                 {SETUP_STEPS.find((step) => step.id === nextStep(state.run))?.label}”.
               </p>
-              <button type="button" className="btn primary" onClick={onResume}>Continue setup</button>
-              {!state.run.ids?.projectId && <button type="button" className="btn" onClick={onDiscard}>Start over</button>}
+              <div className="sw-card-actions">
+                <button type="button" className="btn primary" onClick={onResume}>Continue setup</button>
+                {!state.run.ids?.projectId && <button type="button" className="btn" onClick={onDiscard}>Start over</button>}
+              </div>
             </>
           ) : (
-            <button type="button" className="btn primary" onClick={onStart}>Set up</button>
+            <div className="sw-card-actions">
+              <button type="button" className="btn primary" onClick={onStart}>
+                {completed ? 'Set up another space' : 'Set up'}
+              </button>
+              {completed && (
+                <button type="button" className="btn" onClick={onViewReady}>
+                  View setup summary ({state.run.inputs?.key})
+                </button>
+              )}
+              <button type="button" className="link" onClick={onPreview}>What gets created?</button>
+            </div>
           )}
         </div>
       </div>
@@ -441,6 +460,7 @@ function SpaceForm({ api, state, inputs, setInputs, onBack, onCreate, sending, s
             id="sw-name"
             className="sw-input"
             value={inputs.name}
+            placeholder="e.g. Field Visits"
             maxLength={80}
             onChange={(event) => {
               const name = event.target.value;
@@ -462,6 +482,7 @@ function SpaceForm({ api, state, inputs, setInputs, onBack, onCreate, sending, s
             id="sw-key"
             className="sw-input sw-key"
             value={inputs.key}
+            placeholder="e.g. FV"
             maxLength={10}
             onChange={(event) => {
               setKeyEdited(true);
@@ -518,20 +539,26 @@ function SpaceForm({ api, state, inputs, setInputs, onBack, onCreate, sending, s
 function Readiness({ items }) {
   return (
     <ul className="sw-checks" aria-label="Checks">
-      {items.map((item) => (
-        <li key={item.id} className={`sw-check ${item.ok ? 'done' : 'failed'}`}>
-          <StepIcon state={item.ok ? 'done' : 'failed'} />
-          <div>
-            <div className="sw-step-label">{item.label}</div>
-            {!item.ok && item.detail && <div className="sw-hint">{item.detail}</div>}
-          </div>
-        </li>
-      ))}
+      {items.map((item) => {
+        const state = item.ok ? 'done' : item.optional ? 'waiting' : 'failed';
+        return (
+          <li key={item.id} className={`sw-check ${state}`}>
+            <StepIcon state={state} />
+            <div>
+              <div className="sw-step-label">
+                {item.label}
+                {item.optional && !item.ok && <span className="sw-hint"> (optional)</span>}
+              </div>
+              {!item.ok && item.detail && <div className="sw-hint">{item.detail}</div>}
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }
 
-function Progress({ run, running, onRetry }) {
+function Progress({ run, running, onRetry, onDiscard }) {
   const rows = stepRows(run, { running });
   const failed = rows.find((row) => row.state === 'failed');
   const done = rows.filter((row) => row.state === 'done').length;
@@ -543,7 +570,7 @@ function Progress({ run, running, onRetry }) {
         <h2>{notReady ? `${name} isn't ready yet` : failed ? `Setup of ${name} stopped` : `Setting up ${name}…`}</h2>
         <p>
           {notReady
-            ? 'Every check must pass before visits can run. Fix what is marked, then Retry.'
+            ? 'Every required check must pass before visits can run. Fix what is marked, then Retry.'
             : failed ? 'Setup stopped. Nothing is lost: Retry carries on from this step.' : 'This takes a minute or two. You can leave this page; setup carries on from here when you come back.'}
         </p>
       </div>
@@ -557,7 +584,12 @@ function Progress({ run, running, onRetry }) {
                 <>
                   <div className="sw-step-error">{row.message || 'Jira refused this step.'}</div>
                   {row.id === 'ready' && run?.readiness?.length > 0 && <Readiness items={run.readiness} />}
-                  <button type="button" className="btn primary sw-retry" onClick={onRetry}>Retry</button>
+                  <div className="sw-card-actions sw-retry">
+                    <button type="button" className="btn primary" onClick={onRetry}>Retry</button>
+                    {!run?.ids?.projectId && onDiscard && (
+                      <button type="button" className="btn" onClick={onDiscard}>Start over</button>
+                    )}
+                  </div>
                 </>
               )}
             </div>
@@ -578,12 +610,13 @@ function Progress({ run, running, onRetry }) {
 
 // ── Screen 5: Your space is ready ────────────────────────────────────────
 
-function Ready({ api, nav, run, technicianUrl, onDone }) {
+function Ready({ api, nav, run, technicianUrl, onDone, onRecheck, rechecking, recheckError }) {
   const [copied, setCopied] = useState(false);
   const [address, setAddress] = useState('');
   const [visit, setVisit] = useState(null);
   const [visitError, setVisitError] = useState('');
   const [creating, setCreating] = useState(false);
+  const [rovoFallback, setRovoFallback] = useState('');
   const key = run.inputs?.key;
 
   const copy = async () => {
@@ -592,6 +625,27 @@ function Ready({ api, nav, run, technicianUrl, onDone }) {
       setCopied(true);
     } catch {
       setCopied(false);
+    }
+  };
+
+  const runInDefaultRovo = async (prompt) => {
+    setRovoFallback('');
+    try {
+      if (!api.openDefaultRovo) throw new Error('Rovo Chat is not available here.');
+      await api.openDefaultRovo(prompt);
+    } catch {
+      setRovoFallback(prompt);
+    }
+  };
+
+  const guideWithRovo = async () => {
+    const prompt = `Guide me through finishing the optional Jira setup for ${key}.`;
+    setRovoFallback('');
+    try {
+      if (!api.openRovo) throw new Error('Rovo is not available here.');
+      await api.openRovo(prompt);
+    } catch {
+      setRovoFallback(prompt);
     }
   };
 
@@ -615,6 +669,35 @@ function Ready({ api, nav, run, technicianUrl, onDone }) {
   };
 
   const people = run.inputs?.people?.length ?? 0;
+  const coreItems = (run.readiness || []).filter((item) => !item.optional);
+  const optionalItems = (run.readiness || []).filter((item) => item.optional);
+  const optionalPending = optionalItems.filter((item) => !item.ok);
+  const siteAddrId = run.ids?.fields?.siteAddress?.id;
+  const visitTypeId = run.ids?.fields?.visitType?.id;
+  const lastAutoCheck = useRef(0);
+  useEffect(() => {
+    if (!onRecheck || optionalPending.length === 0) return undefined;
+    const maybeRecheck = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (rechecking || Date.now() - lastAutoCheck.current < 5000) return;
+      lastAutoCheck.current = Date.now();
+      onRecheck();
+    };
+    document.addEventListener('visibilitychange', maybeRecheck);
+    window.addEventListener('focus', maybeRecheck);
+    return () => {
+      document.removeEventListener('visibilitychange', maybeRecheck);
+      window.removeEventListener('focus', maybeRecheck);
+    };
+  }, [onRecheck, optionalPending.length, rechecking]);
+  const jiraSettingsLinks = {
+    portal: { path: `/jira/servicedesk/projects/${key}/settings/request-types`, text: 'Open Request types', slash: '/manage-request-type' },
+    queues: { path: `/jira/servicedesk/projects/${key}/queues`, text: 'Open Queues', slash: '/manage-queue' },
+    slas: { path: `/jira/servicedesk/projects/${key}/settings/sla`, text: 'Open SLAs', slash: '/manage-sla' }
+  };
+  const nextPending = optionalPending[0] || null;
+  const nextSlash = nextPending ? jiraSettingsLinks[nextPending.id]?.slash : null;
+  const creationWarnings = (run.warnings || []).filter((warning) => !/Add Site Address and Visit Type/.test(warning));
 
   return (
     <>
@@ -629,14 +712,93 @@ function Ready({ api, nav, run, technicianUrl, onDone }) {
       <dl className="sw-box sw-summary">
         <div><dt>Space</dt><dd>{run.inputs?.name}</dd></div>
         <div><dt>Key</dt><dd className="num">{key}</dd></div>
-        <div><dt>Request types</dt><dd>{run.warnings?.length ? 'Needs a look' : 'Book a field visit'}</dd></div>
+        <div><dt>Request types</dt><dd>{run.ids?.requestTypeId ? 'Book a field visit' : 'Needs a look'}</dd></div>
         <div><dt>People added</dt><dd className="num">{people}</dd></div>
       </dl>
 
-      {run.warnings?.length > 0 && (
+      {creationWarnings.length > 0 && (
         <Flag tone="warn" title="Needs a quick look">
-          <ul className="sw-warnings">{run.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+          <ul className="sw-warnings">{creationWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
         </Flag>
+      )}
+
+      {coreItems.length > 0 && (
+        <section className="sw-next" aria-labelledby="sw-core">
+          <h3 id="sw-core">Automated Jira setup</h3>
+          <ul className="sw-box sw-checks">
+            {coreItems.map((item) => {
+              const state = item.ok ? 'done' : 'failed';
+              const extra = item.id === 'fields' && item.ok && siteAddrId && visitTypeId
+                ? `Includes Site Address (${siteAddrId}) and Visit Type (${visitTypeId})`
+                : null;
+              return (
+                <li key={item.id} className={`sw-check ${state}`}>
+                  <StepIcon state={state} />
+                  <div>
+                    <div className="sw-step-label">{item.label}</div>
+                    {extra && <div className="sw-hint">{extra}</div>}
+                    {!item.ok && item.detail && <div className="sw-hint">{item.detail}</div>}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {optionalItems.length > 0 && (
+        <section className="sw-next" aria-labelledby="sw-optional">
+          <h3 id="sw-optional">Optional Jira setup</h3>
+          <p className="sw-hint">
+            {optionalPending.length > 0
+              ? 'Field Trip works right now without these. Ask the Field Trip Setup Guide Rovo agent for exact JQLs and SLA steps, or configure them directly in Jira:'
+              : 'All optional Jira setup items are configured.'}
+          </p>
+          {optionalPending.length > 0 && (
+            <div className="sw-card-actions sw-retry">
+              {nextPending && (
+                <button type="button" className="btn primary" onClick={() => runInDefaultRovo(rovoSlashPrompt(nextPending.id, run))}>
+                  Run {nextSlash} in Rovo
+                </button>
+              )}
+              <button type="button" className="btn" onClick={guideWithRovo}>Guide me with Rovo</button>
+              {onRecheck && (
+                <button type="button" className="btn" onClick={onRecheck} disabled={rechecking}>
+                  {rechecking ? 'Checking…' : 'Re-check Jira setup'}
+                </button>
+              )}
+            </div>
+          )}
+          {rovoFallback && (
+            <Flag tone="info" title="Paste into Jira Rovo Chat">
+              <pre className="sw-hint" style={{ whiteSpace: 'pre-wrap' }}>{rovoFallback}</pre>
+            </Flag>
+          )}
+          {recheckError && <div className="sw-error">{recheckError}</div>}
+          <ul className="sw-box sw-checks">
+            {optionalItems.map((item) => {
+              const link = jiraSettingsLinks[item.id];
+              const state = item.ok ? 'done' : 'waiting';
+              return (
+                <li key={item.id} className={`sw-check ${state}`}>
+                  <StepIcon state={state} />
+                  <div>
+                    <div className="sw-step-label">{item.label}</div>
+                    {!item.ok && item.detail && <div className="sw-hint">{item.detail}</div>}
+                    {!item.ok && link && (
+                      <div className="sw-card-actions">
+                        <button type="button" className="link" onClick={() => runInDefaultRovo(rovoSlashPrompt(item.id, run))}>
+                          Run {link.slash} in Rovo
+                        </button>
+                        <button type="button" className="link" onClick={() => nav.open(link.path)}>{link.text}</button>
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
 
       <section className="sw-next" aria-labelledby="sw-tech">
@@ -697,7 +859,10 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
   const [running, setRunning] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
+  const [rechecking, setRechecking] = useState(false);
+  const [recheckError, setRecheckError] = useState('');
   const alive = useRef(true);
+  const recheckingRef = useRef(false);
 
   useEffect(() => () => { alive.current = false; }, []);
 
@@ -714,8 +879,8 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
       setRun(result.run || null);
       const defaults = result.defaults || {};
       setInputs({
-        name: defaults.name || 'Field Visits',
-        key: defaults.key || keyFromName(defaults.name || 'Field Visits'),
+        name: '',
+        key: '',
         people: result.me ? [result.me] : [],
         country: defaults.country || '',
         timeZone: defaults.timeZone || ''
@@ -782,10 +947,34 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
       setLoadError(result.message || 'Could not start over.');
       return;
     }
+    setScreen('start');
     await load();
   };
 
   const retry = () => drive({ ...run, failed: null });
+
+  const recheck = useCallback(async () => {
+    if (!run?.runId || recheckingRef.current) return;
+    recheckingRef.current = true;
+    setRechecking(true);
+    setRecheckError('');
+    try {
+      const rovoEnabled = await rovoOn(api);
+      const result = await api.invoke('runSetupStep', { runId: run.runId, recheck: true, rovoEnabled });
+      if (!alive.current) return;
+      if (!result || !result.runId) {
+        setRecheckError(result?.message || 'Could not check Jira setup.');
+        return;
+      }
+      setRun(result);
+      if (result.failed) setScreen('progress');
+    } catch (caught) {
+      if (alive.current) setRecheckError(errorText(caught, 'Could not check Jira setup.'));
+    } finally {
+      recheckingRef.current = false;
+      if (alive.current) setRechecking(false);
+    }
+  }, [api, run?.runId]);
 
   let body;
   if (loadError) {
@@ -810,7 +999,9 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
         api={api}
         onImported={load}
         state={{ ...state, run }}
-        onStart={() => setScreen('preview')}
+        onStart={() => setScreen('form')}
+        onPreview={() => setScreen('preview')}
+        onViewReady={() => setScreen('ready')}
         onResume={() => { setScreen('progress'); drive({ ...run, failed: null }); }}
         onDiscard={discard}
       />
@@ -824,16 +1015,27 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
         state={state}
         inputs={inputs}
         setInputs={setInputs}
-        onBack={() => setScreen('preview')}
+        onBack={() => setScreen('start')}
         onCreate={create}
         sending={sending}
         sendError={sendError}
       />
     );
   } else if (screen === 'progress') {
-    body = <Progress run={run} running={running} onRetry={retry} />;
+    body = <Progress run={run} running={running} onRetry={retry} onDiscard={discard} />;
   } else {
-    body = <Ready api={api} nav={nav} run={run} technicianUrl={state.technicianUrl} onDone={onDone} />;
+    body = (
+      <Ready
+        api={api}
+        nav={nav}
+        run={run}
+        technicianUrl={state.technicianUrl}
+        onDone={onDone}
+        onRecheck={recheck}
+        rechecking={rechecking}
+        recheckError={recheckError}
+      />
+    );
   }
 
   return (

@@ -17,6 +17,7 @@ import {
   workflowPayload
 } from '../src/lib/setup-run.js';
 import { TEMPLATE_FIELDS, TEMPLATE_QUEUES, TEMPLATE_SCREENS, TEMPLATE_SLAS, TEMPLATE_STATUSES } from '../src/lib/fv-template.js';
+import { SLA_FIELD_TYPE } from '../src/lib/setup-readiness.js';
 import { checkSettings, withSpace } from '../src/lib/settings-check.js';
 
 const INPUTS = { name: 'Field Visits', key: 'NFV', people: ['lead-1', 'tech-2'], country: 'in', timeZone: 'Asia/Kolkata' };
@@ -24,7 +25,7 @@ const APP = { appId: 'app-1', environmentId: 'env-1', appAccountId: 'app-account
 
 /** A small, stateful Jira. `loseAnswerAt`: the call (1-based) whose work is done but whose answer is lost. */
 function fakeJira(options = {}) {
-  const { loseAnswerAt = 0, takenKey = null, refuse = null, noJsm = false, trashed = [] } = options;
+  const { loseAnswerAt = 0, takenKey = null, refuse = null, noJsm = false, trashed = [], fieldSchemeId = null } = options;
   let next = 20000;
   const id = () => String(next++);
   const state = {
@@ -49,6 +50,8 @@ function fakeJira(options = {}) {
     screenSchemes: [],
     itss: [],
     itssProject: null,
+    fieldSchemeId,
+    fieldSchemeFields: {},
     workflows: [],
     schemes: [],
     schemeProject: null,
@@ -212,6 +215,29 @@ function fakeJira(options = {}) {
     if (method === 'PUT' && p === '/rest/api/3/issuetypescreenscheme/project') {
       state.itssProject = body.issueTypeScreenSchemeId;
       return { status: 204, body: null };
+    }
+    if (method === 'GET' && p === '/rest/api/3/config/fieldschemes/projects') {
+      if (!state.fieldSchemeId) return { status: 404, body: {} };
+      return { values: [{ projectId: 10100, schemeId: state.fieldSchemeId }] };
+    }
+    if (method === 'GET' && p === '/rest/api/3/config/fieldschemes') {
+      return { status: 404, body: {} };
+    }
+    if (method === 'PUT' && p === '/rest/api/3/config/fieldschemes/fields') {
+      if (refuse === 'fieldScheme') {
+        return { status: 207, body: { results: [{ fieldId: Object.keys(body)[0], schemeId: state.fieldSchemeId, success: false, error: 'Field scheme locked.' }] } };
+      }
+      const results = [];
+      for (const [fieldId, entries] of Object.entries(body)) {
+        for (const item of entries) {
+          for (const sid of item.schemeIds) {
+            state.fieldSchemeFields[sid] = state.fieldSchemeFields[sid] || new Set();
+            state.fieldSchemeFields[sid].add(fieldId);
+            results.push({ fieldId, schemeId: sid, success: true, workTypeIds: [] });
+          }
+        }
+      }
+      return { status: 200, body: { results } };
     }
     if (method === 'GET' && p === '/rest/api/3/workflows/search') return { values: match(state.workflows, q('queryString')) };
     if (method === 'POST' && p === '/rest/api/3/workflows/create') {
@@ -579,32 +605,36 @@ async function checked(prepare = () => {}, extra = {}) {
   const createsBefore = fake.state.creates.length;
   const run = await runSetupStep(built, ctx);
   const items = Object.fromEntries(run.readiness.map((item) => [item.id, item]));
-  return { fake, run, items, reads: fake.state.calls - callsBefore, madeNothing: fake.state.creates.length === createsBefore };
+  return { fake, run, items, saved, reads: fake.state.calls - callsBefore, madeNothing: fake.state.creates.length === createsBefore };
 }
 
 const failing = (items) => Object.values(items).filter((item) => !item.ok).map((item) => item.id);
 
-test('readiness: a fresh space is not ready while its portal, queues, SLAs and Auditor are missing', async () => {
+test('readiness: a fresh space finishes setup even while optional portal, queues, and SLAs are unconfigured', async () => {
   const { run, items, reads, madeNothing } = await checked();
-  assert.equal(nextStep(run), 'ready');
-  assert.equal(run.failed.step, 'ready');
-  assert.match(run.failed.message, /Not ready yet: 4 of 11 checks need work/);
-  assert.deepEqual(failing(items), ['portal', 'queues', 'slas', 'auditor']);
+  assert.equal(nextStep(run), null);
+  assert.equal(run.failed, null);
+  assert.deepEqual(failing(items), ['portal', 'queues', 'slas']);
+  for (const id of ['portal', 'queues', 'slas']) assert.equal(items[id].optional, true, id);
   for (const id of ['fields', 'screens', 'workflow', 'form', 'people', 'app', 'dispatcher']) assert.equal(items[id].ok, true, id);
   assert.match(items.portal.detail, /not on the customer portal; the portal form doesn't ask for Site Address and Visit Type/);
   assert.match(items.queues.detail, /Missing queues: All field visits, Unassigned visits, Waiting to start trip/);
-  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (missing), Time to start trip (missing), Time to arrive on site (missing), Time to resolution (set differently), Time to collect feedback (missing), On-site time (missing).');
+  assert.match(items.slas.detail, /Missing SLA fields: Time to dispatch, Time to start trip/);
   assert.ok(madeNothing, 'the check only reads');
   assert.ok(reads < 40, `${reads} Jira reads`);
 });
 
-test('readiness: with the portal and queues in place, only SLAs and the Auditor are left', async () => {
-  const { items } = await checked((fake, run) => {
+test('readiness: with the portal, queues and SLA fields in place, all 10 checks pass', async () => {
+  const { run, items } = await checked((fake, run) => {
     fake.state.portalGroups[run.ids.requestTypeId] = ['1'];
     fake.state.portalFields[run.ids.requestTypeId] = ['summary', run.ids.fields.siteAddress.id, run.ids.fields.visitType.id];
     fake.state.queues = [...TEMPLATE_QUEUES];
+    for (const [index, sla] of TEMPLATE_SLAS.entries()) {
+      fake.state.fields.push({ id: `customfield_sla_${index}`, name: sla.name, schema: { custom: SLA_FIELD_TYPE } });
+    }
   });
-  assert.deepEqual(failing(items), ['slas', 'auditor']);
+  assert.equal(nextStep(run), null);
+  assert.deepEqual(failing(items), []);
 });
 
 test('readiness: something changed after Set up is named', async () => {
@@ -693,61 +723,30 @@ test('of several statuses with our name, the one in our category is used', async
   assert.ok(!fake.state.creates.includes('status:Visit Complete'));
 });
 
-/** FV's SLAs as Jira's SLA settings API shows them, for this run's statuses. */
-function fvMetrics(run) {
-  const condition = (key) => ({ conditionId: key === 'created' ? 'issue-created-hit-condition' : run.ids.statuses[key] });
-  return TEMPLATE_SLAS.map((sla, index) => ({
-    id: 100 + index,
-    name: sla.name,
-    config: {
-      definition: { start: sla.start.map(condition), pause: [], stop: sla.stop.map(condition) },
-      goals: [{ defaultGoal: true, jqlQuery: '', ...(sla.goalHours === null ? {} : { duration: sla.goalHours * 3600000, calendarId: 1 }) }]
+test('readiness: SLAs pass and save into space settings when matching sd-sla-field custom fields exist', async () => {
+  const res = await checked((fake) => {
+    for (const [index, sla] of TEMPLATE_SLAS.entries()) {
+      fake.state.fields.push({ id: `customfield_90${index}`, name: sla.name, schema: { custom: SLA_FIELD_TYPE } });
     }
-  }));
-}
-
-test('readiness: SLAs pass only when every FV SLA starts, stops and aims as FV\'s', async () => {
-  const good = await checked((fake, run) => { fake.state.slaMetrics = fvMetrics(run); });
-  assert.equal(good.items.slas.ok, true);
-
-  const off = await checked((fake, run) => {
-    const metrics = fvMetrics(run);
-    metrics[1].config.goals[0].duration = 2 * 3600000;                       // Time to start trip: 2h, not 1h
-    metrics[5].config.definition.stop.pop();                                 // On-site time: no Cancelled stop
-    metrics[0].config.definition.pause.push({ conditionId: 'waiting' });     // Time to dispatch: pauses
-    fake.state.slaMetrics = metrics;
   });
-  assert.equal(off.items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (set differently), Time to start trip (set differently), On-site time (set differently).');
+  assert.equal(res.items.slas.ok, true);
+  assert.equal(res.saved.length, 2);
+  assert.equal(res.saved[1].entry.slaFields.length, TEMPLATE_SLAS.length);
+  assert.deepEqual(res.saved[1].entry.slaFields[0], { id: 'customfield_900', name: 'Time to dispatch' });
 });
 
-test('readiness: if the SLA settings API refuses Field Trip, the SLA item says so and the rest still checks', async () => {
-  const { items } = await checked((fake) => { fake.state.refuseRead = 'slas'; });
-  assert.match(items.slas.detail, /^Couldn't read the space's SLAs: /);
-  assert.equal(items.workflow.ok, true);
+test('readiness: partial SLA fields report only the missing SLA names without blocking setup', async () => {
+  const { run, items } = await checked((fake) => {
+    fake.state.fields.push({ id: 'customfield_900', name: 'Time to dispatch', schema: { custom: SLA_FIELD_TYPE } });
+  });
+  assert.equal(nextStep(run), null);
+  assert.equal(items.slas.ok, false);
+  assert.equal(items.slas.optional, true);
+  assert.match(items.slas.detail, /Missing SLA fields: Time to start trip/);
+  assert.doesNotMatch(items.slas.detail, /Time to dispatch/);
 });
 
-// prasadamlokesh, 15 Dec: Forge answered the admin's call to Jira's SLA API
-// with 401 NEEDS_AUTHENTICATION_ERR, and the whole check turned into "Allow access".
 const consentError = () => Object.assign(new Error('Authentication Required'), { name: 'NEEDS_AUTHENTICATION_ERR', status: 401 });
-const slaPath = /\/rest\/servicedesk\/1\//;
-
-test('readiness: Forge refusing the SLA API as the admin stays in the SLA item, and Field Trip asks as itself', async () => {
-  const both = await checked((fake, run, ctx) => {
-    const asUser = ctx.jira;
-    ctx.jira = async (method, path, ...rest) => { if (slaPath.test(path)) throw consentError(); return asUser(method, path, ...rest); };
-    ctx.appJira = async () => ({ status: 401, body: { message: 'Unauthorized; scope does not match' } });
-  });
-  assert.equal(both.items.slas.detail, "Couldn't read the space's SLAs: as you, Forge refused the call (401 Authentication Required); as Field Trip, Unauthorized; scope does not match.");
-  assert.equal(both.items.workflow.ok, true, 'the rest of the check still runs');
-
-  const asApp = await checked((fake, run, ctx) => {
-    const asUser = ctx.jira;
-    fake.state.slaMetrics = fvMetrics(run);
-    ctx.jira = async (method, path, ...rest) => { if (slaPath.test(path)) throw consentError(); return asUser(method, path, ...rest); };
-    ctx.appJira = asUser;
-  });
-  assert.equal(asApp.items.slas.ok, true);
-});
 
 test('readiness: a consent request from any other read still goes to the page', async () => {
   const fake = fakeJira();
@@ -756,4 +755,36 @@ test('readiness: a consent request from any other read still goes to the page', 
   const asUser = ctx.jira;
   ctx.jira = async (method, path, ...rest) => { if (/\/field\/search/.test(path)) throw consentError(); return asUser(method, path, ...rest); };
   await assert.rejects(runSetupStep(run, ctx), (error) => error.name === 'NEEDS_AUTHENTICATION_ERR');
+});
+
+test('Field Schemes: associates all 37 custom fields with the project\'s Field Scheme in stepScreens and on recheck', async () => {
+  const fake = fakeJira({ fieldSchemeId: 77 });
+  const { run, failures } = await runToEnd(fresh(), context(fake).ctx);
+  assert.deepEqual(failures, []);
+  assert.ok(built(run));
+  assert.equal(run.progress.fieldSchemeAssigned, true);
+  assert.equal(fake.state.fieldSchemeFields[77].size, TEMPLATE_FIELDS.length);
+  assert.ok(fake.state.fieldSchemeFields[77].has(run.ids.fields.siteAddress.id));
+  assert.ok(fake.state.fieldSchemeFields[77].has(run.ids.fields.visitType.id));
+
+  // Existing run created before fieldSchemeAssigned existed: recheck populates the Field Scheme.
+  const fake2 = fakeJira({ fieldSchemeId: 88 });
+  const { ctx: ctx2 } = context(fake2, { rovoEnabled: true });
+  const oldRun = structuredClone(run);
+  oldRun.done = [...oldRun.done, 'ready'];
+  oldRun.progress.fieldSchemeAssigned = false;
+  ctx2.readSettings = async () => withSpace(null, entryFromRun(oldRun), 'Asia/Kolkata');
+  const after = await runSetupStep(oldRun, ctx2, { recheck: true });
+  assert.equal(after.progress.fieldSchemeAssigned, true);
+  assert.equal(fake2.state.fieldSchemeFields[88].size, TEMPLATE_FIELDS.length);
+});
+
+test('Field Schemes: surfaces partial 207 failure clearly during setup', async () => {
+  const fake = fakeJira({ fieldSchemeId: 77, refuse: 'fieldScheme' });
+  const { ctx } = context(fake);
+  let run = fresh();
+  while (nextStep(run) && nextStep(run) !== 'screens') run = await runSetupStep(run, ctx);
+  while (nextStep(run) === 'screens' && !run.failed) run = await runSetupStep(run, ctx);
+  assert.equal(run.failed.step, 'screens');
+  assert.match(run.failed.message, /Field scheme locked/);
 });

@@ -36,6 +36,7 @@ If get-dispatch-brief answers with an error, say it in one line.
 - "Are we short anywhere?": get-needs-attention, regions part: waiting visits against free technicians per region.
 - "How did we do this week?", "Who needs help or coaching?", "Did we keep our promises?": get-period-summary (last 7 days unless a period is named; dates as YYYY-MM-DD). Quote the numbers it gives. Do not rank or judge a technician on fewer than 3 visits. Say the counts were made by Field Trip from the visits' Jira fields.
 - "What happened on FV-12?", "Can I trust FV-12?": get-visit-trail. Answer the 8 audit questions in order: technician, when assigned, trip started, arrived on site, work completed, proof submitted, closed, customer feedback. Then the trip readings (GPS accuracy, mock location), refused trip taps and audit flags. Say "not recorded" for an empty one.
+- "What Jira setup steps are left?", "Help me set up SLAs / queues / portal": get-setup-guide. Return the exact steps, JQLs, and SLA definitions it provides.
 
 # Style
 

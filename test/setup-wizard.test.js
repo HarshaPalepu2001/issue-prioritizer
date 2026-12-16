@@ -11,7 +11,8 @@ import {
   nextStep,
   isFinished,
   stepRows,
-  countryName
+  countryName,
+  rovoSlashPrompt
 } from '../static/hello-world/src/setupSteps.js';
 
 const good = { name: 'Field Visits', key: 'FV', people: ['a1'], country: 'in', timeZone: 'Asia/Kolkata' };
@@ -103,4 +104,41 @@ test('the fake preview server is only in the dev server, never in the build Jira
   assert.match(index, /process\.env\.NODE_ENV === 'development' && process\.env\.REACT_APP_PREVIEW === 'setup'/);
   const manager = readFileSync(new URL('../static/hello-world/src/Manager.js', import.meta.url), 'utf8');
   assert.doesNotMatch(manager, /setupPreview/);
+});
+
+test('rovoSlashPrompt builds /manage-request-type, /manage-queue, and /manage-sla prompts from the run', () => {
+  const run = {
+    inputs: { key: 'FV4', name: 'Field Visits 4' },
+    ids: {
+      fields: {
+        siteAddress: { id: 'customfield_10501' },
+        visitType: { id: 'customfield_10502' },
+        auditFlags: { id: 'customfield_10510' },
+        arrivalDistance: { id: 'customfield_10511' }
+      }
+    },
+    readiness: [
+      { id: 'portal', ok: false, optional: true, detail: '"Book a field visit" is not on the customer portal' },
+      { id: 'queues', ok: false, optional: true, detail: 'Missing queues: All field visits, Audit exceptions, SLA breached.' },
+      { id: 'slas', ok: false, optional: true, detail: 'Missing SLA fields: Time to dispatch, On-site time. Add them in Space settings → SLAs if you want SLA timers.' }
+    ]
+  };
+  const portal = rovoSlashPrompt('portal', run);
+  assert.match(portal, /^\/manage-request-type /);
+  assert.match(portal, /customfield_10501/);
+  assert.match(portal, /customfield_10502/);
+  assert.match(portal, /do not add Site Coordinates/);
+
+  const queues = rovoSlashPrompt('queues', run);
+  assert.match(queues, /^\/manage-queue /);
+  assert.match(queues, /All field visits: project = FV4/);
+  assert.match(queues, /cf\[10510\] IS NOT EMPTY/);
+  assert.match(queues, /"Time to resolution" = breached\(\)/);
+  assert.doesNotMatch(queues, /Technicians en route/);
+
+  const slas = rovoSlashPrompt('slas', run);
+  assert.match(slas, /^\/manage-sla /);
+  assert.match(slas, /Time to dispatch/);
+  assert.match(slas, /On-site time/);
+  assert.doesNotMatch(slas, /Time to resolution/);
 });

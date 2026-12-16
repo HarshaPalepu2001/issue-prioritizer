@@ -114,6 +114,22 @@ modules:
         - assign-visit
         - get-visit-trail
         - get-period-summary
+        - get-setup-guide
+
+    - key: field-trip-setup-guide
+      name: Field Trip Setup Guide
+      description: >-
+        Guides a Jira admin step by step through optional Jira Service
+        Management settings (portal form, queues, and SLAs) and verifies progress live.
+      icon: resource:rovo-prompts;dispatcher-icon.svg
+      prompt: resource:rovo-prompts;setup-guide-prompt.md
+      conversationStarters:
+        - What Jira setup steps are still left?
+        - Give me the JQL for the missing queues
+        - How should I configure the missing SLAs?
+        - Check my setup progress again
+      actions:
+        - get-setup-guide
 
   # Field Trip's tools for other Rovo agents (Rovo Studio's Field Visit
   # Auditor): read-only. assign-visit stays with the Dispatcher.
@@ -292,6 +308,20 @@ modules:
           type: string
           required: false
           description: A technician's name or Atlassian account ID.
+    - key: get-setup-guide
+      name: Get Field Trip setup guide and live status
+      function: rovo-setup-guide-fn
+      actionVerb: GET
+      description: >-
+        Checks the current Field Trip space setup in Jira, syncs any newly added
+        SLA fields into Field Trip settings, and returns exact instructions,
+        JQL queries, and SLA rules for any remaining optional items.
+      inputs:
+        space:
+          title: Space key
+          type: string
+          required: false
+          description: Key of the field visit space, such as FV. Leave empty for the latest setup run.
 
   function:
     - key: resolver
@@ -320,6 +350,8 @@ modules:
       handler: rovo-actions.rovoVisitTrail
     - key: rovo-period-fn
       handler: rovo-actions.rovoPeriodSummary
+    - key: rovo-setup-guide-fn
+      handler: rovo-actions.rovoSetupGuide
 
 resources:
   - key: main
@@ -388,4 +420,4 @@ app:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
-  id: ari:cloud:ecosystem::app/3216065c-522b-4e0a-9134-31d9dd5e46ff
+  id: ari:cloud:ecosystem::app/0f35827a-244b-4fd9-986f-9c8789200982

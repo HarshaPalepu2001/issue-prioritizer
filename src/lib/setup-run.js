@@ -32,10 +32,11 @@ import {
   TEMPLATE_FIELDS,
   TEMPLATE_RESOLUTIONS,
   TEMPLATE_SCREENS,
+  TEMPLATE_SLAS,
   TEMPLATE_STATUSES,
   TEMPLATE_TRANSITIONS
 } from './fv-template.js';
-import { checkReadiness } from './setup-readiness.js';
+import { checkReadiness, findSlaFields } from './setup-readiness.js';
 
 export const SETUP_STEPS = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'];
 
@@ -485,7 +486,58 @@ async function stepScreens(run, ctx) {
     run.progress.screensAssigned = true;
     await ctx.checkpoint(run);
   }
+  if (!run.progress.fieldSchemeAssigned) {
+    await ensureFieldSchemeAssociations(run, ctx);
+    run.progress.fieldSchemeAssigned = true;
+    await ctx.checkpoint(run);
+  }
   return true;
+}
+
+/**
+ * On Jira Cloud sites using unified Field Schemes, newly created custom fields
+ * must also be associated with the space's Field Scheme so work types and JSM
+ * request forms can see them. Older sites return 404 (feature disabled).
+ */
+export async function ensureFieldSchemeAssociations(run, ctx) {
+  const pid = run?.ids?.projectId;
+  if (!pid) return;
+  const fieldIds = TEMPLATE_FIELDS.map((field) => run.ids?.fields?.[field.key]?.id).filter(Boolean);
+  if (!fieldIds.length) return;
+
+  let schemeIds = [];
+  const lookup = await ctx.jira('GET', `/rest/api/3/config/fieldschemes/projects?projectId=${enc(pid)}`);
+  if (lookup.status === 404) {
+    const fallback = await ctx.jira('GET', `/rest/api/3/config/fieldschemes?projectId=${enc(pid)}`);
+    if (fallback.status === 404) return;
+    if (fallback.status >= 400) {
+      throw new StepError(`Reading the space's field scheme: ${jiraText(fallback.body) || `Jira answered ${fallback.status}.`}`);
+    }
+    schemeIds = [...new Set(listOf(fallback.body).map((entry) => Number(entry?.id)).filter((id) => Number.isFinite(id)))];
+  } else if (lookup.status >= 400) {
+    throw new StepError(`Reading the space's field scheme: ${jiraText(lookup.body) || `Jira answered ${lookup.status}.`}`);
+  } else {
+    schemeIds = [...new Set(
+      listOf(lookup.body)
+        .map((entry) => Number(entry?.schemeId))
+        .filter((id) => Number.isFinite(id))
+    )];
+  }
+  if (!schemeIds.length) return;
+
+  for (let i = 0; i < fieldIds.length; i += 100) {
+    const batch = fieldIds.slice(i, i + 100);
+    const body = Object.fromEntries(batch.map((fieldId) => [fieldId, [{ schemeIds }]]));
+    const updated = await ctx.jira('PUT', '/rest/api/3/config/fieldschemes/fields', body);
+    if (updated.status >= 400) {
+      throw new StepError(`Associating fields with the space's field scheme: ${jiraText(updated.body) || `Jira answered ${updated.status}.`}`);
+    }
+    const failed = (updated.body?.results || []).filter((result) => result.success === false);
+    if (updated.status === 207 || failed.length) {
+      const reason = failed[0]?.error || 'One or more fields could not be associated.';
+      throw new StepError(`Associating fields with the space's field scheme: ${reason}`);
+    }
+  }
 }
 
 /** The POST /rest/api/3/workflows/create body for this run. */
@@ -671,7 +723,7 @@ async function stepPeople(run, ctx) {
 }
 
 /** This run's settings entry (src/spaces.js shape, plus country). */
-export function entryFromRun(run) {
+export function entryFromRun(run, slaFields = []) {
   const { ids, inputs } = run;
   const field = (key) => ids.fields[key]?.id;
   const status = (key) => ids.statuses[key];
@@ -687,7 +739,7 @@ export function entryFromRun(run) {
     country: inputs.country,
     addressField: field('siteAddress'),
     urgencyField: null,
-    slaFields: [],
+    slaFields,
     visit: {
       stages: { [status('enRoute')]: 'start', [status('inProgress')]: 'end', [status('visitComplete')]: 'complete', [status('closed')]: 'close' },
       jobDoneStatuses: [status('visitComplete')],
@@ -707,16 +759,38 @@ export function entryFromRun(run) {
   };
 }
 
+export async function discoverSlaFields(run, ctx) {
+  try {
+    const customSlaFields = await findSlaFields(ctx, run);
+    return TEMPLATE_SLAS.flatMap((sla) => {
+      const match = customSlaFields.find((field) => sameName(field.name, sla.name));
+      return match?.id ? [{ id: match.id, name: sla.name }] : [];
+    });
+  } catch (error) {
+    if (needsConsent(error) || error?.uncertain || error?.code === 'UPSTREAM_TIMEOUT') throw error;
+    return [];
+  }
+}
+
 async function stepSettings(run, ctx) {
   await ctx.saveSpace(entryFromRun(run), run.inputs.timeZone);
   return true;
 }
 
-// The space is ready only when every item reads back as working
-// (lib/setup-readiness.js). The list is kept on the run for the page.
+// The space is ready once every required item reads back as working
+// (lib/setup-readiness.js). Optional JSM UI items (portal, queues, SLAs)
+// are kept on the run for the Ready screen without blocking completion.
 async function stepReady(run, ctx) {
+  if (!run.progress?.fieldSchemeAssigned) {
+    await ensureFieldSchemeAssociations(run, ctx);
+    run.progress = { ...(run.progress || {}), fieldSchemeAssigned: true };
+  }
   run.readiness = await checkReadiness(run, ctx);
-  const failing = run.readiness.filter((item) => !item.ok);
+  const slaFields = await discoverSlaFields(run, ctx);
+  if (slaFields.length && typeof ctx.saveSpace === 'function') {
+    await ctx.saveSpace(entryFromRun(run, slaFields), run.inputs.timeZone);
+  }
+  const failing = run.readiness.filter((item) => !item.ok && !item.optional);
   if (failing.length) throw new StepError(`Not ready yet: ${failing.length} of ${run.readiness.length} checks need work.`);
   return true;
 }
@@ -736,21 +810,21 @@ const STEPS = {
 };
 
 /**
- * Run (part of) the next step. Returns the new run: the step added to
- * `done` when it finished, or `failed` with the reason. Never throws for a
- * Jira refusal or a lost answer; a consent request (NeedsAuthenticationError)
- * is passed on so Forge can ask for it.
+ * Run (part of) the next step (or re-run `ready` when `recheck` is true).
+ * Returns the new run: the step added to `done` when it finished, or `failed`
+ * with the reason. Never throws for a Jira refusal or a lost answer; a consent
+ * request (NeedsAuthenticationError) is passed on so Forge can ask for it.
  */
 /** @forge/api's NeedsAuthenticationError, recognised without importing Forge. */
 export const needsConsent = (error) => error?.name === 'NEEDS_AUTHENTICATION_ERR' || error?.name === 'NeedsAuthenticationError';
 
-export async function runSetupStep(run, ctx) {
-  const step = nextStep(run);
+export async function runSetupStep(run, ctx, { recheck = false } = {}) {
+  const step = recheck && isFinished(run) ? 'ready' : nextStep(run);
   if (!step) return run;
   const next = JSON.parse(JSON.stringify(run));
   next.failed = null;
   try {
-    if (await STEPS[step](next, ctx)) next.done.push(step);
+    if (await STEPS[step](next, ctx) && !next.done.includes(step)) next.done.push(step);
   } catch (error) {
     // Forge asks for the admin's consent ("Allow access"): the page must get
     // this error untouched. @forge/api names it NEEDS_AUTHENTICATION_ERR.
@@ -761,6 +835,7 @@ export async function runSetupStep(run, ctx) {
         ? 'Jira did not answer in time. Retry carries on and checks what was already made.'
         : `Something went wrong: ${error?.message || error}`;
     next.failed = { step, message };
+    if (recheck && step === 'ready') next.done = next.done.filter((item) => item !== 'ready');
   }
   return next;
 }

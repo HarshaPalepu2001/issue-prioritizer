@@ -24,6 +24,9 @@ import { saveSettings, SettingsError } from './settings.js';
 import {
   appIdsFrom,
   checkSetupInputs,
+  discoverSlaFields,
+  ensureFieldSchemeAssociations,
+  entryFromRun,
   isFinished,
   jiraText,
   KEY_PATTERN,
@@ -33,6 +36,8 @@ import {
   runSetupStep,
   StepError
 } from './lib/setup-run.js';
+import { checkReadiness } from './lib/setup-readiness.js';
+import { buildSetupGuide } from './lib/setup-guide.js';
 
 const RUN_PREFIX = 'setup:run:';
 const LATEST_KEY = 'setup:latest';
@@ -298,7 +303,8 @@ export function createSetupHandlers(overrides = {}) {
       const run = runId ? await readRun(runId) : null;
       if (!run) throw new SetupRefusal('That setup was not found. Start again.', 404);
       if ((await store.get(LATEST_KEY)) !== runId) throw new SetupRefusal('A newer setup has started on this site.', 409);
-      if (isFinished(run)) return pageRun(run);
+      const recheck = payload?.recheck === true;
+      if (isFinished(run) && !recheck) return pageRun(run);
 
       const started = deps.now();
       if (run.lease && run.lease.until > started) return { ...pageRun(run), busy: true };
@@ -308,8 +314,6 @@ export function createSetupHandlers(overrides = {}) {
       const appAccount = await appJira('GET', '/rest/api/3/myself');
       const ctx = {
         jira: userJira,
-        // As Field Trip itself, for the SLA settings API, which Forge does not let
-        // the admin's grant reach (15 Dec: 401 Authentication Required).
         appJira,
         app: { ...deps.appIds(), appAccountId: appAccount.status < 400 ? appAccount.body?.accountId : null, cloudId: context.cloudId },
         timeLeft: () => started + STEP_BUDGET_MS - deps.now(),
@@ -321,7 +325,7 @@ export function createSetupHandlers(overrides = {}) {
       };
       let next;
       try {
-        next = await runSetupStep(run, ctx);
+        next = await runSetupStep(run, ctx, { recheck });
       } catch (error) {
         // Forge needs the admin's consent: free the run so Retry after
         // "Allow access" carries on at once, and let the page ask.
@@ -332,6 +336,47 @@ export function createSetupHandlers(overrides = {}) {
       await writeRun(next);
       if (next.failed) console.warn(`Setup ${runId} stopped at ${next.failed.step}: ${next.failed.message}`);
       return pageRun(next);
+    },
+
+    /** Live setup guide and optional-item status for the Rovo Setup Guide agent. */
+    async getSetupGuide(payload, context = {}) {
+      await requireAdmin();
+      const run = await latestRun();
+      const askedKey = String(payload?.space || '').trim().toUpperCase();
+      if (!run) {
+        return { hasRun: false, message: 'No Field Trip setup run found yet. Open Apps → Field Trip → Set up and click Set up now (1 click).' };
+      }
+      if (askedKey && run.inputs?.key && askedKey !== run.inputs.key.toUpperCase()) {
+        return { hasRun: false, message: `Latest setup run is for ${run.inputs.key}, not ${askedKey}.` };
+      }
+      if (!run.ids?.projectId) {
+        return { hasRun: false, message: `Setup for ${run.inputs?.name || 'your space'} has not created the Jira space yet. Continue setup under Apps → Field Trip.` };
+      }
+      const appAccount = await appJira('GET', '/rest/api/3/myself');
+      const ctx = {
+        jira: userJira,
+        appJira,
+        app: { ...deps.appIds(), appAccountId: appAccount.status < 400 ? appAccount.body?.accountId : null, cloudId: context.cloudId },
+        readSettings: () => store.get(SETTINGS_KEY),
+        rovoEnabled: true
+      };
+      const readiness = await checkReadiness(run, ctx);
+      if (!run.progress?.fieldSchemeAssigned) {
+        try {
+          await ensureFieldSchemeAssociations(run, ctx);
+          run.progress = { ...(run.progress || {}), fieldSchemeAssigned: true };
+        } catch (error) {
+          if (needsConsent(error)) throw error;
+        }
+      }
+      const slaFields = await discoverSlaFields(run, ctx);
+      let syncedSlas = false;
+      if (slaFields.length) {
+        await saveSpace(entryFromRun(run, slaFields), run.inputs.timeZone);
+        syncedSlas = true;
+      }
+      await writeRun({ ...run, readiness });
+      return { hasRun: true, ...buildSetupGuide({ run, readiness, slaFields, syncedSlas }) };
     },
 
     async createTestVisit(payload) {

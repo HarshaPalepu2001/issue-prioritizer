@@ -312,3 +312,77 @@ test('diagnoseDesk (temporary): a refused call is reported, and the app\'s read 
   assert.equal(out.queues.asApp.status, 200);
   assert.equal(out.slas.asAdmin.status, 200);
 });
+
+test('getSetupGuide is for admins only, handles missing runs, and builds site-specific JQL and SLA sync', async () => {
+  const nonAdmin = handlers({ admin: false });
+  await refusal(nonAdmin.h.getSetupGuide({}, {}), new RegExp(NOT_ADMIN));
+
+  const store = memoryStore();
+  const { h } = handlers({
+    store,
+    jira: {
+      'GET /rest/api/3/field/search': {
+        status: 200,
+        body: { values: [{ id: 'customfield_501', name: 'Time to resolution', schema: { custom: 'com.atlassian.servicedesk:sd-sla-field' } }] }
+      }
+    }
+  });
+  const empty = await h.getSetupGuide({}, {});
+  assert.equal(empty.hasRun, false);
+
+  await store.set('setup:latest', 'r');
+  await store.set('setup:run:r', {
+    runId: 'r',
+    inputs: { name: 'Field Visits', key: 'FV', people: ['lead-1'], country: 'in', timeZone: 'Asia/Kolkata' },
+    done: ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'],
+    ids: {
+      projectId: '10100',
+      serviceDeskId: '7',
+      requestTypeId: '99',
+      fields: {
+        siteAddress: { id: 'customfield_1' },
+        visitType: { id: 'customfield_2' },
+        auditFlags: { id: 'customfield_301' },
+        arrivalDistance: { id: 'customfield_302' },
+        feedbackCallOutcome: { id: 'customfield_303', options: { Reached: '10' } },
+        visitRegion: { id: 'customfield_304' }
+      },
+      screens: {},
+      statuses: {}
+    }
+  });
+  const guide = await h.getSetupGuide({}, {});
+  assert.equal(guide.hasRun, true);
+  assert.equal(guide.space.key, 'FV');
+  assert.equal(guide.syncedSlas, true);
+  assert.deepEqual(guide.slas.detectedExisting, ['Time to resolution']);
+  assert.equal(guide.slas.toAdd.length, 5);
+  const auditQueue = guide.queues.toAdd.find((q) => q.name === 'Audit exceptions');
+  assert.match(auditQueue.jql, /cf\[301\] IS NOT EMPTY/);
+  assert.match(auditQueue.jql, /cf\[302\] > 50/);
+  assert.equal((await store.get('settings:spaces')).spaces['10100'].slaFields[0].id, 'customfield_501');
+});
+
+test('runSetupStep with recheck refreshes readiness on an already finished run', async () => {
+  const store = memoryStore();
+  const { h } = handlers({ store });
+  const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'];
+  await store.set('setup:latest', 'r');
+  await store.set('setup:run:r', {
+    runId: 'r',
+    inputs: INPUTS,
+    done,
+    failed: null,
+    warnings: [],
+    ids: { projectId: '10100', fields: {}, screens: {}, statuses: {} }
+  });
+  await store.set('settings:spaces', { version: 1, timeZone: 'Asia/Kolkata', spaces: { 10100: {} } });
+
+  const unchanged = await h.runSetupStep({ runId: 'r' }, {});
+  assert.equal(unchanged.readiness, undefined);
+
+  const rechecked = await h.runSetupStep({ runId: 'r', recheck: true, rovoEnabled: true }, {});
+  assert.equal(rechecked.failed.step, 'ready');
+  assert.ok(Array.isArray(rechecked.readiness));
+  assert.equal(rechecked.done.includes('ready'), false);
+});
