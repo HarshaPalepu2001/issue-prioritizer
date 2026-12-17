@@ -279,7 +279,10 @@ function fakeJira(options = {}) {
       return type ? { ...type, groupIds: state.portalGroups[m[1]] || [] } : { status: 404, body: { errorMessage: 'No request type.' } };
     }
     if (method === 'GET' && (m = /^\/rest\/servicedeskapi\/servicedesk\/[^/]+\/requesttype\/([^/]+)\/field$/.exec(p))) {
-      return { requestTypeFields: (state.portalFields[m[1]] || ['summary']).map((fieldId) => ({ fieldId })) };
+      return {
+        requestTypeFields: (state.portalFields[m[1]] || ['summary']).map((field) =>
+          typeof field === 'string' ? { fieldId: field, required: true } : field)
+      };
     }
     if (method === 'GET' && /^\/rest\/servicedesk\/1\/servicedesk\/agent\/[^/]+\/sla\/metrics$/.test(p)) {
       if (state.refuseRead === 'slas') return { status: 404, body: { title: 'Not Found', status: 404, detail: 'No endpoint GET.' } };
@@ -617,7 +620,7 @@ test('readiness: a fresh space finishes setup even while optional portal, queues
   assert.deepEqual(failing(items), ['portal', 'queues', 'slas']);
   for (const id of ['portal', 'queues', 'slas']) assert.equal(items[id].optional, true, id);
   for (const id of ['fields', 'screens', 'workflow', 'form', 'people', 'app', 'dispatcher']) assert.equal(items[id].ok, true, id);
-  assert.match(items.portal.detail, /not on the customer portal; the portal form doesn't ask for Site Address and Visit Type/);
+  assert.match(items.portal.detail, /not on the customer portal; the portal form doesn't ask for Site Address, Visit Type, Preferred Visit Date, Description, Attachment/);
   assert.match(items.queues.detail, /Missing queues: All field visits, Unassigned visits, Waiting to start trip/);
   assert.match(items.slas.detail, /Missing SLA fields: Time to dispatch, Time to start trip/);
   assert.ok(madeNothing, 'the check only reads');
@@ -627,7 +630,14 @@ test('readiness: a fresh space finishes setup even while optional portal, queues
 test('readiness: with the portal, queues and SLA fields in place, all 10 checks pass', async () => {
   const { run, items } = await checked((fake, run) => {
     fake.state.portalGroups[run.ids.requestTypeId] = ['1'];
-    fake.state.portalFields[run.ids.requestTypeId] = ['summary', run.ids.fields.siteAddress.id, run.ids.fields.visitType.id];
+    fake.state.portalFields[run.ids.requestTypeId] = [
+      'summary',
+      run.ids.fields.siteAddress.id,
+      run.ids.fields.visitType.id,
+      run.ids.fields.preferredVisitDate.id,
+      'description',
+      'attachment'
+    ];
     fake.state.queues = [...TEMPLATE_QUEUES];
     for (const [index, sla] of TEMPLATE_SLAS.entries()) {
       fake.state.fields.push({ id: `customfield_sla_${index}`, name: sla.name, schema: { custom: SLA_FIELD_TYPE } });
@@ -635,6 +645,22 @@ test('readiness: with the portal, queues and SLA fields in place, all 10 checks 
   });
   assert.equal(nextStep(run), null);
   assert.deepEqual(failing(items), []);
+});
+
+test('readiness: optional Site Address or Visit Type on the portal form is flagged', async () => {
+  const { items } = await checked((fake, run) => {
+    fake.state.portalGroups[run.ids.requestTypeId] = ['1'];
+    fake.state.portalFields[run.ids.requestTypeId] = [
+      { fieldId: 'summary', required: true },
+      { fieldId: run.ids.fields.siteAddress.id, required: false },
+      { fieldId: run.ids.fields.visitType.id, required: false },
+      { fieldId: run.ids.fields.preferredVisitDate.id, required: false },
+      { fieldId: 'description', required: false },
+      { fieldId: 'attachment', required: false }
+    ];
+  });
+  assert.equal(items.portal.ok, false);
+  assert.match(items.portal.detail, /Site Address and Visit Type must be required on the portal form/);
 });
 
 test('readiness: something changed after Set up is named', async () => {

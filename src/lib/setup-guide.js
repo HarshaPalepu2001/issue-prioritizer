@@ -114,14 +114,17 @@ export function buildSetupGuide({ run, readiness, slaFields = [], syncedSlas = f
       settingsPath: `/jira/servicedesk/projects/${key}/settings/request-types`,
       requestTypeName: 'Book a field visit',
       requiredFields: [
-        { name: 'Site Address', fieldId: fields.siteAddress?.id || null },
-        { name: 'Visit Type', fieldId: fields.visitType?.id || null }
+        { name: 'Site Address', fieldId: fields.siteAddress?.id || null, required: true },
+        { name: 'Visit Type', fieldId: fields.visitType?.id || null, required: true },
+        { name: 'Preferred Visit Date', fieldId: fields.preferredVisitDate?.id || null, required: false },
+        { name: 'Description', fieldId: 'description', required: false },
+        { name: 'Attachment', fieldId: 'attachment', required: false }
       ],
       steps: [
         `Open Space settings → Request types (${key}).`,
         'Select "Book a field visit".',
         'Assign it to a Portal group (for example, General) so customers can see it on the portal.',
-        `Ensure custom fields "Site Address" (${fields.siteAddress?.id || 'create if missing'}) and "Visit Type" (${fields.visitType?.id || 'create if missing'}) are added to the Request form tab, then click Save changes.`
+        `On Request form, keep Summary (required), add Site Address (${fields.siteAddress?.id || 'create if missing'}, required), Visit Type (${fields.visitType?.id || 'create if missing'}, required), Preferred Visit Date (${fields.preferredVisitDate?.id || 'create if missing'}, optional), Description (optional), and Attachment (optional), then click Save changes.`
       ]
     },
     queues: {

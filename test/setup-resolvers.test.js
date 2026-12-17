@@ -147,6 +147,28 @@ test('createTestVisit makes a visit with the address and a Visit Type', async ()
   assert.equal(sent[0].fields.customfield_1, '1 Main St, Bengaluru 560001');
 });
 
+test('createTestVisit sends ADF when Site Address is a paragraph field', async () => {
+  const store = memoryStore();
+  const sent = [];
+  const { h } = handlers({
+    store,
+    jira: { 'POST /rest/api/3/issue': (body) => { sent.push(body); return { status: 201, body: { key: 'NFV-2' } }; } }
+  });
+  const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'];
+  await store.set('setup:latest', 'r');
+  await store.set('setup:run:r', {
+    runId: 'r',
+    done,
+    ids: { projectId: '10100', issueTypeId: '10001', fields: { siteAddress: { id: 'customfield_1', type: 'paragraph' }, visitType: { id: 'customfield_2', options: { Repair: '6' } } } }
+  });
+  assert.deepEqual(await h.createTestVisit({ address: '1 Main St, Bengaluru 560001' }), { issueKey: 'NFV-2' });
+  assert.deepEqual(sent[0].fields.customfield_1, {
+    version: 1,
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'text', text: '1 Main St, Bengaluru 560001' }] }]
+  });
+});
+
 test('countryFromLocale', () => {
   assert.equal(countryFromLocale('en_IN'), 'in');
   assert.equal(countryFromLocale('en-GB'), 'gb');

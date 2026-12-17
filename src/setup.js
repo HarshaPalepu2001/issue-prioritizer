@@ -388,12 +388,15 @@ export function createSetupHandlers(overrides = {}) {
       if (!isFinished(run)) throw new SetupRefusal('Finish setup first.', 409);
       const { ids } = run;
       const visitType = ids.fields.visitType?.options || {};
+      const siteAddressValue = ids.fields.siteAddress?.type === 'paragraph'
+        ? { version: 1, type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: address }] }] }
+        : address;
       const answer = await userJira('POST', '/rest/api/3/issue', {
         fields: {
           project: { id: ids.projectId },
           issuetype: { id: ids.issueTypeId },
           summary: 'Test visit',
-          [ids.fields.siteAddress.id]: address,
+          [ids.fields.siteAddress.id]: siteAddressValue,
           [ids.fields.visitType.id]: { id: visitType.Repair || Object.values(visitType)[0] }
         }
       });

@@ -143,9 +143,22 @@ const CHECKS = {
     const [requestType, form] = await Promise.all([read(ctx, base, 'the request type', headers), read(ctx, `${base}/field`, "the request type's fields", headers)]);
     const problems = [];
     if (!(requestType?.groupIds || []).length) problems.push(`"${requestType?.name || 'The request type'}" is not on the customer portal`);
-    const asked = new Set((form?.requestTypeFields || []).map((field) => field.fieldId));
-    const unasked = ['siteAddress', 'visitType'].filter((key) => !asked.has(fieldIdFor(run, key))).map((key) => nameOf[key]);
-    if (unasked.length) problems.push(`the portal form doesn't ask for ${unasked.join(' and ')}`);
+    const portalFields = form?.requestTypeFields || [];
+    const asked = new Set(portalFields.map((field) => field.fieldId));
+    const wanted = [
+      { id: fieldIdFor(run, 'siteAddress'), label: nameOf.siteAddress, mustRequire: true },
+      { id: fieldIdFor(run, 'visitType'), label: nameOf.visitType, mustRequire: true },
+      { id: fieldIdFor(run, 'preferredVisitDate'), label: nameOf.preferredVisitDate, mustRequire: false },
+      { id: 'description', label: 'Description', mustRequire: false },
+      { id: 'attachment', label: 'Attachment', mustRequire: false }
+    ];
+    const unasked = wanted.filter((item) => !asked.has(item.id)).map((item) => item.label);
+    if (unasked.length) problems.push(`the portal form doesn't ask for ${unasked.join(', ')}`);
+    const unrequired = wanted
+      .filter((item) => item.mustRequire && asked.has(item.id))
+      .filter((item) => portalFields.find((field) => field.fieldId === item.id)?.required === false)
+      .map((item) => item.label);
+    if (unrequired.length) problems.push(`${unrequired.join(' and ')} must be required on the portal form`);
     if (problems.length) throw new NotReady(`${problems.join('; ')}.`.replace(/^./, (c) => c.toUpperCase()));
   },
 

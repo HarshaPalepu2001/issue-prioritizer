@@ -638,17 +638,6 @@ function Ready({ api, nav, run, technicianUrl, onDone, onRecheck, rechecking, re
     }
   };
 
-  const guideWithRovo = async () => {
-    const prompt = `Guide me through finishing the optional Jira setup for ${key}.`;
-    setRovoFallback('');
-    try {
-      if (!api.openRovo) throw new Error('Rovo is not available here.');
-      await api.openRovo(prompt);
-    } catch {
-      setRovoFallback(prompt);
-    }
-  };
-
   const createVisit = async (event) => {
     event.preventDefault();
     if (!address.trim()) {
@@ -695,8 +684,6 @@ function Ready({ api, nav, run, technicianUrl, onDone, onRecheck, rechecking, re
     queues: { path: `/jira/servicedesk/projects/${key}/queues`, text: 'Open Queues', slash: '/manage-queue' },
     slas: { path: `/jira/servicedesk/projects/${key}/settings/sla`, text: 'Open SLAs', slash: '/manage-sla' }
   };
-  const nextPending = optionalPending[0] || null;
-  const nextSlash = nextPending ? jiraSettingsLinks[nextPending.id]?.slash : null;
   const creationWarnings = (run.warnings || []).filter((warning) => !/Add Site Address and Visit Type/.test(warning));
 
   return (
@@ -751,22 +738,14 @@ function Ready({ api, nav, run, technicianUrl, onDone, onRecheck, rechecking, re
           <h3 id="sw-optional">Optional Jira setup</h3>
           <p className="sw-hint">
             {optionalPending.length > 0
-              ? 'Field Trip works right now without these. Ask the Field Trip Setup Guide Rovo agent for exact JQLs and SLA steps, or configure them directly in Jira:'
+              ? 'Field Trip works right now without these. Use the links below to configure them in Rovo or directly in Jira:'
               : 'All optional Jira setup items are configured.'}
           </p>
-          {optionalPending.length > 0 && (
+          {optionalPending.length > 0 && onRecheck && (
             <div className="sw-card-actions sw-retry">
-              {nextPending && (
-                <button type="button" className="btn primary" onClick={() => runInDefaultRovo(rovoSlashPrompt(nextPending.id, run))}>
-                  Run {nextSlash} in Rovo
-                </button>
-              )}
-              <button type="button" className="btn" onClick={guideWithRovo}>Guide me with Rovo</button>
-              {onRecheck && (
-                <button type="button" className="btn" onClick={onRecheck} disabled={rechecking}>
-                  {rechecking ? 'Checking…' : 'Re-check Jira setup'}
-                </button>
-              )}
+              <button type="button" className="btn" onClick={onRecheck} disabled={rechecking}>
+                {rechecking ? 'Checking…' : 'Re-check Jira setup'}
+              </button>
             </div>
           )}
           {rovoFallback && (

@@ -107,12 +107,21 @@ test('the fake preview server is only in the dev server, never in the build Jira
 });
 
 test('rovoSlashPrompt builds /manage-request-type, /manage-queue, and /manage-sla prompts from the run', () => {
+  const wizard = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(wizard, /Guide me with Rovo/);
+  assert.doesNotMatch(wizard, /Run \{nextSlash\} in Rovo/);
+  assert.match(wizard, /Re-check Jira setup/);
+  assert.match(wizard, /Run \{link\.slash\} in Rovo/);
+
   const run = {
     inputs: { key: 'FV4', name: 'Field Visits 4' },
     ids: {
+      serviceDeskId: '42',
+      requestTypeId: '118',
       fields: {
         siteAddress: { id: 'customfield_10501' },
         visitType: { id: 'customfield_10502' },
+        preferredVisitDate: { id: 'customfield_10503' },
         auditFlags: { id: 'customfield_10510' },
         arrivalDistance: { id: 'customfield_10511' }
       }
@@ -125,8 +134,12 @@ test('rovoSlashPrompt builds /manage-request-type, /manage-queue, and /manage-sl
   };
   const portal = rovoSlashPrompt('portal', run);
   assert.match(portal, /^\/manage-request-type /);
-  assert.match(portal, /customfield_10501/);
-  assert.match(portal, /customfield_10502/);
+  assert.match(portal, /service desk ID 42, request type ID 118/);
+  assert.match(portal, /customfield_10501.*required/);
+  assert.match(portal, /customfield_10502.*required/);
+  assert.match(portal, /customfield_10503.*optional/);
+  assert.match(portal, /Description \(description\)/);
+  assert.match(portal, /Attachment \(attachment\)/);
   assert.match(portal, /do not add Site Coordinates/);
 
   const queues = rovoSlashPrompt('queues', run);

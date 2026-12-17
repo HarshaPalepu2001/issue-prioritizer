@@ -282,10 +282,13 @@ async function ensureField(run, ctx, field) {
     const mine = listOf(found).find((item) => sameName(item.name, field.name) && ours(run, item));
     if (mine) {
       record.id = mine.id;
+      const customType = mine.schema?.custom;
+      record.type = customType?.endsWith(':textarea') ? 'paragraph' : (customType?.endsWith(':textfield') ? 'text' : field.type);
     } else {
       const { type, searcherKey } = FIELD_TYPES[field.type];
       const created = await call(ctx, 'POST', '/rest/api/3/field', { name: field.name, description: described(run, field.about), type, searcherKey }, `Adding ${field.name}`);
       record.id = created.id;
+      record.type = field.type;
     }
     await ctx.checkpoint(run);
   }

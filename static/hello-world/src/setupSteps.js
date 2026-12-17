@@ -138,11 +138,21 @@ export function rovoSlashPrompt(id, run) {
   const item = (run?.readiness || []).find((entry) => entry.id === id);
 
   if (id === 'portal') {
+    const desk = run?.ids?.serviceDeskId;
+    const type = run?.ids?.requestTypeId;
+    const target = desk && type ? `service desk ID ${desk}, request type ID ${type} ("Book a field visit")` : 'the existing request type "Book a field visit"';
     const siteAddr = fields.siteAddress?.id || 'Site Address';
     const visitType = fields.visitType?.id || 'Visit Type';
-    return `/manage-request-type In Jira Service Management project ${key} (${name}), update the existing request type "Book a field visit":
+    const prefDate = fields.preferredVisitDate?.id || 'Preferred Visit Date';
+    return `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target}:
 1. Add it to a visible portal group (such as General) so it appears on the customer portal.
-2. Add ONLY "Site Address" (id: ${siteAddr}) and "Visit Type" (id: ${visitType}) to its visible portal Request form (do not add Site Coordinates, Visit Region, or Preferred Visit Date).`;
+2. Configure its visible portal Request form with ONLY these fields (do not add Site Coordinates or Visit Region):
+- Summary (summary) — required
+- Site Address (${siteAddr}) — required
+- Visit Type (${visitType}) — required
+- Preferred Visit Date (${prefDate}) — optional
+- Description (description) — optional
+- Attachment (attachment) — optional`;
   }
 
   if (id === 'queues') {
