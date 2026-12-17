@@ -107,5 +107,6 @@ select.sw-input { cursor: pointer; }
 
 /* Readiness checks under the last step. */
 .sw-checks { list-style: none; margin: 8px 0 0; padding: 0; }
-.sw-check { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; }
+.sw-box.sw-checks { margin-top: 10px; padding: 14px 20px; }
+.sw-check { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; }
 .sw-check .sw-hint { margin-top: 0; }
