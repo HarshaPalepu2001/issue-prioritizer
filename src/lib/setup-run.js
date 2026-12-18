@@ -269,6 +269,12 @@ async function stepProject(run, ctx) {
     if (!run.ids.serviceDeskId) throw new StepError('Jira made the space but not its service desk yet. Retry in a moment.');
     await ctx.checkpoint(run);
   }
+
+  if (run.adminAccountId && !run.progress?.adminRolesAdded) {
+    await ensureRoleMembers(run, ctx, ['Administrators', AGENT_ROLE], [run.adminAccountId], 'Giving you access to the space');
+    run.progress = { ...run.progress, adminRolesAdded: true };
+    await ctx.checkpoint(run);
+  }
   return true;
 }
 
@@ -710,18 +716,30 @@ async function stepRequestType(run, ctx) {
   return true;
 }
 
-async function stepPeople(run, ctx) {
+async function ensureRoleMembers(run, ctx, roleNames, accountIds, what) {
+  const users = [...new Set((accountIds || []).filter(Boolean))];
+  if (!users.length) return {};
   const pid = run.ids.projectId;
   const roles = await call(ctx, 'GET', `/rest/api/3/project/${enc(pid)}/role`, undefined, 'Reading the space\'s roles');
-  const url = Object.entries(roles || {}).find(([name]) => sameName(name, AGENT_ROLE))?.[1];
-  const roleId = url ? String(url).split('/').pop() : null;
-  if (!roleId) throw new StepError(`The space has no "${AGENT_ROLE}" role, so your people can't be made assignable.`);
-  const path = `/rest/api/3/project/${enc(pid)}/role/${enc(roleId)}`;
-  const role = await call(ctx, 'GET', path, undefined, 'Reading the team');
-  const have = new Set((role.actors || []).map((actor) => actor.actorUser?.accountId).filter(Boolean));
-  const missing = run.inputs.people.filter((accountId) => !have.has(accountId));
-  if (missing.length) await call(ctx, 'POST', path, { user: missing }, 'Adding your people to the team');
-  run.ids.agentRoleId = roleId;
+  const found = {};
+  for (const roleName of roleNames) {
+    const url = Object.entries(roles || {}).find(([name]) => sameName(name, roleName))?.[1];
+    const roleId = url ? String(url).split('/').pop() : null;
+    if (!roleId) continue;
+    const path = `/rest/api/3/project/${enc(pid)}/role/${enc(roleId)}`;
+    const role = await call(ctx, 'GET', path, undefined, 'Reading the team');
+    const have = new Set((role.actors || []).map((actor) => actor.actorUser?.accountId).filter(Boolean));
+    const missing = users.filter((accountId) => !have.has(accountId));
+    if (missing.length) await call(ctx, 'POST', path, { user: missing }, what);
+    found[roleName] = roleId;
+  }
+  return found;
+}
+
+async function stepPeople(run, ctx) {
+  const found = await ensureRoleMembers(run, ctx, [AGENT_ROLE], run.inputs.people, 'Adding your people to the team');
+  if (!found[AGENT_ROLE]) throw new StepError(`The space has no "${AGENT_ROLE}" role, so your people can't be made assignable.`);
+  run.ids.agentRoleId = found[AGENT_ROLE];
   return true;
 }
 

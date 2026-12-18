@@ -64,12 +64,11 @@ function fakeServer() {
           item('fields', 'Fields'), item('screens', 'Screens and tabs'), item('workflow', 'Workflow and visit checks'), item('form', 'On-site checklist'),
           item('portal', 'Request type on the portal', '"Book a field visit" is not on the customer portal; the portal form doesn\'t ask for Site Address and Visit Type.'),
           item('people', 'Assignable technicians'),
-          item('queues', 'Queues', 'Missing queues: All field visits, Unassigned visits, Waiting to start trip, Technicians en route, Technicians on site, Awaiting feedback call, Audit exceptions, SLA breached.'),
           item('slas', 'SLAs', 'SLAs not as Field Trip needs: Time to dispatch (missing), Time to start trip (missing), Time to arrive on site (missing), Time to resolution (set differently), Time to collect feedback (missing), On-site time (missing).'),
           item('app', 'Field Trip panel and technician app'), item('dispatcher', 'Rovo Dispatcher'),
           item('auditor', 'Field Visit Auditor', 'Not added to Field Trip yet.')
         ];
-        run = { ...run, readiness, failed: { step, message: 'Not ready yet: 4 of 11 checks need work.' } };
+        run = { ...run, readiness, failed: { step, message: 'Not ready yet: 3 of 10 checks need work.' } };
         return run;
       }
       if (failOnce === step) {

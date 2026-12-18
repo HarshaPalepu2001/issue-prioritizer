@@ -226,14 +226,34 @@ test('runSetupStep: the readiness check gets the page\'s Rovo answer and this si
 const GONE = { 'GET /rest/api/3/project/10004': { status: 404, body: { errorMessages: ["No project could be found with id '10004'."] } } };
 const SETTINGS = (ids) => ({ version: 1, timeZone: 'Asia/Kolkata', spaces: Object.fromEntries(ids.map((id) => [id, MGTECHDEMO.spaces['11924'] && { ...MGTECHDEMO.spaces['11924'], id }])) });
 
-test('a deleted space: its unfinished run is over, so a new setup can start', async () => {
+test('a deleted space: both unfinished and finished runs clear from getSetupState', async () => {
   const store = memoryStore();
   const { h } = handlers({ store, jira: GONE });
   await store.set('setup:latest', 'old');
   await store.set('setup:run:old', { runId: 'old', inputs: INPUTS, done: ['check', 'project'], failed: null, warnings: [], ids: { projectId: '10004' } });
   assert.equal((await h.getSetupState({})).run, null);
+  const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'];
+  await store.set('setup:run:old', { runId: 'old', inputs: INPUTS, done, failed: null, warnings: [], ids: { projectId: '10004' } });
+  assert.equal((await h.getSetupState({})).run, null);
   const started = await h.startSetup(INPUTS, { accountId: 'lead-1' });
   assert.equal(started.runId, 'run-1');
+});
+
+test('checkSpaceKey explains when a key is still held in Jira trash', async () => {
+  const { h } = handlers({
+    jira: {
+      'GET /rest/api/3/projectvalidate/key': { status: 200, body: { errors: { projectKey: "Project 'Offsite Visit' uses this project key." } } },
+      'GET /rest/api/3/project/search': (_, path) => (
+        path.includes('status=deleted')
+          ? { status: 200, body: { values: [{ id: '10143', key: 'OV', name: 'Offsite Visit' }] } }
+          : { status: 200, body: { values: [] } }
+      )
+    }
+  });
+  const res = await h.checkSpaceKey({ key: 'OV' }, {});
+  assert.equal(res.free, false);
+  assert.match(res.message, /in Jira's trash/);
+  assert.match(res.message, /Permanently delete/);
 });
 
 test('an unfinished run whose space still exists must be continued first', async () => {
@@ -335,7 +355,7 @@ test('diagnoseDesk (temporary): a refused call is reported, and the app\'s read 
   assert.equal(out.slas.asAdmin.status, 200);
 });
 
-test('getSetupGuide is for admins only, handles missing runs, and builds site-specific JQL and SLA sync', async () => {
+test('getSetupGuide is for admins only, handles missing runs, and syncs SLAs without queues', async () => {
   const nonAdmin = handlers({ admin: false });
   await refusal(nonAdmin.h.getSetupGuide({}, {}), new RegExp(NOT_ADMIN));
 
@@ -379,9 +399,8 @@ test('getSetupGuide is for admins only, handles missing runs, and builds site-sp
   assert.equal(guide.syncedSlas, true);
   assert.deepEqual(guide.slas.detectedExisting, ['Time to resolution']);
   assert.equal(guide.slas.toAdd.length, 5);
-  const auditQueue = guide.queues.toAdd.find((q) => q.name === 'Audit exceptions');
-  assert.match(auditQueue.jql, /cf\[301\] IS NOT EMPTY/);
-  assert.match(auditQueue.jql, /cf\[302\] > 50/);
+  assert.equal(guide.queues, undefined);
+  assert.equal(guide.portal.requiredFields.length, 5);
   assert.equal((await store.get('settings:spaces')).spaces['10100'].slaFields[0].id, 'customfield_501');
 });
 

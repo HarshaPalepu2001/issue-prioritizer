@@ -1,6 +1,6 @@
 // Set up's last step: read back the whole space and say, item by item,
 // whether it works. Core automated items must pass before setup finishes;
-// optional JSM UI items (portal group/form, queues, SLAs — which Jira Cloud
+// optional JSM UI items (portal group/form and SLAs — which Jira Cloud
 // gives no public REST API to create) are reported without blocking setup.
 //
 // Reads only, through Atlassian's documented REST API; writes nothing. Each
@@ -9,7 +9,7 @@
 //
 // No Forge imports.
 
-import { ASSIGNEE_LOCKED_STATUSES, CHECKLIST_FORM, TEMPLATE_FIELDS, TEMPLATE_QUEUES, TEMPLATE_SCREENS, TEMPLATE_SLAS, TEMPLATE_TRANSITIONS } from './fv-template.js';
+import { ASSIGNEE_LOCKED_STATUSES, CHECKLIST_FORM, REQUEST_TYPE, TEMPLATE_FIELDS, TEMPLATE_SCREENS, TEMPLATE_SLAS, TEMPLATE_TRANSITIONS } from './fv-template.js';
 import { ASSIGN_LOCK_PROPERTY, formsRoute, jiraText, validatorRuleKey } from './setup-run.js';
 import { checkSettings } from './settings-check.js';
 
@@ -22,7 +22,6 @@ export const READINESS_ITEMS = [
   { id: 'form', label: 'On-site checklist' },
   { id: 'portal', label: 'Request type on the portal', optional: true },
   { id: 'people', label: 'Assignable technicians' },
-  { id: 'queues', label: 'Queues', optional: true },
   { id: 'slas', label: 'SLAs', optional: true },
   { id: 'app', label: 'Field Trip panel and technician app' },
   { id: 'dispatcher', label: 'Rovo Dispatcher' }
@@ -136,9 +135,15 @@ const CHECKS = {
   },
 
   async portal(run, ctx) {
-    const { serviceDeskId: desk, requestTypeId: type } = run.ids;
-    if (!type) throw new NotReady('The space has no request type for visits.');
+    const { serviceDeskId: desk } = run.ids;
+    let type = run.ids.requestTypeId;
     const headers = { 'X-ExperimentalApi': 'opt-in' };
+    if (!type && desk) {
+      const listed = await read(ctx, `/rest/servicedeskapi/servicedesk/${enc(desk)}/requesttype?searchQuery=${enc(REQUEST_TYPE.name)}&includeHiddenRequestTypesInSearch=true&limit=50`, 'the request types', headers);
+      const found = listOf(listed).find((item) => sameName(item.name, REQUEST_TYPE.name));
+      if (found) type = String(found.id);
+    }
+    if (!type) throw new NotReady('The space has no request type for visits.');
     const base = `/rest/servicedeskapi/servicedesk/${enc(desk)}/requesttype/${enc(type)}`;
     const [requestType, form] = await Promise.all([read(ctx, base, 'the request type', headers), read(ctx, `${base}/field`, "the request type's fields", headers)]);
     const problems = [];
@@ -154,12 +159,13 @@ const CHECKS = {
     ];
     const unasked = wanted.filter((item) => !asked.has(item.id)).map((item) => item.label);
     if (unasked.length) problems.push(`the portal form doesn't ask for ${unasked.join(', ')}`);
+    if (problems.length) throw new NotReady(`${problems.join('; ')}.`.replace(/^./, (c) => c.toUpperCase()));
     const unrequired = wanted
       .filter((item) => item.mustRequire && asked.has(item.id))
       .filter((item) => portalFields.find((field) => field.fieldId === item.id)?.required === false)
       .map((item) => item.label);
-    if (unrequired.length) problems.push(`${unrequired.join(' and ')} must be required on the portal form`);
-    if (problems.length) throw new NotReady(`${problems.join('; ')}.`.replace(/^./, (c) => c.toUpperCase()));
+    if (unrequired.length) return `Tip: Mark ${unrequired.join(' and ')} as Required under Space settings → Request types → Save changes.`;
+    return null;
   },
 
   async people(run, ctx) {
@@ -167,12 +173,6 @@ const CHECKS = {
       read(ctx, `/rest/api/3/user/assignable/search?project=${enc(run.inputs.key)}&accountId=${enc(accountId)}`, 'who can be assigned')));
     const absent = run.inputs.people.filter((accountId, index) => !listOf(answers[index]).some((user) => user.accountId === accountId));
     if (absent.length) throw new NotReady(`${absent.length} of your ${run.inputs.people.length} people can't be assigned visits.`);
-  },
-
-  async queues(run, ctx) {
-    const queues = listOf(await read(ctx, `/rest/servicedeskapi/servicedesk/${enc(run.ids.serviceDeskId)}/queue?limit=50`, "the space's queues"));
-    const absent = TEMPLATE_QUEUES.filter((name) => !queues.some((queue) => sameName(queue.name, name)));
-    if (absent.length) throw new NotReady(missing('queues', absent));
   },
 
   // Public field search finds JSM SLA custom fields (com.atlassian.servicedesk:sd-sla-field).
@@ -208,8 +208,8 @@ const CHECKS = {
 export async function checkReadiness(run, ctx) {
   return Promise.all(READINESS_ITEMS.map(async ({ id, label, optional = false }) => {
     try {
-      await CHECKS[id](run, ctx);
-      return { id, label, optional, ok: true, detail: null };
+      const note = await CHECKS[id](run, ctx);
+      return { id, label, optional, ok: true, detail: typeof note === 'string' ? note : null };
     } catch (error) {
       if (isConsentError(error)) throw error;
       const detail = error instanceof NotReady

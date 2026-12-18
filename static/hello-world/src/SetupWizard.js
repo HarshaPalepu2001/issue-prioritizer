@@ -300,7 +300,7 @@ function Preview({ onBack, onNext }) {
         </div>
         <div className="sw-get">
           <h4>Add by hand later</h4>
-          <p>SLAs and queues: Jira has no way for an app to create them. The instructions show how (about 5 minutes).</p>
+          <p>Request type portal form and SLAs: Jira has no way for an app to configure them automatically. Follow the setup links afterwards to finish them.</p>
         </div>
       </section>
 
@@ -486,6 +486,7 @@ function SpaceForm({ api, state, inputs, setInputs, onBack, onCreate, sending, s
             maxLength={10}
             onChange={(event) => {
               setKeyEdited(true);
+              setKeyCheck(null);
               set({ key: event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''), keyEdited: true });
             }}
             onBlur={() => checkKey(inputs.key)}
@@ -661,11 +662,12 @@ function Ready({ api, nav, run, technicianUrl, onDone, onRecheck, rechecking, re
   const coreItems = (run.readiness || []).filter((item) => !item.optional);
   const optionalItems = (run.readiness || []).filter((item) => item.optional);
   const optionalPending = optionalItems.filter((item) => !item.ok);
+  const optionalWatch = optionalItems.some((item) => !item.ok || Boolean(item.detail));
   const siteAddrId = run.ids?.fields?.siteAddress?.id;
   const visitTypeId = run.ids?.fields?.visitType?.id;
   const lastAutoCheck = useRef(0);
   useEffect(() => {
-    if (!onRecheck || optionalPending.length === 0) return undefined;
+    if (!onRecheck || !optionalWatch) return undefined;
     const maybeRecheck = () => {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
       if (rechecking || Date.now() - lastAutoCheck.current < 5000) return;
@@ -678,10 +680,9 @@ function Ready({ api, nav, run, technicianUrl, onDone, onRecheck, rechecking, re
       document.removeEventListener('visibilitychange', maybeRecheck);
       window.removeEventListener('focus', maybeRecheck);
     };
-  }, [onRecheck, optionalPending.length, rechecking]);
+  }, [onRecheck, optionalWatch, rechecking]);
   const jiraSettingsLinks = {
     portal: { path: `/jira/servicedesk/projects/${key}/settings/request-types`, text: 'Open Request types', slash: '/manage-request-type' },
-    queues: { path: `/jira/servicedesk/projects/${key}/queues`, text: 'Open Queues', slash: '/manage-queue' },
     slas: { path: `/jira/servicedesk/projects/${key}/settings/sla`, text: 'Open SLAs', slash: '/manage-sla' }
   };
   const creationWarnings = (run.warnings || []).filter((warning) => !/Add Site Address and Visit Type/.test(warning));
@@ -757,18 +758,41 @@ function Ready({ api, nav, run, technicianUrl, onDone, onRecheck, rechecking, re
           <ul className="sw-box sw-checks">
             {optionalItems.map((item) => {
               const link = jiraSettingsLinks[item.id];
+              const isPortal = item.id === 'portal';
+              const detail = item.detail || '';
+              const needsPortalCreate = isPortal && /no request type/i.test(detail);
+              const needsPortalGroup = isPortal && (!detail || /not on the customer portal/i.test(detail));
+              const needsPortalFields = isPortal && (!detail || /portal form doesn't ask/i.test(detail));
+              const slashPrompt = !isPortal && link ? rovoSlashPrompt(item.id, run) : '';
               const state = item.ok ? 'done' : 'waiting';
               return (
                 <li key={item.id} className={`sw-check ${state}`}>
                   <StepIcon state={state} />
                   <div>
                     <div className="sw-step-label">{item.label}</div>
-                    {!item.ok && item.detail && <div className="sw-hint">{item.detail}</div>}
-                    {!item.ok && link && (
+                    {item.detail && <div className="sw-hint">{item.detail}</div>}
+                    {link && (!item.ok || item.detail) && (
                       <div className="sw-card-actions">
-                        <button type="button" className="link" onClick={() => runInDefaultRovo(rovoSlashPrompt(item.id, run))}>
-                          Run {link.slash} in Rovo
-                        </button>
+                        {!item.ok && needsPortalCreate && (
+                          <button type="button" className="link" onClick={() => runInDefaultRovo(rovoSlashPrompt('portal-create', run))}>
+                            Create request type (Rovo)
+                          </button>
+                        )}
+                        {!item.ok && needsPortalGroup && (
+                          <button type="button" className="link" onClick={() => runInDefaultRovo(rovoSlashPrompt('portal-group', run))}>
+                            Add to portal group (Rovo)
+                          </button>
+                        )}
+                        {!item.ok && needsPortalFields && (
+                          <button type="button" className="link" onClick={() => runInDefaultRovo(rovoSlashPrompt('portal-fields', run))}>
+                            Add form fields (Rovo)
+                          </button>
+                        )}
+                        {!item.ok && slashPrompt && (
+                          <button type="button" className="link" onClick={() => runInDefaultRovo(slashPrompt)}>
+                            Run {link.slash} in Rovo
+                          </button>
+                        )}
                         <button type="button" className="link" onClick={() => nav.open(link.path)}>{link.text}</button>
                       </div>
                     )}

@@ -16,7 +16,7 @@ import {
   validatorRuleKey,
   workflowPayload
 } from '../src/lib/setup-run.js';
-import { TEMPLATE_FIELDS, TEMPLATE_QUEUES, TEMPLATE_SCREENS, TEMPLATE_SLAS, TEMPLATE_STATUSES } from '../src/lib/fv-template.js';
+import { TEMPLATE_FIELDS, TEMPLATE_SCREENS, TEMPLATE_SLAS, TEMPLATE_STATUSES } from '../src/lib/fv-template.js';
 import { SLA_FIELD_TYPE } from '../src/lib/setup-readiness.js';
 import { checkSettings, withSpace } from '../src/lib/settings-check.js';
 
@@ -58,6 +58,7 @@ function fakeJira(options = {}) {
     forms: [],
     formDesigns: [],
     requestTypes: [],
+    adminActors: [],
     roleActors: [],
     // What the readiness check reads (a new basic service space's own).
     portalGroups: {},
@@ -113,6 +114,7 @@ function fakeJira(options = {}) {
     if (method === 'GET' && p === '/rest/api/3/issuetype/project') return [{ id: '10001', name: 'Task', subtask: false, hierarchyLevel: 0 }, { id: '10002', subtask: true, hierarchyLevel: -1 }];
     if (method === 'GET' && p === '/rest/servicedeskapi/servicedesk') return { values: state.project ? [{ id: '7', projectId: '10100' }] : [], isLastPage: true };
     if (method === 'GET' && p === '/rest/api/3/field/search') {
+      if (state.refuseRead === 'slas' && q('type') === 'custom') return { status: 403, body: { errorMessage: 'Missing permission to search SLA fields.' } };
       const ids = url.searchParams.getAll('id');
       return { values: ids.length ? state.fields.filter((field) => ids.includes(field.id)) : match(state.fields, q('query')) };
     }
@@ -307,6 +309,11 @@ function fakeJira(options = {}) {
     if (method === 'GET' && p === '/rest/api/3/project/10100/role') {
       return { Administrators: 'https://jira.test/rest/api/3/project/10100/role/10002', 'Service Desk Team': 'https://jira.test/rest/api/3/project/10100/role/10003' };
     }
+    if (p === '/rest/api/3/project/10100/role/10002') {
+      if (method === 'GET') return { actors: state.adminActors.map((accountId) => ({ actorUser: { accountId } })) };
+      for (const accountId of body.user) if (!state.adminActors.includes(accountId)) state.adminActors.push(accountId);
+      return {};
+    }
     if (p === '/rest/api/3/project/10100/role/10003') {
       if (method === 'GET') return { actors: state.roleActors.map((accountId) => ({ actorUser: { accountId } })) };
       for (const accountId of body.user) if (!state.roleActors.includes(accountId)) state.roleActors.push(accountId);
@@ -378,6 +385,7 @@ test('a clean run makes every object once and saves a settings entry that passes
   assert.equal(run.ids.statuses.open, '1');
   assert.equal(run.ids.statuses.inProgress, '3');
   assert.deepEqual(fake.state.roleActors, ['lead-1', 'tech-2']);
+  assert.deepEqual(fake.state.adminActors, ['lead-1']);
   assert.equal(String(fake.state.schemeProject), run.ids.workflowSchemeId);
   assert.equal(fake.state.itssProject, run.ids.issueTypeScreenSchemeId);
 
@@ -388,6 +396,16 @@ test('a clean run makes every object once and saves a settings entry that passes
   assert.equal(saved[0].entry.country, 'in');
   assert.equal(saved[0].entry.visit.trips.start.transitionId, '21');
   assert.match(run.warnings.join(' '), /portal form/);
+});
+
+test('admin not listed in people still gets project admin and agent role access right after space creation', async () => {
+  const fake = fakeJira();
+  const { ctx } = context(fake);
+  const run = newRun({ runId: 'run-admin', inputs: { ...INPUTS, people: ['tech-2'] }, adminAccountId: 'admin-9', now: Date.UTC(2026, 11, 14) });
+  const { failures } = await runToEnd(run, ctx);
+  assert.deepEqual(failures, []);
+  assert.deepEqual(fake.state.adminActors, ['admin-9']);
+  assert.deepEqual(fake.state.roleActors, ['admin-9', 'tech-2']);
 });
 
 test('every new field keeps its global context and gets one context for the new space (CHANGE-3019)', async () => {
@@ -613,21 +631,21 @@ async function checked(prepare = () => {}, extra = {}) {
 
 const failing = (items) => Object.values(items).filter((item) => !item.ok).map((item) => item.id);
 
-test('readiness: a fresh space finishes setup even while optional portal, queues, and SLAs are unconfigured', async () => {
+test('readiness: a fresh space finishes setup even while optional portal and SLAs are unconfigured', async () => {
   const { run, items, reads, madeNothing } = await checked();
   assert.equal(nextStep(run), null);
   assert.equal(run.failed, null);
-  assert.deepEqual(failing(items), ['portal', 'queues', 'slas']);
-  for (const id of ['portal', 'queues', 'slas']) assert.equal(items[id].optional, true, id);
+  assert.deepEqual(failing(items), ['portal', 'slas']);
+  for (const id of ['portal', 'slas']) assert.equal(items[id].optional, true, id);
+  assert.equal(items.queues, undefined);
   for (const id of ['fields', 'screens', 'workflow', 'form', 'people', 'app', 'dispatcher']) assert.equal(items[id].ok, true, id);
   assert.match(items.portal.detail, /not on the customer portal; the portal form doesn't ask for Site Address, Visit Type, Preferred Visit Date, Description, Attachment/);
-  assert.match(items.queues.detail, /Missing queues: All field visits, Unassigned visits, Waiting to start trip/);
   assert.match(items.slas.detail, /Missing SLA fields: Time to dispatch, Time to start trip/);
   assert.ok(madeNothing, 'the check only reads');
   assert.ok(reads < 40, `${reads} Jira reads`);
 });
 
-test('readiness: with the portal, queues and SLA fields in place, all 10 checks pass', async () => {
+test('readiness: with the portal and SLA fields in place, all 9 checks pass', async () => {
   const { run, items } = await checked((fake, run) => {
     fake.state.portalGroups[run.ids.requestTypeId] = ['1'];
     fake.state.portalFields[run.ids.requestTypeId] = [
@@ -638,7 +656,6 @@ test('readiness: with the portal, queues and SLA fields in place, all 10 checks 
       'description',
       'attachment'
     ];
-    fake.state.queues = [...TEMPLATE_QUEUES];
     for (const [index, sla] of TEMPLATE_SLAS.entries()) {
       fake.state.fields.push({ id: `customfield_sla_${index}`, name: sla.name, schema: { custom: SLA_FIELD_TYPE } });
     }
@@ -647,7 +664,17 @@ test('readiness: with the portal, queues and SLA fields in place, all 10 checks 
   assert.deepEqual(failing(items), []);
 });
 
-test('readiness: optional Site Address or Visit Type on the portal form is flagged', async () => {
+test('readiness: portal check finds Book a field visit by search if requestTypeId was missing', async () => {
+  const { items } = await checked((fake, run) => {
+    const typeId = run.ids.requestTypeId;
+    run.ids.requestTypeId = undefined;
+    fake.state.portalGroups[typeId] = ['1'];
+    fake.state.portalFields[typeId] = ['summary', run.ids.fields.siteAddress.id, run.ids.fields.visitType.id, run.ids.fields.preferredVisitDate.id, 'description', 'attachment'];
+  });
+  assert.equal(items.portal.ok, true);
+});
+
+test('readiness: optional Site Address or Visit Type passes portal check with a manual Required tip', async () => {
   const { items } = await checked((fake, run) => {
     fake.state.portalGroups[run.ids.requestTypeId] = ['1'];
     fake.state.portalFields[run.ids.requestTypeId] = [
@@ -659,8 +686,8 @@ test('readiness: optional Site Address or Visit Type on the portal form is flagg
       { fieldId: 'attachment', required: false }
     ];
   });
-  assert.equal(items.portal.ok, false);
-  assert.match(items.portal.detail, /Site Address and Visit Type must be required on the portal form/);
+  assert.equal(items.portal.ok, true);
+  assert.match(items.portal.detail, /Tip: Mark Site Address and Visit Type as Required/);
 });
 
 test('readiness: something changed after Set up is named', async () => {
@@ -689,8 +716,8 @@ test('readiness: without this space in the settings, or with Rovo off, it is not
 });
 
 test('readiness: a Jira refusal fails only its own item, with Jira\'s words', async () => {
-  const { items } = await checked((fake) => { fake.state.refuseRead = 'queues'; });
-  assert.equal(items.queues.detail, "Couldn't read the space's queues: You are not an agent of this service space.");
+  const { items } = await checked((fake) => { fake.state.refuseRead = 'slas'; });
+  assert.equal(items.slas.detail, "Couldn't read the SLA fields: Missing permission to search SLA fields.");
   assert.equal(items.fields.ok, true);
   assert.equal(items.workflow.ok, true);
 });

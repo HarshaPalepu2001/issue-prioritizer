@@ -106,11 +106,15 @@ test('the fake preview server is only in the dev server, never in the build Jira
   assert.doesNotMatch(manager, /setupPreview/);
 });
 
-test('rovoSlashPrompt builds /manage-request-type, /manage-queue, and /manage-sla prompts from the run', () => {
+test('rovoSlashPrompt builds /manage-request-type and /manage-sla prompts from the run (queues excluded)', () => {
   const wizard = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
   assert.doesNotMatch(wizard, /Guide me with Rovo/);
   assert.doesNotMatch(wizard, /Run \{nextSlash\} in Rovo/);
+  assert.doesNotMatch(wizard, /Open Queues|\/manage-queue/);
   assert.match(wizard, /Re-check Jira setup/);
+  assert.match(wizard, /Create request type \(Rovo\)/);
+  assert.match(wizard, /Add to portal group \(Rovo\)/);
+  assert.match(wizard, /Add form fields \(Rovo\)/);
   assert.match(wizard, /Run \{link\.slash\} in Rovo/);
 
   const run = {
@@ -127,7 +131,7 @@ test('rovoSlashPrompt builds /manage-request-type, /manage-queue, and /manage-sl
       }
     },
     readiness: [
-      { id: 'portal', ok: false, optional: true, detail: '"Book a field visit" is not on the customer portal' },
+      { id: 'portal', ok: false, optional: true, detail: '"Book a field visit" is not on the customer portal; the portal form doesn\'t ask for Site Address, Visit Type.' },
       { id: 'queues', ok: false, optional: true, detail: 'Missing queues: All field visits, Audit exceptions, SLA breached.' },
       { id: 'slas', ok: false, optional: true, detail: 'Missing SLA fields: Time to dispatch, On-site time. Add them in Space settings → SLAs if you want SLA timers.' }
     ]
@@ -142,12 +146,41 @@ test('rovoSlashPrompt builds /manage-request-type, /manage-queue, and /manage-sl
   assert.match(portal, /Attachment \(attachment\)/);
   assert.match(portal, /do not add Site Coordinates/);
 
-  const queues = rovoSlashPrompt('queues', run);
-  assert.match(queues, /^\/manage-queue /);
-  assert.match(queues, /All field visits: project = FV4/);
-  assert.match(queues, /cf\[10510\] IS NOT EMPTY/);
-  assert.match(queues, /"Time to resolution" = breached\(\)/);
-  assert.doesNotMatch(queues, /Technicians en route/);
+  const fieldsOnly = rovoSlashPrompt('portal', {
+    ...run,
+    readiness: [
+      { id: 'portal', ok: false, optional: true, detail: "The portal form doesn't ask for Site Address, Visit Type, Preferred Visit Date, Description, Attachment." }
+    ]
+  });
+  assert.doesNotMatch(fieldsOnly, /visible portal group/i);
+  assert.doesNotMatch(fieldsOnly, /Summary \(summary\)/);
+  assert.match(fieldsOnly, /only update its fields/i);
+  assert.match(fieldsOnly, /customfield_10501/);
+
+  const reqOnly = rovoSlashPrompt('portal', {
+    ...run,
+    readiness: [
+      { id: 'portal', ok: false, optional: true, detail: 'Site Address and Visit Type must be required on the portal form.' }
+    ]
+  });
+  assert.equal(reqOnly, '');
+
+  const groupOnly = rovoSlashPrompt('portal-group', run);
+  assert.match(groupOnly, /^\/manage-request-type /);
+  assert.match(groupOnly, /visible portal group/i);
+  assert.doesNotMatch(groupOnly, /customfield_10501/);
+
+  const addFields = rovoSlashPrompt('portal-fields', run);
+  assert.match(addFields, /^\/manage-request-type /);
+  assert.match(addFields, /customfield_10501/);
+  assert.doesNotMatch(addFields, /Place it in a visible portal group/i);
+
+  const createPortal = rovoSlashPrompt('portal-create', run);
+  assert.match(createPortal, /^\/manage-request-type /);
+  assert.match(createPortal, /create a request type named "Book a field visit"/i);
+  assert.match(createPortal, /customfield_10501/);
+
+  assert.equal(rovoSlashPrompt('queues', run), '');
 
   const slas = rovoSlashPrompt('slas', run);
   assert.match(slas, /^\/manage-sla /);

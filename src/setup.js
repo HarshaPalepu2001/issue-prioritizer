@@ -191,9 +191,12 @@ export function createSetupHandlers(overrides = {}) {
         store.get(SETTINGS_KEY),
         deps.appUrl().catch(() => null)
       ]);
-      // A space deleted in Jira: its unfinished run is over, and the app stops running it.
-      const [settings, open] = await Promise.all([dropGoneSpaces(stored, gone), openRun(latest, gone)]);
-      const run = latest && !isFinished(latest) && !open ? null : latest;
+      // A space deleted in Jira: its run (unfinished or finished) is gone, and the app stops running it.
+      const [settings, latestGone] = await Promise.all([
+        dropGoneSpaces(stored, gone),
+        latest?.ids?.projectId ? gone(latest.ids.projectId) : false
+      ]);
+      const run = latestGone ? null : latest;
       const profile = me.status < 400 ? me.body : {};
       return {
         isAdmin: true,
@@ -224,7 +227,18 @@ export function createSetupHandlers(overrides = {}) {
       const answer = await userJira('GET', `/rest/api/3/projectvalidate/key?key=${encodeURIComponent(key)}`);
       if (answer.status >= 400) throw new SetupRefusal(`Checking the key: ${jiraText(answer.body) || answer.status}`, 502);
       const problem = jiraText(answer.body);
-      return problem ? { free: false, message: problem } : { free: true };
+      if (!problem) return { free: true };
+      for (const status of ['deleted', 'archived']) {
+        const search = await userJira('GET', `/rest/api/3/project/search?query=${encodeURIComponent(key)}&status=${status}&maxResults=10`);
+        const values = search.status < 400 ? (Array.isArray(search.body?.values) ? search.body.values : []) : [];
+        const clash = values.find((project) => project.key === key);
+        if (clash) {
+          const where = status === 'deleted' ? "in Jira's trash" : 'archived';
+          const action = status === 'deleted' ? 'Permanently delete it in Jira Settings → Spaces → Trash to reuse this key' : 'Pick another key';
+          return { free: false, message: `Key ${key} is still held by "${clash.name}" ${where}. ${action}, or pick another key.` };
+        }
+      }
+      return { free: false, message: problem };
     },
 
     async startSetup(payload, context = {}) {
@@ -352,6 +366,9 @@ export function createSetupHandlers(overrides = {}) {
       if (!run.ids?.projectId) {
         return { hasRun: false, message: `Setup for ${run.inputs?.name || 'your space'} has not created the Jira space yet. Continue setup under Apps → Field Trip.` };
       }
+      if (await goneChecker()(run.ids.projectId)) {
+        return { hasRun: false, message: `The space "${run.inputs?.name || run.inputs?.key}" was deleted in Jira. Set up a new space under Apps → Field Trip.` };
+      }
       const appAccount = await appJira('GET', '/rest/api/3/myself');
       const ctx = {
         jira: userJira,
@@ -386,6 +403,7 @@ export function createSetupHandlers(overrides = {}) {
       if (address.length > 255) throw new SetupRefusal('Use 255 characters or fewer.');
       const run = await latestRun();
       if (!isFinished(run)) throw new SetupRefusal('Finish setup first.', 409);
+      if (await goneChecker()(run.ids?.projectId)) throw new SetupRefusal('This Jira space was deleted. Set up a new space first.', 409);
       const { ids } = run;
       const visitType = ids.fields.visitType?.options || {};
       const siteAddressValue = ids.fields.siteAddress?.type === 'paragraph'

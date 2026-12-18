@@ -107,11 +107,6 @@ export function countryName(code, locale) {
 
 const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
-const cfClause = (fieldId, op) => {
-  const m = /^customfield_(\d+)$/.exec(String(fieldId || ''));
-  return m ? `cf[${m[1]}] ${op}` : null;
-};
-
 const SLA_SPECS = [
   { name: 'Time to dispatch', text: 'Start on Issue Created; Stop on statuses Assigned, Cancelled; Goal: 2h' },
   { name: 'Time to start trip', text: 'Start on status Assigned; Stop on statuses En Route, Cancelled; Goal: 1h' },
@@ -129,7 +124,7 @@ function extractMissing(detail, prefix, suffix = '') {
 
 /**
  * Prompts for Jira's default Rovo Chat slash skills (/manage-request-type,
- * /manage-queue, /manage-sla) prefilled with this space's exact ids and JQL.
+ * /manage-sla) prefilled with this space's exact ids and SLA definitions.
  */
 export function rovoSlashPrompt(id, run) {
   const key = run?.inputs?.key || 'FV';
@@ -137,17 +132,24 @@ export function rovoSlashPrompt(id, run) {
   const fields = run?.ids?.fields || {};
   const item = (run?.readiness || []).find((entry) => entry.id === id);
 
-  if (id === 'portal') {
+  const target = run?.ids?.serviceDeskId && run?.ids?.requestTypeId
+    ? `service desk ID ${run.ids.serviceDeskId}, request type ID ${run.ids.requestTypeId} ("Book a field visit")`
+    : 'the existing request type "Book a field visit"';
+  const siteAddr = fields.siteAddress?.id || 'Site Address';
+  const visitType = fields.visitType?.id || 'Visit Type';
+  const prefDate = fields.preferredVisitDate?.id || 'Preferred Visit Date';
+  const groupStep = 'Place it in a visible portal group (such as General) so it appears on the customer portal.';
+  const fieldsStep = `Add ONLY these fields to its visible portal Request form (keep Summary; do not add Site Coordinates or Visit Region):
+- Site Address (${siteAddr}) — required
+- Visit Type (${visitType}) — required
+- Preferred Visit Date (${prefDate}) — optional
+- Description (description) — optional
+- Attachment (attachment) — optional`;
+
+  if (id === 'portal-create') {
     const desk = run?.ids?.serviceDeskId;
-    const type = run?.ids?.requestTypeId;
-    const target = desk && type ? `service desk ID ${desk}, request type ID ${type} ("Book a field visit")` : 'the existing request type "Book a field visit"';
-    const siteAddr = fields.siteAddress?.id || 'Site Address';
-    const visitType = fields.visitType?.id || 'Visit Type';
-    const prefDate = fields.preferredVisitDate?.id || 'Preferred Visit Date';
-    return `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target}:
-1. Add it to a visible portal group (such as General) so it appears on the customer portal.
-2. Configure its visible portal Request form with ONLY these fields (do not add Site Coordinates or Visit Region):
-- Summary (summary) — required
+    const spacePart = desk ? `service desk ID ${desk} (project ${key}, ${name})` : `Jira Service Management project ${key} (${name})`;
+    return `/manage-request-type In ${spacePart}, create a request type named "Book a field visit" in a visible portal group (such as General), with description "Request a technician to visit your site.", and add ONLY these fields to its Request form (do not add Site Coordinates or Visit Region):
 - Site Address (${siteAddr}) — required
 - Visit Type (${visitType}) — required
 - Preferred Visit Date (${prefDate}) — optional
@@ -155,27 +157,28 @@ export function rovoSlashPrompt(id, run) {
 - Attachment (attachment) — optional`;
   }
 
-  if (id === 'queues') {
-    const auditParts = [
-      cfClause(fields.auditFlags?.id, 'IS NOT EMPTY'),
-      cfClause(fields.arrivalDistance?.id, '> 50')
-    ].filter(Boolean);
-    const auditJql = auditParts.length
-      ? `project = ${key} AND (${auditParts.join(' OR ')}) ORDER BY created DESC`
-      : `project = ${key} AND "Audit Flags" IS NOT EMPTY ORDER BY created DESC`;
-    const allQueues = [
-      { name: 'All field visits', jql: `project = ${key} ORDER BY created DESC` },
-      { name: 'Unassigned visits', jql: `project = ${key} AND status = "Open" AND assignee IS EMPTY ORDER BY created ASC` },
-      { name: 'Waiting to start trip', jql: `project = ${key} AND status = "Assigned" ORDER BY created ASC` },
-      { name: 'Technicians en route', jql: `project = ${key} AND status = "En Route" ORDER BY updated DESC` },
-      { name: 'Technicians on site', jql: `project = ${key} AND status = "In Progress" ORDER BY updated DESC` },
-      { name: 'Awaiting feedback call', jql: `project = ${key} AND status = "Visit Complete" ORDER BY updated ASC` },
-      { name: 'Audit exceptions', jql: auditJql },
-      { name: 'SLA breached', jql: `project = ${key} AND statusCategory != Done AND "Time to resolution" = breached() ORDER BY created ASC` }
-    ];
-    const missing = extractMissing(item?.detail, 'Missing queues: ');
-    const list = missing.length ? allQueues.filter((q) => missing.some((m) => sameName(m, q.name))) : allQueues;
-    return `/manage-queue In Jira Service Management project ${key} (${name}), create these queues:\n${list.map((q) => `- ${q.name}: ${q.jql}`).join('\n')}`;
+  if (id === 'portal-group') {
+    return `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target}:\n${groupStep}`;
+  }
+
+  if (id === 'portal-fields') {
+    return `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target} (only update its Request form fields, do not change portal groups):\n${fieldsStep}`;
+  }
+
+  if (id === 'portal') {
+    const detail = item?.detail || '';
+    const needsGroup = !detail || /not on the customer portal/i.test(detail);
+    const needsFields = !detail || /portal form doesn't ask/i.test(detail);
+    if (!needsGroup && !needsFields) return '';
+    const parts = [];
+    if (needsGroup) parts.push(groupStep);
+    if (needsFields) parts.push(fieldsStep);
+    const header = needsGroup && needsFields
+      ? `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target} (emit both updates now without waiting):`
+      : needsGroup
+        ? `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target}:`
+        : `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target} (it is already in a portal group — only update its fields):`;
+    return `${header}\n${parts.join('\n')}`;
   }
 
   if (id === 'slas') {
