@@ -91,6 +91,10 @@ modules:
   # actions below (src/rovo-actions.js), the same numbers the page shows; it
   # recommends and assigns only when the manager says yes, as the manager.
   # Design: docs/manager-screen-design.md.
+  # Field Trip Auditor: answers how a visit, technician, region or period
+  # happened, from Field Trip's read-only actions. It never changes a visit.
+  # Its instructions are readable on every visit (the Field Trip panel's "How
+  # the Auditor works"); scripts/sync-agent-prompts.mjs copies them there.
   rovo:agent:
     - key: field-trip-dispatcher
       name: Field Trip Dispatcher
@@ -114,6 +118,25 @@ modules:
         - assign-visit
         - get-visit-trail
         - get-period-summary
+    - key: field-trip-auditor
+      name: Field Trip Auditor
+      description: >-
+        Answers how each field visit happened: who went, when they were
+        assigned, started, arrived, completed, proved and closed, and what the
+        customer said. Read only.
+      icon: resource:rovo-prompts;dispatcher-icon.svg
+      prompt: resource:rovo-prompts;auditor-prompt.md
+      conversationStarters:
+        - What happened on FV-12?
+        - Can I trust FV-12?
+        - How did we do this week?
+        - What needs attention?
+      actions:
+        - get-visit-trail
+        - get-period-summary
+        - get-needs-attention
+        - get-visit-candidates
+        - get-technician-day
 
   # Field Trip's tools for other Rovo agents (Rovo Studio's Field Visit
   # Auditor): read-only. assign-visit stays with the Dispatcher.
@@ -356,8 +379,6 @@ permissions:
     #   adding the "Book a field visit" request type (granular only)
     - read:requesttype:jira-service-management
     - write:requesttype:jira-service-management
-    #   listing the space's queues (readiness check; Jira's "View queues")
-    - read:queue:jira-service-management
   external:
     fetch:
       backend:
@@ -375,8 +396,10 @@ permissions:
 
 app:
   # TODO before 5 Jan 2027: with rovo:mcp, Forge will require app.rovo (how
-  # Rovo and other AI agents find Field Trip's tools). Forge CLI 14.1 rejects
-  # it; after `npm install -g @forge/cli@latest`, uncomment:
+  # Rovo and other AI agents find Field Trip's tools). Forge CLI 14.x rejects
+  # it (`forge lint`: "app should NOT have additional property 'rovo'"). Forge
+  # CLI 16.1 accepts it, but needs Node 22.23.4+ or 24.22.1+ and a
+  # `forge login`. After upgrading both, uncomment:
   # rovo:
   #   tag: ftrip
   #   description: Field service visits in Jira - audit trails, period counts, who should take a visit

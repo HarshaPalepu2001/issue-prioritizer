@@ -52,3 +52,10 @@
 .rb-near-table td { padding: 3px 16px 3px 0; white-space: nowrap; }
 .rb-near-table tr.on td { background: var(--selected); }
 .rb-near-table .state-icon { width: 12px; height: 12px; vertical-align: -2px; }
+
+/* The Auditor under a visit: ask, and read the instructions it runs on */
+.rb-auditor { padding-top: 0; }
+.rb-how { margin-top: 8px; }
+.rb-how summary { cursor: pointer; color: var(--text-subtle); }
+.rb-prompt { white-space: pre-wrap; font: inherit; font-size: 12px; line-height: 16px; margin: 8px 0 0; max-height: 240px; overflow: auto; }
+.rb-hint { font-size: 12px; color: var(--text-subtlest); margin: 4px 0 0; }

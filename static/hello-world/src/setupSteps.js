@@ -8,7 +8,7 @@
 
 export const SETUP_STEPS = [
   { id: 'check', label: 'Checking permissions and the key' },
-  { id: 'project', label: 'Creating the space' },
+  { id: 'project', label: 'Creating the space and its Field Visit work type' },
   { id: 'fields', label: 'Adding fields' },
   { id: 'statuses', label: 'Adding statuses' },
   { id: 'screens', label: 'Building screens' },
@@ -17,7 +17,8 @@ export const SETUP_STEPS = [
   { id: 'requestType', label: 'Adding the request type' },
   { id: 'people', label: 'Adding your people' },
   { id: 'settings', label: 'Saving Field Trip settings' },
-  { id: 'ready', label: 'Checking that everything works' }
+  { id: 'ready', label: 'Checking that everything works' },
+  { id: 'finish', label: 'Finishing in Jira' }
 ];
 
 export const KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;

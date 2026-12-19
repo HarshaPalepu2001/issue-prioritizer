@@ -23,7 +23,12 @@ import { Avatar } from './App';
 import { SETUP_STEPS, checkInputs, countryName, isFinished, keyFromName, nextStep, stepRows } from './setupSteps';
 import './SetupWizard.css';
 
-const BRIDGE_API = { invoke, rovoEnabled: () => rovo.isEnabled() };
+const BRIDGE_API = {
+  invoke,
+  rovoEnabled: () => rovo.isEnabled(),
+  // Jira's own Rovo chat with a message ready (not one of Field Trip's agents).
+  openRovo: (prompt) => rovo.open({ type: 'default', prompt })
+};
 const BRIDGE_NAV = { open: (url) => router.open(url), navigate: (path) => router.navigate(path) };
 const SEARCH_DELAY_MS = 300;
 
@@ -187,17 +192,6 @@ function SettingsFile({ api, onImported }) {
 
 function Start({ api, state, onStart, onResume, onDiscard, onImported }) {
   const unfinished = state.run && !isFinished(state.run);
-  // Temporary diagnostic (remove before production): reads this space's queues and SLAs.
-  const [diagnosis, setDiagnosis] = useState('');
-  const diagnose = async () => {
-    setDiagnosis('Checking…');
-    try {
-      const answer = await api.invoke('diagnoseDesk', { key: 'FV' });
-      setDiagnosis(JSON.stringify(answer, null, 2));
-    } catch (caught) {
-      setDiagnosis(String(caught?.message || caught));
-    }
-  };
   return (
     <>
       <div className="sw-title">
@@ -226,11 +220,6 @@ function Start({ api, state, onStart, onResume, onDiscard, onImported }) {
       {state.configured && !unfinished && (
         <p className="sw-hint">Field Trip already runs a space on this site. This adds another.</p>
       )}
-      {/* Temporary diagnostic (remove before production). */}
-      <div className="sw-hint">
-        <button type="button" className="btn" onClick={diagnose}>Diagnostic: queues and SLAs</button>
-        {diagnosis && <pre>{diagnosis}</pre>}
-      </div>
       <SettingsFile api={api} onImported={onImported} />
     </>
   );
@@ -280,8 +269,8 @@ function Preview({ onBack, onNext }) {
           </ul>
         </div>
         <div className="sw-get">
-          <h4>Add by hand later</h4>
-          <p>SLAs and queues: Jira has no way for an app to create them. The instructions show how (about 5 minutes).</p>
+          <h4>Two things to do in Jira</h4>
+          <p>The portal group and form for Book a field visit, and the SLAs: Jira gives an app no way to make them. After setup, a list shows each step and checks it for you.</p>
         </div>
       </section>
 
@@ -531,18 +520,96 @@ function Readiness({ items }) {
   );
 }
 
-function Progress({ run, running, onRetry }) {
+// One Finish item's Rovo chat message (`rovo`: { skill, prompt }, written out by the
+// server from the template). Jira's own skill makes the change; the check afterwards
+// says whether it got it right. If chat does not open, or opens without the message,
+// the same text is here to copy.
+function RovoAsk({ api, rovo: ask }) {
+  const [shown, setShown] = useState(false);
+  const [note, setNote] = useState('');
+  const open = async () => {
+    try {
+      if (!api.openRovo) throw new Error('Rovo chat cannot be opened from here.');
+      await api.openRovo(ask.prompt);
+      setNote('Rovo chat is open. If the message is not in it, press Copy message and paste it in.');
+    } catch {
+      setShown(true);
+      setNote("Rovo chat didn't open. Copy the message and paste it into Rovo chat in Jira.");
+    }
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(ask.prompt);
+      setNote('Copied.');
+    } catch {
+      setShown(true);
+      setNote('Select the message below and copy it.');
+    }
+  };
+  return (
+    <div className="sw-rovo">
+      <div className="sw-rovo-actions">
+        <button type="button" className="btn" onClick={open}>Ask Rovo ({ask.skill})</button>
+        <button type="button" className="btn" onClick={copy}>Copy message</button>
+        <button type="button" className="btn" aria-expanded={shown} onClick={() => setShown((value) => !value)}>{shown ? 'Hide message' : 'Show message'}</button>
+      </div>
+      {note && <p className="sw-hint" role="status">{note}</p>}
+      {shown && <pre className="sw-prompt">{ask.prompt}</pre>}
+    </div>
+  );
+}
+
+// The Finish step: the two things Jira gives an app no way to do. Each item
+// lists what to do in Jira (written out by the server from the template) and
+// what the last check found; Check again reads Jira again.
+function FinishItems({ items, nav, api, onCheck, running }) {
+  return (
+    <ul className="sw-finish" aria-label="Finish in Jira">
+      {items.map((item) => (
+        <li key={item.id} className={`sw-finish-item ${item.ok ? 'done' : 'failed'}`}>
+          <StepIcon state={item.ok ? 'done' : 'failed'} />
+          <div>
+            <div className="sw-step-label">{item.label}</div>
+            {item.ok ? <div className="sw-hint">Done.</div> : (
+              <>
+                {item.detail && <div className="sw-step-error">{item.detail}</div>}
+                <ol className="sw-todo">
+                  {item.steps.map((text) => <li key={text}>{text}</li>)}
+                </ol>
+                {item.list?.length > 0 && <ul className="sw-todo">{item.list.map((text) => <li key={text}>{text}</li>)}</ul>}
+                {item.note && <p className="sw-hint">{item.note}</p>}
+                {item.rovo && <RovoAsk api={api} rovo={item.rovo} />}
+                {item.link && (
+                  <button type="button" className="btn" onClick={() => nav.open(item.link.path)}>{item.link.label}</button>
+                )}
+              </>
+            )}
+          </div>
+        </li>
+      ))}
+      <li className="sw-finish-actions">
+        <button type="button" className="btn primary" onClick={onCheck} disabled={running}>{running ? 'Checking…' : 'Check again'}</button>
+      </li>
+    </ul>
+  );
+}
+
+function Progress({ run, running, onRetry, nav, api }) {
   const rows = stepRows(run, { running });
   const failed = rows.find((row) => row.state === 'failed');
   const done = rows.filter((row) => row.state === 'done').length;
   const name = run?.inputs?.name || 'Your space';
   const notReady = failed?.id === 'ready';
+  // From the first check of Finish on, so the list stays put while Check again runs.
+  const finishing = run?.finish?.length > 0 && rows.some((row) => row.id === 'finish' && row.state !== 'done');
   return (
     <>
       <div className="sw-title">
-        <h2>{notReady ? `${name} isn't ready yet` : failed ? `Setup of ${name} stopped` : `Setting up ${name}…`}</h2>
+        <h2>{finishing ? `Finish setting up ${name}` : notReady ? `${name} isn't ready yet` : failed ? `Setup of ${name} stopped` : `Setting up ${name}…`}</h2>
         <p>
-          {notReady
+          {finishing
+            ? 'Field Trip built everything Jira lets an app build. Two things are yours to do in Jira. Field Trip checks them when you are done.'
+            : notReady
             ? 'Every check must pass before visits can run. Fix what is marked, then Retry.'
             : failed ? 'Setup stopped. Nothing is lost: Retry carries on from this step.' : 'This takes a minute or two. You can leave this page; setup carries on from here when you come back.'}
         </p>
@@ -557,13 +624,14 @@ function Progress({ run, running, onRetry }) {
                 <>
                   <div className="sw-step-error">{row.message || 'Jira refused this step.'}</div>
                   {row.id === 'ready' && run?.readiness?.length > 0 && <Readiness items={run.readiness} />}
-                  <button type="button" className="btn primary sw-retry" onClick={onRetry}>Retry</button>
+                  {!(finishing && row.id === 'finish') && <button type="button" className="btn primary sw-retry" onClick={onRetry}>Retry</button>}
                 </>
               )}
             </div>
           </li>
         ))}
       </ol>
+      {finishing && <FinishItems items={run.finish} nav={nav} api={api} onCheck={onRetry} running={running} />}
       {run?.warnings?.length > 0 && (
         <Flag tone="warn" title="Needs a quick look afterwards">
           <ul className="sw-warnings">{run.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
@@ -679,7 +747,7 @@ function Ready({ api, nav, run, technicianUrl, onDone }) {
       </section>
 
       <div className="sw-actions">
-        <button type="button" className="btn" onClick={() => nav.navigate(`/jira/servicedesk/projects/${key}/queues`)}>Open space</button>
+        <button type="button" className="btn" onClick={() => nav.navigate(`/browse/${key}`)}>Open space</button>
         {onDone && <button type="button" className="btn primary" onClick={onDone}>Done</button>}
       </div>
     </>
@@ -831,7 +899,7 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
       />
     );
   } else if (screen === 'progress') {
-    body = <Progress run={run} running={running} onRetry={retry} />;
+    body = <Progress run={run} running={running} onRetry={retry} nav={nav} api={api} />;
   } else {
     body = <Ready api={api} nav={nav} run={run} technicianUrl={state.technicianUrl} onDone={onDone} />;
   }

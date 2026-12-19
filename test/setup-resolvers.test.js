@@ -18,7 +18,7 @@ function memoryStore() {
   };
 }
 
-function handlers({ admin = true, clock = { now: 1000 }, jira = {}, store = memoryStore() } = {}) {
+function handlers({ admin = true, clock = { now: 1000 }, jira = {}, store = memoryStore(), testNameTag } = {}) {
   const calls = [];
   const userJira = async (method, path, body) => {
     calls.push(`${method} ${path}`);
@@ -35,6 +35,8 @@ function handlers({ admin = true, clock = { now: 1000 }, jira = {}, store = memo
     appJira: async () => ({ status: 200, body: { accountId: 'app-account' } }),
     store,
     appIds: () => ({ appId: 'app-1', environmentId: 'env-1' }),
+    strictSlaGoals: () => true,
+    testNameTag,
     appUrl: async () => 'https://example.test/technician',
     saveSettings: async (record) => store.set('settings:spaces', record),
     now: () => clock.now,
@@ -135,7 +137,7 @@ test('createTestVisit makes a visit with the address and a Visit Type', async ()
     store,
     jira: { 'POST /rest/api/3/issue': (body) => { sent.push(body); return { status: 201, body: { key: 'NFV-1' } }; } }
   });
-  const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'];
+  const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish'];
   await store.set('setup:latest', 'r');
   await store.set('setup:run:r', {
     runId: 'r',
@@ -144,7 +146,8 @@ test('createTestVisit makes a visit with the address and a Visit Type', async ()
   });
   assert.deepEqual(await h.createTestVisit({ address: '1 Main St, Bengaluru 560001' }), { issueKey: 'NFV-1' });
   assert.deepEqual(sent[0].fields.customfield_2, { id: '6' });
-  assert.equal(sent[0].fields.customfield_1, '1 Main St, Bengaluru 560001');
+  // Site Address is a multi-line field, as on FV: Jira wants its document format.
+  assert.deepEqual(sent[0].fields.customfield_1, { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: '1 Main St, Bengaluru 560001' }] }] });
 });
 
 test('countryFromLocale', () => {
@@ -279,36 +282,16 @@ test('Start over is for admins only', async () => {
   await refusal(h.discardSetup({ runId: 'old' }, {}), new RegExp(NOT_ADMIN));
 });
 
-test('diagnoseDesk (temporary): finds the desk by key and reads queues and SLAs as the admin and as the app', async () => {
-  const { h } = handlers({ jira: {
-    'GET /rest/servicedeskapi/servicedesk': { status: 200, body: { values: [{ id: '601', projectKey: 'FV' }] } },
-    'GET /rest/servicedeskapi/servicedesk/601/queue': { status: 403, body: { errorMessage: 'You do not have permission to view queues for this space.' } },
-    'GET /rest/servicedesk/1/servicedesk/agent/FV/sla/metrics': { status: 200, body: { timeMetrics: [{ name: 'Time to dispatch' }] } }
-  } });
-  const out = await h.diagnoseDesk({ key: 'FV' }, {});
-  assert.equal(out.desk.id, '601');
-  assert.equal(out.queues.asAdmin.status, 403);
-  assert.match(out.queues.asAdmin.message, /permission to view queues/);
-  assert.equal(out.slas.asAdmin.status, 200);
-  assert.deepEqual(out.slas.asAdmin.names, ['Time to dispatch']);
-});
+test('a test-names switch puts the space key on the run as its name tag; without it the run has none', async () => {
+  const on = handlers({ testNameTag: (key) => key });
+  await on.h.startSetup(INPUTS, { accountId: 'lead-1' });
+  assert.equal((await on.store.get('setup:run:run-1')).inputs.nameTag, 'NFV');
 
-test('diagnoseDesk (temporary): a non-admin is refused before any read', async () => {
-  const { h, calls } = handlers({ admin: false });
-  await refusal(h.diagnoseDesk({ key: 'FV' }, {}), new RegExp(NOT_ADMIN));
-  assert.ok(calls.every((call) => call.includes('mypermissions')));
-});
+  const off = handlers({ testNameTag: () => null });
+  await off.h.startSetup(INPUTS, { accountId: 'lead-1' });
+  assert.ok(!('nameTag' in (await off.store.get('setup:run:run-1')).inputs));
 
-test('diagnoseDesk (temporary): a refused call is reported, and the app\'s read still runs', async () => {
-  const consent = () => { throw Object.assign(new Error('Authentication Required'), { name: 'NEEDS_AUTHENTICATION_ERR' }); };
-  const { h } = handlers({ jira: {
-    'GET /rest/servicedeskapi/servicedesk': { status: 200, body: { values: [{ id: '601', projectKey: 'FV' }] } },
-    'GET /rest/servicedeskapi/servicedesk/601/queue': consent,
-    'GET /rest/servicedesk/1/servicedesk/agent/FV/sla/metrics': { status: 200, body: { timeMetrics: [] } }
-  } });
-  const out = await h.diagnoseDesk({ key: 'FV' }, {});
-  assert.equal(out.queues.asAdmin.status, 0);
-  assert.match(out.queues.asAdmin.message, /NEEDS_AUTHENTICATION_ERR/);
-  assert.equal(out.queues.asApp.status, 200);
-  assert.equal(out.slas.asAdmin.status, 200);
+  const none = handlers();
+  await none.h.startSetup(INPUTS, { accountId: 'lead-1' });
+  assert.ok(!('nameTag' in (await none.store.get('setup:run:run-1')).inputs));
 });

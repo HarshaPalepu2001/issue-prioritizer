@@ -280,6 +280,59 @@ test('rovo-actions bound hung Jira read and POST search responses within request
   assert.match(summary.error, /^Field Trip could not answer:/);
 });
 
+test('rovo trail: an empty stamp comes from the ticket history, named; a refused history is said, not hidden', async () => {
+  const stamp = MGTECHDEMO_SPACES[11924].visit.fields.tripStartedAt;
+  const answers = { history: { status: 200, body: { isLast: true, values: [{ created: '2026-12-07T10:00:00.000+0530', items: [{ fieldId: stamp, toString: '2026-12-07T10:00:00.000+0530' }] }] } } };
+  const build = () => backendModule('rovo-actions.js', {
+    api: {
+      asUser: () => ({
+        requestJira: async (path) => {
+          const text = String(path);
+          const reply = text.includes('/changelog') ? answers.history
+            : text.includes('/properties/') ? { status: 404, body: {} }
+              : { status: 200, body: { key: 'FV-1', fields: { project: { id: '11924' }, summary: 'x', status: { name: 'En Route' } } } };
+          return { ok: reply.status < 400, status: reply.status, json: async () => reply.body };
+        }
+      })
+    },
+    NeedsAuthenticationError,
+    route,
+    requestJiraWithDeadline: request.requestJiraWithDeadline,
+    withRequestBudget: (work) => request.withRequestBudget(work, { timeoutMs: 2000 }),
+    ...config,
+    assignablePeople: async () => [],
+    assignVisit: async () => ({ ok: true }),
+    dispatchSpaces: async () => [],
+    loadDecideBrief: async () => ({}),
+    loadDispatchGrid: async () => ({}),
+    searchVisits: async () => ({ tickets: [], complete: true }),
+    getRun: async () => null,
+    RUN_REFUSAL: 'refused',
+    saveBrief: async () => {},
+    savePicks: async () => {},
+    ...rovoDecide,
+    getTechnicianStatus: async () => ({}),
+    loadSite: async () => SITE,
+    NOT_SET_UP,
+    ...spaces,
+    ...coordinates,
+    ...dispatchGrid,
+    ...rovoAnswers,
+    console: { log() {}, error() {} }
+  }, ['rovoVisitTrail']);
+
+  const filled = await build().rovoVisitTrail({ issueKey: 'FV-1' }, {});
+  assert.equal(filled.error, undefined, filled.error);
+  assert.equal(filled.timeline.tripStartedAt, '2026-12-07T10:00:00.000+0530');
+  assert.deepEqual(filled.fromTicketHistory, ['tripStartedAt']);
+  assert.equal(filled.historyError, undefined);
+
+  answers.history = { status: 403, body: {} };
+  const refused = await build().rovoVisitTrail({ issueKey: 'FV-1' }, {});
+  assert.equal(refused.timeline.tripStartedAt, null, 'nothing is guessed when the history cannot be read');
+  assert.equal(refused.historyError, 'Jira answered 403 reading the change history.');
+});
+
 test('geo geocodePending bounds hung Geoapify fetch and stops remaining batch items on UPSTREAM_TIMEOUT', async () => {
   const prevKey = process.env.GEOAPIFY_API_KEY;
   process.env.GEOAPIFY_API_KEY = 'fixture-key';

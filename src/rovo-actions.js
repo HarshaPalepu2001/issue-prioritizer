@@ -58,6 +58,7 @@ import {
   periodWindow,
   pickPerson,
   technicianDayAnswer,
+  historyValues,
   trailAnswer,
   trailFields
 } from './lib/rovo-answers.js';
@@ -95,6 +96,36 @@ async function readIssue(issueKey, fields) {
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Jira answered ${response.status} reading ${issueKey}.`);
   return response.json();
+}
+
+// A visit's change history is a handful of entries; this bounds a runaway one.
+const HISTORY_PAGE = 100;
+const HISTORY_PAGES = 10;
+
+/**
+ * The ticket's change history as the person asking (GET …/changelog, paged):
+ * { histories } or, when Jira will not give all of it, { error } with what
+ * the Auditor should say. Never throws: the trail answers from the stored
+ * fields without it.
+ */
+async function readHistory(issueKey) {
+  const histories = [];
+  try {
+    for (let page = 0; page < HISTORY_PAGES; page += 1) {
+      const response = await requestJiraWithDeadline(
+        api.asUser(),
+        route`/rest/api/3/issue/${issueKey}/changelog?startAt=${page * HISTORY_PAGE}&maxResults=${HISTORY_PAGE}`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (!response.ok) return { error: `Jira answered ${response.status} reading the change history.` };
+      const body = await response.json();
+      histories.push(...(Array.isArray(body.values) ? body.values : []));
+      if (body.isLast !== false) return { histories };
+    }
+    return { error: 'The change history is longer than Field Trip reads.' };
+  } catch (error) {
+    return { error: `Could not read the change history: ${error?.message || error}` };
+  }
 }
 
 /** An issue property read as the person asking; null when it isn't set. */
@@ -324,14 +355,17 @@ export async function rovoVisitTrail(payload, context) {
     if (found.error) return found;
     const { space } = found;
 
-    const [issue, start, end, refusals] = await Promise.all([
+    const [issue, start, end, refusals, past] = await Promise.all([
       readIssue(issueKey, trailFields(space)),
       readProperty(issueKey, 'fieldtrip.capture.start'),
       readProperty(issueKey, 'fieldtrip.capture.end'),
-      readProperty(issueKey, 'fieldtrip.refusals')
+      readProperty(issueKey, 'fieldtrip.refusals'),
+      readHistory(issueKey)
     ]);
     if (!issue) return { error: `${issueKey} was not found, or you can't see it.` };
-    return trailAnswer({ issue, space, capture: { start, end }, refusals });
+    const history = past.histories ? historyValues(past.histories, Object.values(space?.visit?.fields || {})) : null;
+    const trail = trailAnswer({ issue, space, capture: { start, end }, refusals, history });
+    return past.error ? { ...trail, historyError: past.error } : trail;
   });
 }
 

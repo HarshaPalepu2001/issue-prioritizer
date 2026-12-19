@@ -12,13 +12,14 @@
 // after an assignment; it never polls.
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { invoke, view } from '@forge/bridge';
+import { invoke, rovo, view } from '@forge/bridge';
 import { Avatar } from './App';
 import { ageText, AssignBar, slaAtRisk, StateIcon } from './Manager';
 import LiveTrip from './LiveTrip';
 import { RovoPicks, openText } from './RovoBoard';
 import { rowState, WIDGET_ASSIGN_OPTIONS } from './rovoRows';
 import { useRovoRun } from './useRovoRun';
+import { AUDITOR_PROMPT } from './agentPrompts.generated';
 import './RovoBoard.css';
 
 const NEEDS_TEXT = {
@@ -181,6 +182,50 @@ function VisitDispatch({ answer, reload }) {
   );
 }
 
+// The app's second Rovo agent (manifest.yml rovo:agent): key and name must match.
+const AUDITOR = { type: 'forge', agentKey: 'field-trip-auditor', agentName: 'Field Trip Auditor' };
+
+/**
+ * Ask the Auditor about this visit, and read how it works. Agents built by a
+ * Forge app are hard to find in Jira, so the visit itself opens it; its
+ * instructions are the very text it runs on (decisions.md, 14 Dec). Shown
+ * only where Rovo is on.
+ */
+function AuditorBar() {
+  const [available, setAvailable] = useState(false);
+  const [fallback, setFallback] = useState(null);
+
+  useEffect(() => {
+    let live = true;
+    rovo.isEnabled().then((on) => live && setAvailable(on === true)).catch(() => live && setAvailable(false));
+    return () => { live = false; };
+  }, []);
+
+  const ask = async () => {
+    setFallback(null);
+    const key = (await view.getContext().catch(() => null))?.extension?.issue?.key;
+    const prompt = key ? `What happened on ${key}?` : 'What happened on this visit?';
+    try {
+      await rovo.open({ ...AUDITOR, prompt });
+    } catch (caught) {
+      console.warn('Opening Rovo failed:', caught?.message);
+      setFallback(prompt);
+    }
+  };
+
+  if (!available) return null;
+  return (
+    <div className="rb rb-auditor">
+      <button type="button" className="btn" onClick={ask}>Ask the Auditor</button>
+      {fallback && <p className="rb-hint">Jira could not open Rovo here. Ask Field Trip Auditor: “{fallback}”</p>}
+      <details className="rb-how">
+        <summary>How the Auditor works</summary>
+        <pre className="rb-prompt">{AUDITOR_PROMPT}</pre>
+      </details>
+    </div>
+  );
+}
+
 export default function FieldTripPanel() {
   const [answer, setAnswer] = useState(null);
   const [error, setError] = useState(null);
@@ -204,6 +249,10 @@ export default function FieldTripPanel() {
 
   if (error) return <div className="rb flag error">{error}</div>;
   if (!answer) return <div className="rb">Loading…</div>;
-  if (answer.mode !== 'dispatch') return <LiveTrip />;
-  return <VisitDispatch answer={answer} reload={load} />;
+  return (
+    <>
+      {answer.mode !== 'dispatch' ? <LiveTrip /> : <VisitDispatch answer={answer} reload={load} />}
+      <AuditorBar />
+    </>
+  );
 }

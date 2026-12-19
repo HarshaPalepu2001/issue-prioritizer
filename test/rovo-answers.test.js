@@ -12,6 +12,7 @@ import {
   pickPerson,
   stateText,
   technicianDayAnswer,
+  historyValues,
   trailAnswer,
   trailFields,
   withoutPlaces
@@ -183,6 +184,36 @@ test('trailAnswer copes with an empty visit', () => {
   assert.equal(trail.visit.status, null);
   assert.deepEqual(trail.refusedTripTaps, { count: 0, latest: [] });
   assert.deepEqual(trail.readings, { start: null, end: null });
+});
+
+// ── Change history: the Auditor's fallback, as FV's Studio Auditor does ───
+
+const changed = (created, fieldId, text) => ({ created, items: [{ fieldId, toString: text, to: text }] });
+
+test('historyValues: the newest change wins, and a value taken back is not handed out', () => {
+  const histories = [
+    changed('2026-12-07T10:30:00.000+0530', F.tripEndedAt, 'late'),
+    changed('2026-12-07T10:10:00.000+0530', F.tripStartedAt, 'second'),
+    changed('2026-12-07T10:00:00.000+0530', F.tripStartedAt, 'first'),
+    changed('2026-12-07T09:00:00.000+0530', F.tripEndedAt, 'early'),
+    changed('2026-12-07T10:40:00.000+0530', F.tripEndedAt, null),
+    { created: '2026-12-07T10:50:00.000+0530', items: [{ fieldId: 'status', toString: 'Closed' }] }
+  ];
+  assert.deepEqual(historyValues(histories, [F.tripStartedAt, F.tripEndedAt]), { [F.tripStartedAt]: 'second' });
+  assert.deepEqual(historyValues(null, [F.tripStartedAt]), {});
+  assert.deepEqual(historyValues([{ created: 'x' }, null], [F.tripStartedAt]), {});
+});
+
+test('trailAnswer: an empty stamp is filled from history and named; a stored one is never replaced', () => {
+  const issue = { key: 'FV-12', fields: { summary: 'x', [F.tripStartedAt]: '2026-12-07T10:00:00.000+0530', [F.tripEndedAt]: null, [F.auditFlags]: [] } };
+  const history = { [F.tripStartedAt]: 'edited later', [F.tripEndedAt]: '2026-12-07T10:20:00.000+0530', [F.proofSubmittedAt]: '2026-12-07T11:00:00.000+0530' };
+  const trail = trailAnswer({ issue, space: FV, history });
+  assert.equal(trail.timeline.tripStartedAt, '2026-12-07T10:00:00.000+0530');
+  assert.equal(trail.timeline.tripEndedAt, '2026-12-07T10:20:00.000+0530');
+  assert.equal(trail.timeline.proofSubmittedAt, '2026-12-07T11:00:00.000+0530');
+  assert.deepEqual(trail.fromTicketHistory, ['tripEndedAt', 'proofSubmittedAt']);
+  assert.equal(trail.timeline.visitCompletedAt, null, 'nothing in either place: not recorded');
+  assert.deepEqual(trailAnswer({ issue, space: FV }).fromTicketHistory, []);
 });
 
 test('trailFields asks only for the space\'s own fields', () => {

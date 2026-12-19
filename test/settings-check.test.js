@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MGTECHDEMO_SPACES as SPACES } from './fixtures/mgtechdemo-settings.js';
-import { checkSettings, REQUIRED_VISIT_FIELDS, withSpace } from '../src/lib/settings-check.js';
+import { checkSettings, REQUIRED_VISIT_FIELDS, withSlaFields, withSpace } from '../src/lib/settings-check.js';
 
 const fv = () => ({ ...structuredClone(SPACES[11924]), id: '11924', country: 'in' });
 
@@ -40,4 +40,23 @@ test('a space with no visits (visit null) is allowed; withSpace keeps the others
   assert.deepEqual(Object.keys(record.spaces).sort(), ['11924', '500']);
   assert.equal(record.timeZone, 'Asia/Kolkata');
   assert.deepEqual(checkSettings(record), { ok: true });
+});
+
+test("withSlaFields replaces one space's SLA fields, keeps the rest, and returns the same record when nothing changes", () => {
+  const other = { id: '500', key: 'DIST', country: 'in', addressField: 'customfield_13631', urgencyField: null, slaFields: [], visit: null };
+  const record = withSpace(withSpace(null, fv(), 'Asia/Kolkata'), other, 'UTC');
+  const slas = [{ id: 'customfield_20001', name: 'Time to dispatch' }];
+  const next = withSlaFields(record, 500, slas);
+  assert.deepEqual(next.spaces[500].slaFields, slas);
+  assert.deepEqual(next.spaces[11924], record.spaces[11924]);
+  assert.equal(next.timeZone, 'Asia/Kolkata');
+  assert.deepEqual(record.spaces[500].slaFields, []);
+  assert.equal(withSlaFields(next, '500', slas), next);
+  assert.equal(withSlaFields(record, '999', slas), null);
+  assert.deepEqual(checkSettings(next), { ok: true });
+});
+
+test('an SLA field without a custom field id or a name fails the check', () => {
+  const bad = { ...fv(), slaFields: [{ id: 'summary', name: 'Time to dispatch' }] };
+  assert.match(checkSettings(withSpace(null, bad, 'UTC')).errors.join(';'), /each of slaFields/);
 });

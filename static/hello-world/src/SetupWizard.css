@@ -108,3 +108,14 @@ select.sw-input { cursor: pointer; }
 .sw-checks { list-style: none; margin: 8px 0 0; padding: 0; }
 .sw-check { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; }
 .sw-check .sw-hint { margin-top: 0; }
+
+/* Finish setup: what the admin does in Jira, then Check again */
+.sw-finish { list-style: none; margin: 8px 0 0; padding: 0; }
+.sw-finish-item { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; }
+.sw-finish-item + .sw-finish-item { border-top: 1px solid var(--border, #dcdfe4); }
+.sw-todo { margin: 6px 0 8px; padding-left: 20px; color: var(--text); }
+.sw-todo li { margin: 2px 0; }
+.sw-finish-actions { padding-top: 8px; }
+.sw-rovo { margin: 4px 0 8px; }
+.sw-rovo-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sw-prompt { margin: 8px 0 0; padding: 8px 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/16px var(--font-mono, monospace); color: var(--text); background: var(--neutral, #f1f2f4); border-radius: 3px; user-select: all; }

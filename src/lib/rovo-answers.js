@@ -151,20 +151,57 @@ function captureFacts(record) {
 }
 
 /**
+ * The value each of `fieldIds` was last set to in a ticket's change history
+ * (Jira's changelog `values`, any order): { [fieldId]: text }. A field whose
+ * newest change cleared it has no entry, so a value taken back is never
+ * handed out as if it stood. Used only where the field itself is empty
+ * (decisions.md, 15 Dec: the Auditor falls back to history, as FV's does).
+ */
+export function historyValues(histories, fieldIds) {
+  const wanted = new Set(fieldIds.filter(Boolean));
+  const latest = {};
+  const ordered = (Array.isArray(histories) ? histories : [])
+    .filter((history) => history && Array.isArray(history.items))
+    .sort((a, b) => String(a.created).localeCompare(String(b.created)));
+  for (const history of ordered) {
+    for (const item of history.items) {
+      if (!wanted.has(item.fieldId)) continue;
+      const value = item.toString ?? item.to ?? null;
+      if (value === null || value === '') delete latest[item.fieldId];
+      else latest[item.fieldId] = String(value);
+    }
+  }
+  return latest;
+}
+
+const isEmpty = (value) => value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+
+/**
  * A visit's audit trail for Field Visit Auditor: the visit's stamps as
  * Jira holds them, the two trip readings and the refused trip taps.
  *   issue      GET /issue/{key} with the space's visit fields
  *   space      its entry in src/spaces.js
  *   capture    { start, end } issue properties fieldtrip.capture.*
  *   refusals   issue property fieldtrip.refusals ({ count, entries })
+ *   history    historyValues(...) of the ticket's change history, or null
+ * A stamp that is empty on the ticket but has a value in its history is
+ * given from history and named in `fromTicketHistory`.
  */
-export function trailAnswer({ issue, space, capture = {}, refusals = null }) {
+export function trailAnswer({ issue, space, capture = {}, refusals = null, history = null }) {
   const fields = issue?.fields || {};
   const ids = space?.visit?.fields || {};
-  const field = (name) => (ids[name] ? plain(fields[ids[name]]) : null);
+  const fromTicketHistory = [];
+  const field = (name) => {
+    if (!ids[name]) return null;
+    const stored = plain(fields[ids[name]]);
+    const past = history?.[ids[name]];
+    if (!isEmpty(stored) || isEmpty(past)) return stored;
+    fromTicketHistory.push(name);
+    return past;
+  };
   const entries = Array.isArray(refusals?.entries) ? refusals.entries : [];
 
-  return {
+  const answer = {
     visit: {
       key: issue?.key || null,
       summary: fields.summary || null,
@@ -213,6 +250,9 @@ export function trailAnswer({ issue, space, capture = {}, refusals = null }) {
       }))
     }
   };
+  // Filled in as the answer above was built.
+  answer.fromTicketHistory = fromTicketHistory;
+  return answer;
 }
 
 /** The Jira fields trailAnswer reads for a space. */

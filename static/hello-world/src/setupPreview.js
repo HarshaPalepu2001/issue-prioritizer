@@ -24,6 +24,7 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function fakeServer() {
   let failOnce = params.get('fail');
   let savedSettings = null;
+  let finishChecked = false;
   let run = params.get('resume')
     ? { runId: 'r0', inputs: { name: 'Field Visits', key: 'FV', people: ['p1'], country: 'in', timeZone: 'Asia/Kolkata' }, done: ['check', 'project', 'fields'], failed: null, warnings: [] }
     : null;
@@ -61,15 +62,40 @@ function fakeServer() {
       if (step === 'ready' && params.get('ready') === 'no') {
         const item = (id, label, detail) => ({ id, label, ok: !detail, detail: detail || null });
         const readiness = [
-          item('fields', 'Fields'), item('screens', 'Screens and tabs'), item('workflow', 'Workflow and visit checks'), item('form', 'On-site checklist'),
-          item('portal', 'Request type on the portal', '"Book a field visit" is not on the customer portal; the portal form doesn\'t ask for Site Address and Visit Type.'),
-          item('people', 'Assignable technicians'),
-          item('queues', 'Queues', 'Missing queues: All field visits, Unassigned visits, Waiting to start trip, Technicians en route, Technicians on site, Awaiting feedback call, Audit exceptions, SLA breached.'),
-          item('slas', 'SLAs', 'SLAs not as Field Trip needs: Time to dispatch (missing), Time to start trip (missing), Time to arrive on site (missing), Time to resolution (set differently), Time to collect feedback (missing), On-site time (missing).'),
-          item('app', 'Field Trip panel and technician app'), item('dispatcher', 'Rovo Dispatcher'),
-          item('auditor', 'Field Visit Auditor', 'Not added to Field Trip yet.')
+          item('workType', 'Field Visit work type'), item('fields', 'Fields'), item('screens', 'Screens and tabs'), item('workflow', 'Workflow and visit checks'), item('form', 'On-site checklist'),
+          item('people', 'Assignable technicians'), item('app', 'Field Trip panel and technician app'),
+          item('dispatcher', 'Rovo Dispatcher', 'Rovo is off on this site.'),
+          item('auditor', 'Field Trip Auditor', 'Rovo is off on this site.')
         ];
-        run = { ...run, readiness, failed: { step, message: 'Not ready yet: 4 of 11 checks need work.' } };
+        run = { ...run, readiness, failed: { step, message: 'Not ready yet: 2 of 8 checks need work.' } };
+        return run;
+      }
+      // Finish: fails until Check again has been pressed (?finish=done skips it).
+      if (step === 'finish' && params.get('finish') !== 'done' && !finishChecked) {
+        finishChecked = true;
+        const key = run.inputs.key;
+        run = {
+          ...run,
+          finish: [
+            {
+              id: 'portal', label: 'Book a field visit on the customer portal', ok: false,
+              detail: '"Book a field visit" isn\'t in the General portal group; the form doesn\'t ask for Site Address, Visit Type.',
+              steps: ['Put "Book a field visit" in the General portal group.', 'Open its form and make it ask, after Summary: Site Address (required), Visit Type (required), Preferred Visit Date, Description, Attachment.'],
+              link: { label: 'Open request types', path: `/jira/servicedesk/projects/${key}/settings/request-types` },
+              rovo: { skill: '/manage-request-type', prompt: `/manage-request-type In the Jira Service Management space ${key} (${run.inputs.name}), edit the request type "Book a field visit" for the Field Visit work type. Put it in the "General" portal group. Make its request form ask, after Summary and in this order: Site Address (customfield_10001, required), Visit Type (customfield_10002, required), Preferred Visit Date (customfield_10003), Description (description), Attachment (attachment). Do not delete anything.` }
+            },
+            {
+              id: 'slas', label: 'SLAs', ok: false, detail: 'SLAs not as Field Trip needs: Time to dispatch (missing), Time to start trip (missing).',
+              steps: ['Add one SLA for each line below. If one with the same name already exists (Time to resolution), change it instead of adding another.'],
+              list: ['Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.',
+                'Time to start trip: starts at Assigned; stops at En Route or Cancelled; never pauses; goal 1 h on the Sample 9-5 Calendar.'],
+              link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${key}/settings/sla` },
+              rovo: { skill: '/manage-sla', prompt: `/manage-sla In the Jira Service Management space ${key} (${run.inputs.name}), add one SLA for each line below, with no pause conditions and the Sample 9-5 Calendar. If one with the same name already exists, change it instead of adding another.\n- Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.\n- Time to start trip: starts at Assigned; stops at En Route or Cancelled; never pauses; goal 1 h on the Sample 9-5 Calendar.` },
+              note: "Field Trip checks that each SLA exists and, from a visit in the space, its goal time. Jira doesn't show an app an SLA's start and stop conditions, so copy those exactly."
+            }
+          ],
+          failed: { step, message: '2 things are left to do in Jira.' }
+        };
         return run;
       }
       if (failOnce === step) {
@@ -104,6 +130,11 @@ function fakeServer() {
 
   return {
     rovoEnabled: async () => params.get('rovo') !== 'off',
+    // ?rovochat=fail: Rovo chat refuses to open, so the copy fallback shows.
+    openRovo: async (prompt) => {
+      if (params.get('rovochat') === 'fail') throw new Error('Unable to open Rovo Chat');
+      window.__rovoPrompt = prompt;
+    },
     invoke: (name, payload) => {
       if (!handlers[name]) return Promise.reject(new Error(`No preview handler for ${name}`));
       return handlers[name](payload || {});

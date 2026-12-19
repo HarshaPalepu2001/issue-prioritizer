@@ -19,7 +19,7 @@ import api, { assumeTrustedRoute, getAppContext } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { getAppUrl } from './atlassian-auth.js';
-import { checkSettings, SETTINGS_KEY, withSpace } from './lib/settings-check.js';
+import { checkSettings, SETTINGS_KEY, withSlaFields, withSpace } from './lib/settings-check.js';
 import { saveSettings, SettingsError } from './settings.js';
 import {
   appIdsFrom,
@@ -73,6 +73,12 @@ function forgeDeps() {
       return appIdsFrom(context.appAri, context.environmentAri);
     },
     appUrl: getAppUrl,
+    strictSlaGoals: () => getAppContext().environmentType !== 'PRODUCTION',
+    // Test runs (temporary): in the development environment only, and only while the
+    // Forge variable FIELD_TRIP_TEST_NAMES is "on", a run's fields, statuses,
+    // resolutions, SLAs, request type and form are named "<KEY> <name>", so a run
+    // can never find or reuse an object that is not its own. See fv-template.js.
+    testNameTag: (key) => (getAppContext().environmentType === 'DEVELOPMENT' && process.env.FIELD_TRIP_TEST_NAMES === 'on' ? key : null),
     saveSettings,
     now: () => Date.now(),
     newId: () => globalThis.crypto.randomUUID(),
@@ -171,6 +177,21 @@ export function createSetupHandlers(overrides = {}) {
     }
   }
 
+  async function saveSlaFields(projectId, slaFields) {
+    const stored = await store.get(SETTINGS_KEY);
+    const checked = checkSettings(stored);
+    if (!checked.ok) throw new StepError(`This site's saved Field Trip settings fail their check, so setup won't change them: ${checked.errors.join('; ')}`);
+    const next = withSlaFields(stored, projectId, slaFields);
+    if (!next) throw new StepError("This space isn't in Field Trip's saved settings, so its SLAs can't be saved.");
+    if (next === stored) return;
+    try {
+      await deps.saveSettings(next);
+    } catch (error) {
+      if (error instanceof SettingsError) throw new StepError(`The space's SLA fields fail their check: ${error.errors.join('; ')}`);
+      throw error;
+    }
+  }
+
   return {
     async getSetupState() {
       try {
@@ -230,7 +251,9 @@ export function createSetupHandlers(overrides = {}) {
       if (await openRun(latest, goneChecker())) {
         throw new SetupRefusal(`Setup of "${latest.inputs?.name}" isn't finished. Continue it from the start screen first.`, 409);
       }
-      const run = newRun({ runId: deps.newId(), inputs: checked.inputs, adminAccountId: context.accountId || null, now: deps.now() });
+      const nameTag = deps.testNameTag ? deps.testNameTag(checked.inputs.key) : null;
+      const inputs = nameTag ? { ...checked.inputs, nameTag } : checked.inputs;
+      const run = newRun({ runId: deps.newId(), inputs, adminAccountId: context.accountId || null, now: deps.now() });
       await writeRun(run);
       await store.set(LATEST_KEY, run.runId);
       return pageRun(run);
@@ -250,48 +273,6 @@ export function createSetupHandlers(overrides = {}) {
       return { discarded: true };
     },
 
-    // Temporary diagnostic (remove before production): can Field Trip read this
-    // space's queues and SLA definitions, as the admin and as the app? Reads only.
-    async diagnoseDesk(payload) {
-      await requireAdmin();
-      const key = String(payload?.key || '');
-      if (!KEY_PATTERN.test(key)) throw new SetupRefusal('Give a space key.');
-      // A refused call (for example Forge asking for consent) is reported, not thrown,
-      // so the other reads still run.
-      const attempt = async (call) => {
-        try {
-          return await call();
-        } catch (error) {
-          return { status: 0, body: { errorMessages: [`${error?.name || 'Error'}: ${error?.message || error}`] } };
-        }
-      };
-      const ok = (answer) => answer.status >= 200 && answer.status < 300;
-      const desks = await attempt(() => userJira('GET', '/rest/servicedeskapi/servicedesk?limit=100'));
-      if (!ok(desks)) return { desk: `Listing service desks as you: ${jiraText(desks.body) || desks.status}` };
-      const desk = (Array.isArray(desks.body?.values) ? desks.body.values : []).find((item) => item.projectKey === key);
-      if (!desk) return { desk: `No service desk for ${key} is visible to you.` };
-      const queuePath = `/rest/servicedeskapi/servicedesk/${encodeURIComponent(String(desk.id))}/queue?limit=50`;
-      const slaPath = `/rest/servicedesk/1/servicedesk/agent/${encodeURIComponent(key)}/sla/metrics`;
-      const summary = (answer, namesOf) => {
-        if (!ok(answer)) return { status: answer.status, message: jiraText(answer.body) || 'no message' };
-        const names = namesOf(answer.body);
-        return { status: answer.status, count: names.length, names: names.slice(0, 20) };
-      };
-      const queueNames = (body) => (Array.isArray(body?.values) ? body.values : []).map((item) => String(item.name || ''));
-      const slaNames = (body) => (Array.isArray(body?.timeMetrics) ? body.timeMetrics : []).map((item) => String(item.name || ''));
-      return {
-        desk: { id: String(desk.id), key },
-        queues: {
-          asAdmin: summary(await attempt(() => userJira('GET', queuePath)), queueNames),
-          asApp: summary(await attempt(() => appJira('GET', queuePath)), queueNames)
-        },
-        slas: {
-          asAdmin: summary(await attempt(() => userJira('GET', slaPath)), slaNames),
-          asApp: summary(await attempt(() => appJira('GET', slaPath)), slaNames)
-        }
-      };
-    },
-
     async runSetupStep(payload, context = {}) {
       await requireAdmin();
       const runId = String(payload?.runId || '');
@@ -308,13 +289,14 @@ export function createSetupHandlers(overrides = {}) {
       const appAccount = await appJira('GET', '/rest/api/3/myself');
       const ctx = {
         jira: userJira,
-        // As Field Trip itself, for the SLA settings API, which Forge does not let
-        // the admin's grant reach (15 Dec: 401 Authentication Required).
-        appJira,
         app: { ...deps.appIds(), appAccountId: appAccount.status < 400 ? appAccount.body?.accountId : null, cloudId: context.cloudId },
         timeLeft: () => started + STEP_BUDGET_MS - deps.now(),
         checkpoint: (current) => writeRun({ ...current, lease }),
         saveSpace,
+        saveSlaFields,
+        // Production accepts the goals an admin's existing SLAs already have;
+        // every other environment (and any doubt) requires FV's goals.
+        strictSlaGoals: deps.strictSlaGoals ? deps.strictSlaGoals() : true,
         readSettings: () => store.get(SETTINGS_KEY),
         // From the page (@forge/bridge rovo.isEnabled): only the page can ask.
         rovoEnabled: typeof payload?.rovoEnabled === 'boolean' ? payload.rovoEnabled : null,
@@ -348,7 +330,7 @@ export function createSetupHandlers(overrides = {}) {
           project: { id: ids.projectId },
           issuetype: { id: ids.issueTypeId },
           summary: 'Test visit',
-          [ids.fields.siteAddress.id]: address,
+          [ids.fields.siteAddress.id]: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: address }] }] },
           [ids.fields.visitType.id]: { id: visitType.Repair || Object.values(visitType)[0] }
         }
       });

@@ -94,9 +94,24 @@ export function checkSettings(record) {
       errors.push(`${where}: urgencyField is not a custom field id`);
     }
     if (!Array.isArray(entry?.slaFields)) errors.push(`${where}: slaFields must be a list`);
+    else if (!entry.slaFields.every((sla) => FIELD_ID.test(sla?.id || '') && typeof sla?.name === 'string' && sla.name)) {
+      errors.push(`${where}: each of slaFields needs a custom field id and a name`);
+    }
     if (entry?.visit !== null && entry?.visit !== undefined) checkVisit(entry.visit, where, errors);
   }
   return errors.length ? { ok: false, errors } : { ok: true };
+}
+
+/**
+ * `record` with one space's SLA fields replaced, everything else kept. The
+ * same record when they are already these (nothing to write), and null when
+ * the record has no such space.
+ */
+export function withSlaFields(record, projectId, slaFields) {
+  const entry = record?.spaces?.[String(projectId)];
+  if (!entry) return null;
+  if (JSON.stringify(entry.slaFields) === JSON.stringify(slaFields)) return record;
+  return { ...record, spaces: { ...record.spaces, [String(projectId)]: { ...entry, slaFields } } };
 }
 
 /** `record` with `entry` added (or replaced), every other space kept. */

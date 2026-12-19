@@ -26,7 +26,7 @@ export const FIELD_TYPES = {
 
 // Owned by people (they fill them in on the portal or a transition screen).
 const PEOPLE_FIELDS = [
-  { key: 'siteAddress', name: 'Site Address', type: 'text', about: "The customer's address. Field Trip pins it on the map." },
+  { key: 'siteAddress', name: 'Site Address', type: 'paragraph', about: "The customer's address. Field Trip pins it on the map." },
   { key: 'visitType', name: 'Visit Type', type: 'select', options: ['Installation', 'Repair', 'Inspection', 'Preventive maintenance', 'Other'] },
   { key: 'visitRegion', name: 'Visit Region', type: 'select', options: ['All areas'] },
   { key: 'preferredVisitDate', name: 'Preferred Visit Date', type: 'date' },
@@ -80,7 +80,12 @@ const APP_FIELDS = [
       'End trip tried beyond 50 m of customer',
       'Implausible travel speed',
       'Proof submitted late or missing',
-      'Low GPS accuracy at End trip'
+      'Low GPS accuracy at End trip',
+      // On mgtechdemo's Audit Flags from the start (fv-handoff.md, Module 4); read 15 Dec.
+      'Customer did not sign off',
+      'Revisit required',
+      'Low customer rating',
+      'Customer not reachable for feedback'
     ]
   },
   { key: 'auditNotes', name: 'Audit Notes', type: 'paragraph' }
@@ -105,9 +110,11 @@ export const TEMPLATE_RESOLUTIONS = [
 ];
 
 // Screens. `tabs` lists field template keys or Jira system field ids.
-const DETAILS = ['summary', 'siteAddress', 'visitType', 'visitRegion', 'preferredVisitDate', 'description', 'attachment', 'assignee'];
+// Create, Edit and the View screen's first tab list the same ten fields, in
+// the order mgtechdemo's FV has them (screens 12947-12949, read 15 Dec).
+const DETAILS = ['summary', 'reporter', 'visitType', 'siteAddress', 'preferredVisitDate', 'priority', 'description', 'attachment', 'labels', 'visitRegion'];
 export const TEMPLATE_SCREENS = [
-  { key: 'create', name: 'Create visit', tabs: [{ name: 'Visit details', fields: ['summary', 'siteAddress', 'visitType', 'preferredVisitDate', 'description', 'attachment'] }] },
+  { key: 'create', name: 'Create visit', tabs: [{ name: 'Visit details', fields: DETAILS }] },
   { key: 'edit', name: 'Edit visit', tabs: [{ name: 'Visit details', fields: DETAILS }] },
   {
     key: 'view',
@@ -143,9 +150,10 @@ export const TEMPLATE_SCREENS = [
 //   forms      Jira's "Forms submitted" check
 //   resolution set on the way in
 //   stamp      a date field set to the transition's time by Jira
+//   stampUser  user fields set to whoever ran the transition, by Jira
 export const TEMPLATE_TRANSITIONS = [
-  { id: '11', name: 'Assign technician', from: ['open'], to: 'assigned', screen: 'assign', required: ['assignee', 'visitRegion'] },
-  { id: '71', name: 'Reassign technician', from: ['assigned'], to: 'assigned', screen: 'assign', required: ['assignee', 'visitRegion'] },
+  { id: '11', name: 'Assign technician', from: ['open'], to: 'assigned', screen: 'assign', required: ['assignee', 'visitRegion'], stampUser: ['dispatchedBy'] },
+  { id: '71', name: 'Reassign technician', from: ['assigned'], to: 'assigned', screen: 'assign', required: ['assignee', 'visitRegion'], stampUser: ['dispatchedBy'] },
   { id: '21', name: 'Start trip', from: ['assigned'], to: 'enRoute', required: ['tripStartCoordinates', 'tripStartedAt'], appCheck: true },
   { id: '31', name: 'End trip', from: ['enRoute'], to: 'inProgress', required: ['tripEndCoordinates', 'tripEndedAt'], appCheck: true },
   {
@@ -158,7 +166,8 @@ export const TEMPLATE_TRANSITIONS = [
     message: 'Fill in the work summary and customer sign-off before completing the visit.',
     forms: true,
     appCheck: true,
-    stamp: 'visitCompletedAt'
+    stamp: 'visitCompletedAt',
+    stampUser: ['completedBy']
   },
   {
     id: '51',
@@ -168,7 +177,8 @@ export const TEMPLATE_TRANSITIONS = [
     screen: 'feedback',
     required: ['feedbackCallDate', 'feedbackCallOutcome'],
     appCheck: true,
-    resolution: 'completed'
+    resolution: 'completed',
+    stampUser: ['feedbackLoggedBy']
   },
   { id: '61', name: 'Cancel visit', from: ['open', 'assigned', 'enRoute'], to: 'cancelled', screen: 'cancel', required: ['cancellationReason'], resolution: 'cancelled' }
 ];
@@ -216,9 +226,10 @@ export const CHECKLIST_FORM = {
 };
 
 // The space's SLAs, as on mgtechdemo FV (read 15 Dec from Jira's SLA
-// settings API, /rest/servicedesk/1/servicedesk/agent/FV/sla/metrics): no
-// pauses; start and stop by template status key, or 'created' (Issue
-// Created); goal in hours on the "Sample 9-5 Calendar", null for no target.
+// settings page): no pauses; start and stop by template status key, or
+// 'created' (Issue Created); goal in hours on the "Sample 9-5 Calendar",
+// null for no target. Jira has no API to create an SLA, so Set up's Finish
+// step lists these for the admin and checks them afterwards.
 export const SLA_CALENDAR = 'Sample 9-5 Calendar';
 export const TEMPLATE_SLAS = [
   { name: 'Time to dispatch', start: ['created'], stop: ['assigned', 'cancelled'], goalHours: 2 },
@@ -229,15 +240,72 @@ export const TEMPLATE_SLAS = [
   { name: 'On-site time', start: ['inProgress'], stop: ['visitComplete', 'cancelled'], goalHours: null }
 ];
 
-// The space's queues, as on mgtechdemo FV (fv-handoff.md): the readiness
-// check looks for each by name.
-export const TEMPLATE_QUEUES = [
-  'All open', 'Assigned to me', 'All field visits', 'Unassigned visits', 'Waiting to start trip',
-  'Technicians en route', 'Technicians on site', 'Awaiting feedback call', 'Audit exceptions', 'SLA breached'
+// What mgtechdemo FV's customer portal form asks (15 Dec 2026, read from
+// GET /rest/servicedeskapi/servicedesk/601/requesttype/1303/field), after
+// Summary, which Jira always asks. `key` is a template field; `id` a Jira
+// system field. Jira's API cannot set this form or a request type's portal
+// group, so Set up's Finish step has the admin do it and then checks it.
+export const PORTAL_GROUP = 'General';
+export const PORTAL_FORM = [
+  { key: 'siteAddress', name: 'Site Address', required: true },
+  { key: 'visitType', name: 'Visit Type', required: true },
+  { key: 'preferredVisitDate', name: 'Preferred Visit Date', required: false },
+  { id: 'description', name: 'Description', required: false },
+  { id: 'attachment', name: 'Attachment', required: false }
 ];
+
+// Jira's field type for an SLA (an SLA is a custom field of this type).
+export const SLA_FIELD_TYPE = 'com.atlassian.servicedesk:sd-sla-field';
+
+// Queues are not part of Set up (Harsha, 15 Dec: "Queues: ignored, as you
+// said"); Jira has no API to create them.
+
+// The work type FV's visits are, as it is on mgtechdemo (work type 10755): a
+// space made by Set up gets its own work type scheme holding only this one,
+// as FV's "FV: Field Visits Issue Type Scheme" does (Harsha, 17 Dec: "Yes, add it").
+export const WORK_TYPE = {
+  name: 'Field Visit',
+  description: 'An on-site visit by a field technician, with audited trip start/end.'
+};
 
 export const REQUEST_TYPE = {
   name: 'Book a field visit',
   description: 'Ask for a technician to visit a site.',
   helpText: 'Give the full site address, with the building and PIN or postcode.'
 };
+
+// ── Test names ───────────────────────────────────────────────────────────
+// For test runs on a site that already has a real Field Visits space: with a
+// tag, every name Jira keeps site-wide (fields, statuses, resolutions, SLAs, the work type)
+// and the request type and form get the tag in front, so nothing in the run
+// can find, reuse or clash with an object that is not its own. Screens,
+// schemes and the workflow already start with the space key. With no tag
+// this is the template as written above, so a normal run is unchanged.
+// A run's tag is `run.inputs.nameTag`, fixed when the run starts.
+
+const BASE = { TEMPLATE_FIELDS, TEMPLATE_STATUSES, TEMPLATE_RESOLUTIONS, TEMPLATE_SLAS, PORTAL_FORM, REQUEST_TYPE, WORK_TYPE, CHECKLIST_FORM };
+const tagged = new Map();
+
+export function templateFor(tag) {
+  if (!tag) return BASE;
+  if (tagged.has(tag)) return tagged.get(tag);
+  const name = (text) => `${tag} ${text}`;
+  const withName = (item) => ({ ...item, name: name(item.name) });
+  const template = {
+    TEMPLATE_FIELDS: TEMPLATE_FIELDS.map(withName),
+    TEMPLATE_STATUSES: TEMPLATE_STATUSES.map(withName),
+    TEMPLATE_RESOLUTIONS: TEMPLATE_RESOLUTIONS.map(withName),
+    TEMPLATE_SLAS: TEMPLATE_SLAS.map(withName),
+    // A template field is renamed; a Jira system field (Description, Attachment) is not.
+    PORTAL_FORM: PORTAL_FORM.map((field) => (field.key ? withName(field) : field)),
+    REQUEST_TYPE: withName(REQUEST_TYPE),
+    WORK_TYPE: withName(WORK_TYPE),
+    CHECKLIST_FORM: {
+      ...CHECKLIST_FORM,
+      name: name(CHECKLIST_FORM.name),
+      design: { ...CHECKLIST_FORM.design, settings: { ...CHECKLIST_FORM.design.settings, name: name(CHECKLIST_FORM.name) } }
+    }
+  };
+  tagged.set(tag, template);
+  return template;
+}

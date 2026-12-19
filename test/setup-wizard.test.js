@@ -48,7 +48,7 @@ test('checkInputs: names each bad field', () => {
 
 test('steps: the page lists exactly the server\'s steps, in its order', () => {
   assert.deepEqual(SETUP_STEPS.map((step) => step.id), SERVER_STEPS);
-  assert.deepEqual(SERVER_STEPS, ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready']);
+  assert.deepEqual(SERVER_STEPS, ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish']);
 });
 
 test('nextStep walks the steps in order and ends with null', () => {
@@ -91,7 +91,7 @@ test('SetupWizard page: no "Link existing space", no Facilities template content
   assert.doesNotMatch(source, /Request a move|Request an event|PENDING/);
   // Every resolver the page calls is one the design names.
   const called = [...source.matchAll(/api\.invoke\('([a-zA-Z]+)'/g)].map((match) => match[1]);
-  const allowed = ['getSetupState', 'searchPeople', 'checkSpaceKey', 'startSetup', 'discardSetup', 'diagnoseDesk', 'runSetupStep', 'createTestVisit'];
+  const allowed = ['getSetupState', 'searchPeople', 'checkSpaceKey', 'startSetup', 'discardSetup', 'runSetupStep', 'createTestVisit'];
   assert.ok(called.length > 0);
   for (const name of called) assert.ok(allowed.includes(name), `unexpected resolver ${name}`);
   // Jira text goes in as text, never as HTML.
@@ -103,4 +103,29 @@ test('the fake preview server is only in the dev server, never in the build Jira
   assert.match(index, /process\.env\.NODE_ENV === 'development' && process\.env\.REACT_APP_PREVIEW === 'setup'/);
   const manager = readFileSync(new URL('../static/hello-world/src/Manager.js', import.meta.url), 'utf8');
   assert.doesNotMatch(manager, /setupPreview/);
+});
+
+// ── The Auditor: reachable from the visit, instructions readable ──────────
+
+test('the page shows the very instructions the Auditor runs on, and the manifest names the same agent', async () => {
+  const { generated } = await import('../scripts/sync-agent-prompts.mjs');
+  const onPage = readFileSync(new URL('../static/hello-world/src/agentPrompts.generated.js', import.meta.url), 'utf8');
+  assert.equal(onPage, generated, 'stale copy: run `node scripts/sync-agent-prompts.mjs`');
+  const manifest = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
+  assert.match(manifest, /key: field-trip-auditor\n\s+name: Field Trip Auditor/);
+  assert.match(manifest, /prompt: resource:rovo-prompts;auditor-prompt\.md/);
+  const panel = readFileSync(new URL('../static/hello-world/src/FieldTripPanel.js', import.meta.url), 'utf8');
+  assert.match(panel, /agentKey: 'field-trip-auditor', agentName: 'Field Trip Auditor'/);
+});
+
+test('the Auditor can read, never change: its actions are all GET and it has no assign or picks action', () => {
+  const manifest = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
+  const block = manifest.slice(manifest.indexOf('key: field-trip-auditor'), manifest.indexOf('rovo:mcp:'));
+  const actions = [...block.slice(block.indexOf('actions:')).matchAll(/^\s+- ([a-z-]+)$/gm)].map((match) => match[1]);
+  assert.ok(actions.length > 0);
+  for (const action of actions) {
+    const at = manifest.indexOf(`- key: ${action}\n`);
+    assert.match(manifest.slice(at, at + 400), /actionVerb: GET/, action);
+  }
+  assert.ok(!actions.includes('assign-visit') && !actions.includes('put-rovo-picks'));
 });
