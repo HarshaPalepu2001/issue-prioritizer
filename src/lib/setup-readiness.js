@@ -235,7 +235,10 @@ const FINISH_GUIDES = {
     ],
     link: { label: 'Open request types', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/request-types` },
     rovo: rovoAsk('/manage-request-type', run,
-      `${run.ids.requestTypeId ? 'edit' : 'create'} the request type "${tplOf(run).REQUEST_TYPE.name}" for the ${tplOf(run).WORK_TYPE.name} work type. ` +
+      // Editing names the request type's id too, so Rovo changes this one even if
+      // another request type has the same name (Sachin Girish's 17 Dec idea).
+      `${run.ids.requestTypeId ? 'edit' : 'create'} the request type "${tplOf(run).REQUEST_TYPE.name}"` +
+      `${run.ids.requestTypeId ? ` (request type ID ${run.ids.requestTypeId})` : ''} for the ${tplOf(run).WORK_TYPE.name} work type. ` +
       `Put it in the "${PORTAL_GROUP}" portal group. Make its request form ask, after Summary and in this order: ${portalFormPrompt(run)}. ` +
       'Do not delete anything.')
   }),

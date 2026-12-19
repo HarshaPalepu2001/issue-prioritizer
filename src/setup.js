@@ -325,12 +325,19 @@ export function createSetupHandlers(overrides = {}) {
       if (!isFinished(run)) throw new SetupRefusal('Finish setup first.', 409);
       const { ids } = run;
       const visitType = ids.fields.visitType?.options || {};
+      // Site Address is multi-line (a document) since 17 Dec; spaces set up
+      // before then have a single-line field (plain text). Ask Jira which.
+      const addressId = ids.fields.siteAddress.id;
+      const found = await userJira('GET', `/rest/api/3/field/search?type=custom&id=${encodeURIComponent(addressId)}`);
+      const addressField = found.status < 400 ? (found.body?.values || []).find((field) => field.id === addressId) : null;
+      if (!addressField) throw new SetupRefusal(`Creating the test visit: could not read the Site Address field (${found.status < 400 ? 'not found' : jiraText(found.body) || found.status}).`, 502);
+      const multiLine = String(addressField.schema?.custom || '').endsWith(':textarea');
       const answer = await userJira('POST', '/rest/api/3/issue', {
         fields: {
           project: { id: ids.projectId },
           issuetype: { id: ids.issueTypeId },
           summary: 'Test visit',
-          [ids.fields.siteAddress.id]: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: address }] }] },
+          [addressId]: multiLine ? { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: address }] }] } : address,
           [ids.fields.visitType.id]: { id: visitType.Repair || Object.values(visitType)[0] }
         }
       });

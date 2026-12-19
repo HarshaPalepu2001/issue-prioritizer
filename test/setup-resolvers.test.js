@@ -130,12 +130,15 @@ test('createTestVisit only once setup is finished', async () => {
   await refusal(h.createTestVisit({ address: '  ' }), /Enter an address/);
 });
 
-test('createTestVisit makes a visit with the address and a Visit Type', async () => {
+async function finishedForTestVisit(addressAnswer) {
   const store = memoryStore();
   const sent = [];
-  const { h } = handlers({
+  const { h, calls } = handlers({
     store,
-    jira: { 'POST /rest/api/3/issue': (body) => { sent.push(body); return { status: 201, body: { key: 'NFV-1' } }; } }
+    jira: {
+      'GET /rest/api/3/field/search': addressAnswer,
+      'POST /rest/api/3/issue': (body) => { sent.push(body); return { status: 201, body: { key: 'NFV-1' } }; }
+    }
   });
   const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish'];
   await store.set('setup:latest', 'r');
@@ -144,10 +147,34 @@ test('createTestVisit makes a visit with the address and a Visit Type', async ()
     done,
     ids: { projectId: '10100', issueTypeId: '10001', fields: { siteAddress: { id: 'customfield_1' }, visitType: { id: 'customfield_2', options: { Installation: '5', Repair: '6' } } } }
   });
+  return { h, sent, calls };
+}
+
+const addressFieldOfType = (custom) => (body, path) => {
+  assert.match(path, /[?&]id=customfield_1(&|$)/);
+  return { status: 200, body: { values: [{ id: 'customfield_1', name: 'Site Address', schema: { type: 'string', custom: `com.atlassian.jira.plugin.system.customfieldtypes:${custom}` } }] } };
+};
+
+test('createTestVisit makes a visit with the address and a Visit Type', async () => {
+  const { h, sent } = await finishedForTestVisit(addressFieldOfType('textarea'));
   assert.deepEqual(await h.createTestVisit({ address: '1 Main St, Bengaluru 560001' }), { issueKey: 'NFV-1' });
   assert.deepEqual(sent[0].fields.customfield_2, { id: '6' });
   // Site Address is a multi-line field, as on FV: Jira wants its document format.
   assert.deepEqual(sent[0].fields.customfield_1, { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: '1 Main St, Bengaluru 560001' }] }] });
+});
+
+test('createTestVisit sends plain text to a single-line Site Address (spaces set up before 17 Dec)', async () => {
+  const { h, sent } = await finishedForTestVisit(addressFieldOfType('textfield'));
+  assert.deepEqual(await h.createTestVisit({ address: '1 Main St, Bengaluru 560001' }), { issueKey: 'NFV-1' });
+  assert.equal(sent[0].fields.customfield_1, '1 Main St, Bengaluru 560001');
+});
+
+test('createTestVisit refuses, and creates nothing, when the Site Address field cannot be read', async () => {
+  for (const answer of [{ status: 200, body: { values: [] } }, { status: 403, body: { errorMessages: ['No access'] } }]) {
+    const { h, sent } = await finishedForTestVisit(answer);
+    await refusal(h.createTestVisit({ address: '1 Main St' }), /could not read the Site Address field/);
+    assert.equal(sent.length, 0);
+  }
 });
 
 test('countryFromLocale', () => {

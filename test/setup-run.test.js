@@ -795,7 +795,7 @@ test('finish: each item carries a Rovo chat message built from the template and 
   assert.equal(portal.skill, '/manage-request-type');
   assert.ok(portal.prompt.startsWith('/manage-request-type '), 'the skill leads, so Rovo chat reads it as the command');
   assert.match(portal.prompt, /space NFV \(Field Visits\)/);
-  assert.ok(portal.prompt.includes(`edit the request type "${REQUEST_TYPE.name}"`), 'the space has the request type: edit it');
+  assert.ok(portal.prompt.includes(`edit the request type "${REQUEST_TYPE.name}" (request type ID ${run.ids.requestTypeId}) for the`), 'the space has the request type: edit that one, by its id');
   assert.ok(portal.prompt.includes(`"${PORTAL_GROUP}" portal group`));
   // The form, in the template's order, with this space's own field ids and what is required.
   assert.ok(portal.prompt.includes(`Site Address (${field('siteAddress')}, required), Visit Type (${field('visitType')}, required), Preferred Visit Date (${field('preferredVisitDate')}), Description (description), Attachment (attachment).`));
@@ -815,6 +815,7 @@ test('finish: with no request type yet, the message asks Rovo to create it', asy
   const { items } = await finishChecked((fake, ready) => { delete ready.ids.requestTypeId; });
   assert.ok(items.portal.rovo.prompt.includes(`create the request type "${REQUEST_TYPE.name}"`));
   assert.ok(!items.portal.rovo.prompt.includes('edit the request type'));
+  assert.ok(!items.portal.rovo.prompt.includes('request type ID'), 'no id to name yet');
 });
 
 test('finish: once the group, the form and the SLAs are in Jira, Check again finishes the run', async () => {
