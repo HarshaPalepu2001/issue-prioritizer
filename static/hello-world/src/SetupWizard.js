@@ -20,7 +20,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, rovo, router } from '@forge/bridge';
 import { Avatar } from './App';
-import { SETUP_STEPS, checkInputs, countryName, isFinished, keyFromName, nextStep, stepRows } from './setupSteps';
+import { SETUP_STEPS, canStartOver, checkInputs, countryName, isFinished, keyFromName, nextStep, startActions, stepRows } from './setupSteps';
 import './SetupWizard.css';
 
 const BRIDGE_API = {
@@ -190,8 +190,9 @@ function SettingsFile({ api, onImported }) {
 
 // ── Screen 1: Start ──────────────────────────────────────────────────────
 
-function Start({ api, state, onStart, onResume, onDiscard, onImported }) {
+function Start({ api, state, onStart, onResume, onDiscard, onSummary, onImported }) {
   const unfinished = state.run && !isFinished(state.run);
+  const actions = startActions(state.run);
   return (
     <>
       <div className="sw-title">
@@ -209,11 +210,18 @@ function Start({ api, state, onStart, onResume, onDiscard, onImported }) {
                 Setup of <b>{state.run.inputs?.name}</b> ({state.run.inputs?.key}) stopped at “
                 {SETUP_STEPS.find((step) => step.id === nextStep(state.run))?.label}”.
               </p>
-              <button type="button" className="btn primary" onClick={onResume}>Continue setup</button>
-              {!state.run.ids?.projectId && <button type="button" className="btn" onClick={onDiscard}>Start over</button>}
+              <div className="sw-card-actions">
+                <button type="button" className="btn primary" onClick={onResume}>{actions.label}</button>
+                {actions.startOver && <button type="button" className="btn" onClick={onDiscard}>Start over</button>}
+              </div>
             </>
           ) : (
-            <button type="button" className="btn primary" onClick={onStart}>Set up</button>
+            <div className="sw-card-actions">
+              <button type="button" className="btn primary" onClick={onStart}>{actions.label}</button>
+              {actions.summary && (
+                <button type="button" className="btn" onClick={onSummary}>View setup summary ({state.run.inputs?.key})</button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -430,6 +438,7 @@ function SpaceForm({ api, state, inputs, setInputs, onBack, onCreate, sending, s
             id="sw-name"
             className="sw-input"
             value={inputs.name}
+            placeholder="e.g. Field Visits"
             maxLength={80}
             onChange={(event) => {
               const name = event.target.value;
@@ -451,6 +460,7 @@ function SpaceForm({ api, state, inputs, setInputs, onBack, onCreate, sending, s
             id="sw-key"
             className="sw-input sw-key"
             value={inputs.key}
+            placeholder="e.g. FV"
             maxLength={10}
             onChange={(event) => {
               setKeyEdited(true);
@@ -594,7 +604,7 @@ function FinishItems({ items, nav, api, onCheck, running }) {
   );
 }
 
-function Progress({ run, running, onRetry, nav, api }) {
+function Progress({ run, running, onRetry, onDiscard, nav, api }) {
   const rows = stepRows(run, { running });
   const failed = rows.find((row) => row.state === 'failed');
   const done = rows.filter((row) => row.state === 'done').length;
@@ -624,7 +634,14 @@ function Progress({ run, running, onRetry, nav, api }) {
                 <>
                   <div className="sw-step-error">{row.message || 'Jira refused this step.'}</div>
                   {row.id === 'ready' && run?.readiness?.length > 0 && <Readiness items={run.readiness} />}
-                  {!(finishing && row.id === 'finish') && <button type="button" className="btn primary sw-retry" onClick={onRetry}>Retry</button>}
+                  {!(finishing && row.id === 'finish') && (
+                    <div className="sw-card-actions sw-retry">
+                      <button type="button" className="btn primary" onClick={onRetry} disabled={running}>Retry</button>
+                      {canStartOver(run) && onDiscard && (
+                        <button type="button" className="btn" onClick={onDiscard} disabled={running}>Start over</button>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -845,11 +862,19 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
   // Drops the unfinished run (only when Jira has none of its objects), then
   // shows the start screen again.
   const discard = async () => {
-    const result = await api.invoke('discardSetup', { runId: run.runId });
-    if (result?.success === false) {
-      setLoadError(result.message || 'Could not start over.');
+    try {
+      const result = await api.invoke('discardSetup', { runId: run.runId });
+      if (result?.success === false) {
+        setLoadError(result.message || 'Could not start over.');
+        return;
+      }
+    } catch (caught) {
+      setLoadError(errorText(caught, 'Could not start over.'));
       return;
     }
+    // The run is gone on the server: show the fresh start screen at once.
+    setRun(null);
+    setScreen('start');
     await load();
   };
 
@@ -881,6 +906,7 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
         onStart={() => setScreen('preview')}
         onResume={() => { setScreen('progress'); drive({ ...run, failed: null }); }}
         onDiscard={discard}
+        onSummary={() => setScreen('ready')}
       />
     );
   } else if (screen === 'preview') {
@@ -899,7 +925,7 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
       />
     );
   } else if (screen === 'progress') {
-    body = <Progress run={run} running={running} onRetry={retry} nav={nav} api={api} />;
+    body = <Progress run={run} running={running} onRetry={retry} onDiscard={discard} nav={nav} api={api} />;
   } else {
     body = <Ready api={api} nav={nav} run={run} technicianUrl={state.technicianUrl} onDone={onDone} />;
   }

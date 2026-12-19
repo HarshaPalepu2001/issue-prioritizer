@@ -4,7 +4,8 @@
 // (`npm run preview:setup`). Nothing here talks to Jira.
 //
 // Add ?fail=workflow to the URL to see a failed step and Retry,
-// ?admin=no for a non-admin, ?resume=1 for an unfinished run.
+// ?admin=no for a non-admin, ?resume=1 for an unfinished run,
+// ?finished=1 for a finished one (start screen: another space, summary).
 
 import React from 'react';
 import { SETUP_STEPS } from './setupSteps';
@@ -25,8 +26,11 @@ function fakeServer() {
   let failOnce = params.get('fail');
   let savedSettings = null;
   let finishChecked = false;
-  let run = params.get('resume')
-    ? { runId: 'r0', inputs: { name: 'Field Visits', key: 'FV', people: ['p1'], country: 'in', timeZone: 'Asia/Kolkata' }, done: ['check', 'project', 'fields'], failed: null, warnings: [] }
+  const previewInputs = { name: 'Field Visits', key: 'FV', people: ['p1'], country: 'in', timeZone: 'Asia/Kolkata' };
+  let run = params.get('finished')
+    ? { runId: 'r0', inputs: previewInputs, ids: { projectId: '10151' }, done: SETUP_STEPS.map((step) => step.id), failed: null, warnings: [] }
+    : params.get('resume')
+    ? { runId: 'r0', inputs: previewInputs, done: ['check', 'project', 'fields'], failed: null, warnings: [] }
     : null;
 
   const handlers = {
@@ -54,6 +58,12 @@ function fakeServer() {
       await wait(500);
       run = { runId: 'r1', inputs, done: [], failed: null, warnings: [] };
       return run;
+    },
+    async discardSetup() {
+      await wait(300);
+      if (run?.ids?.projectId) return { success: false, message: 'Jira already has the space. Continue its setup instead.' };
+      run = null;
+      return { discarded: true };
     },
     async runSetupStep() {
       const step = SETUP_STEPS.find((item) => !run.done.includes(item.id)).id;

@@ -19,6 +19,7 @@
                 display: grid; place-items: center; font-weight: 653; font-size: 14px; letter-spacing: .02em; }
 .sw-card h3 { font-size: 16px; line-height: 20px; font-weight: 653; margin: 0; }
 .sw-card p { margin: 4px 0 16px; color: var(--text-subtle); }
+.sw-card-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 /* What you'll get */
 .sw-get + .sw-get { margin-top: 18px; }

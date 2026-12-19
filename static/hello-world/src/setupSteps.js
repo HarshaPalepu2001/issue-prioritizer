@@ -82,6 +82,21 @@ export function isFinished(run) {
 }
 
 /**
+ * Start over drops a run. As the server's discardSetup: only an unfinished
+ * run that Jira has no space for yet.
+ */
+export function canStartOver(run) {
+  return Boolean(run) && !isFinished(run) && !run.ids?.projectId;
+}
+
+/** What the start screen offers for the site's latest run. */
+export function startActions(run) {
+  if (run && !isFinished(run)) return { primary: 'resume', label: 'Continue setup', summary: false, startOver: canStartOver(run) };
+  if (run) return { primary: 'start', label: 'Set up another space', summary: true, startOver: false };
+  return { primary: 'start', label: 'Set up', summary: false, startOver: false };
+}
+
+/**
  * One row per step for the progress screen: done, running (the step being
  * asked for now), failed (with Jira's text), or waiting.
  */

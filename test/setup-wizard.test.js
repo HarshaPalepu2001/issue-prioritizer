@@ -11,7 +11,9 @@ import {
   nextStep,
   isFinished,
   stepRows,
-  countryName
+  countryName,
+  startActions,
+  canStartOver
 } from '../static/hello-world/src/setupSteps.js';
 
 const good = { name: 'Field Visits', key: 'FV', people: ['a1'], country: 'in', timeZone: 'Asia/Kolkata' };
@@ -83,6 +85,50 @@ test('countryName names the country, or falls back to the code', () => {
   assert.equal(countryName('in', 'en'), 'India');
   assert.equal(countryName('gb', 'en'), 'United Kingdom');
   assert.equal(countryName('', 'en'), '');
+});
+
+// ── Start screen and Start over (ported from Sachin Girish's wizard-fix, 19 Dec) ──
+
+const allDone = SETUP_STEPS.map((step) => step.id);
+
+test('startActions: no run yet offers Set up only', () => {
+  assert.deepEqual(startActions(null), { primary: 'start', label: 'Set up', summary: false, startOver: false });
+});
+
+test('startActions: an unfinished run offers Continue setup, and Start over only before Jira has its space', () => {
+  assert.deepEqual(startActions({ done: ['check'], ids: {} }), { primary: 'resume', label: 'Continue setup', summary: false, startOver: true });
+  assert.deepEqual(startActions({ done: ['check', 'project'], ids: { projectId: '10151' } }), { primary: 'resume', label: 'Continue setup', summary: false, startOver: false });
+});
+
+test('startActions: a finished run offers Set up another space and its summary, never Start over', () => {
+  assert.deepEqual(startActions({ done: allDone, ids: { projectId: '10151' } }), { primary: 'start', label: 'Set up another space', summary: true, startOver: false });
+});
+
+test('canStartOver follows the server\'s discard rule: unfinished and no space in Jira yet', () => {
+  assert.equal(canStartOver(null), false);
+  assert.equal(canStartOver({ done: [] }), true);
+  assert.equal(canStartOver({ done: ['check'], ids: {} }), true);
+  assert.equal(canStartOver({ done: ['check'], ids: { projectId: '10151' } }), false);
+  assert.equal(canStartOver({ done: allDone, ids: {} }), false);
+  const server = readFileSync(new URL('../src/setup.js', import.meta.url), 'utf8');
+  assert.match(server, /if \(isFinished\(latest\)\) throw new SetupRefusal/);
+  assert.match(server, /if \(latest\.ids\?\.projectId\) throw new SetupRefusal/);
+});
+
+test('SetupWizard page: start and progress screens use these rules; Start over goes back to the start screen', () => {
+  const source = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
+  assert.match(source, /startActions\(state\.run\)/);
+  assert.match(source, /View setup summary/);
+  const progress = source.slice(source.indexOf('function Progress('), source.indexOf('function Ready('));
+  assert.match(progress, /canStartOver\(run\)/);
+  assert.match(progress, /onDiscard/);
+  const discard = source.slice(source.indexOf('const discard = async'), source.indexOf('const retry ='));
+  assert.match(discard, /setScreen\('start'\)/);
+  // A refused or lost call says so on the page instead of doing nothing.
+  assert.match(discard, /catch \(caught\)/);
+  assert.match(discard, /setLoadError\(errorText\(caught/);
+  assert.match(source, /placeholder="e\.g\. Field Visits"/);
+  assert.match(source, /placeholder="e\.g\. FV"/);
 });
 
 test('SetupWizard page: no "Link existing space", no Facilities template content', () => {
