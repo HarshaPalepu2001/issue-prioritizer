@@ -11,21 +11,24 @@
 // text, never the others. Cost per run of `ready` (all at once): fields 1,
 // screens 1 + 1 per screen + 1 per tab (20 for the template), workflow 2,
 // form 1, people 1 per person, settings 1 storage read: about 30 Jira reads.
-// `finish`: request type 3, SLA fields 6, one visit lookup and its SLAs 2:
-// 11 reads; Check again repeats them.
+// `finish`: request type 3, SLAs 1 (the newest Open visit with its fields):
+// 4 reads; Check again repeats them.
 //
-// What the SLA check can and cannot see: that each SLA exists (an SLA is a
-// custom field of Jira's SLA type, found by name) and, when the space has a
-// visit, that SLA's goal time on that visit (GET /request/{key}/sla). Jira
-// shows an app no start or stop condition, so those are the admin's to copy
-// from the list. The goal check is strict unless `ctx.strictSlaGoals` is
-// false, which Set up sets only in production (15 Dec: reuse what the admin
-// already configured there; development stays an exact copy of FV).
+// What the SLA check can and cannot see. A Forge app cannot read Jira's SLA
+// settings (19 Dec probe: "scope does not match"), so it reads them off an
+// Open visit in the space, where each of the space's SLAs is a field: that
+// all six are this space's own, which start when a visit is created (running)
+// and which start later (not started), pauses, and each running SLA's goal.
+// Where an SLA stops, the later SLAs' goals and the calendar it cannot see;
+// the Rovo /manage-sla message carries those (decisions.md, 19 Dec). The goal
+// check is strict unless `ctx.strictSlaGoals` is false, which Set up sets only
+// in production (15 Dec: reuse what the admin already configured there;
+// development stays an exact copy of FV).
 //
 // No Forge imports.
 
 import {
-  ASSIGNEE_LOCKED_STATUSES, PORTAL_GROUP, SLA_CALENDAR, SLA_FIELD_TYPE,
+  ASSIGNEE_LOCKED_STATUSES, PORTAL_GROUP, SLA_CALENDAR,
   TEMPLATE_SCREENS, TEMPLATE_TRANSITIONS, templateFor
 } from './fv-template.js';
 import { ASSIGN_LOCK_PROPERTY, formsRoute, jiraText, validatorRuleKey } from './setup-run.js';
@@ -243,14 +246,17 @@ const FINISH_GUIDES = {
       'Do not delete anything.')
   }),
   slas: (run) => ({
-    steps: ['Add one SLA for each line below. If one with the same name already exists (Time to resolution), change it instead of adding another.'],
+    steps: [
+      'Add one SLA for each line below. If one with the same name already exists (Time to resolution), change it instead of adding another.',
+      'If the space has no Open visit, create a test visit, then Re-check.'
+    ],
     list: tplOf(run).TEMPLATE_SLAS.map((sla) => slaLine(sla, tplOf(run))),
     link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/sla` },
     rovo: rovoAsk('/manage-sla', run,
       `add one SLA for each line below, with no pause conditions and the ${SLA_CALENDAR}. ` +
       'If one with the same name already exists, change it instead of adding another.\n' +
       tplOf(run).TEMPLATE_SLAS.map((sla) => `- ${slaLine(sla, tplOf(run))}`).join('\n')),
-    note: "Field Trip checks that each SLA exists and, from a visit in the space, its goal time. Jira doesn't show an app an SLA's start and stop conditions, so copy those exactly."
+    note: "Field Trip checks the SLAs on the space's newest Open visit: all six there, the right ones running, no pause, and each running one's goal. Jira doesn't show an app where an SLA stops, so copy the stop statuses exactly."
   })
 };
 
@@ -285,40 +291,52 @@ const FINISH_CHECKS = {
   },
 
   async slas(run, ctx) {
-    // Each SLA is a custom field of Jira's SLA type, so it is found by name.
-    const slas = tplOf(run).TEMPLATE_SLAS;
-    const matches = await Promise.all(slas.map(async (sla) =>
-      listOf(await read(ctx, `/rest/api/3/field/search?query=${enc(sla.name)}&maxResults=50`, `the "${sla.name}" SLA`))
-        .filter((field) => sameName(field.name, sla.name) && field.schema?.custom === SLA_FIELD_TYPE)));
-    const problems = slas.flatMap((sla, index) => {
-      if (!matches[index].length) return [`${sla.name} (missing)`];
-      if (matches[index].length > 1) return [`${sla.name} (${matches[index].length} SLA fields have this name, so Field Trip can't tell which is this space's)`];
-      return [];
-    });
+    // Jira gives a Forge app no SLA settings: its SLA settings endpoint answers
+    // "scope does not match" (19 Dec probe). An Open visit shows them instead:
+    // each SLA of this space, started or not, is a field on it ({ id, name,
+    // ongoingCycle, completedCycles }), and only this space's SLAs are there.
+    // One read: the newest Open visit with all its fields.
+    const tpl = tplOf(run);
+    const open = run.ids.statuses?.open;
+    if (!open) throw new NotReady('Set up has no record of the space\'s Open status.');
+    const jql = `project = "${run.inputs.key}" AND status = ${open} ORDER BY created DESC`;
+    const visit = (await read(ctx, `/rest/api/3/search/jql?jql=${enc(jql)}&maxResults=1&fields=*all`, "the space's newest Open visit"))?.issues?.[0];
+    if (!visit?.key) throw new NotReady('Field Trip checks the SLAs on an Open visit, and the space has none. Create a test visit, then Re-check.');
 
-    // The ids the app shows technicians, the manager page and Rovo: set only
-    // after every read above answered, and never a guess. As on mgtechdemo's
-    // FV, only SLAs with a goal are shown, in the template's order; a name
-    // two fields share is left out until the admin has one.
-    run.slaFields = slas.flatMap((sla, index) =>
-      (sla.goalHours !== null && matches[index].length === 1 ? [{ id: matches[index][0].id, name: sla.name }] : []));
-
-    // On the newest visit in the space, each SLA Jira has started shows its
-    // goal time. An SLA not on that visit is not judged from it.
-    const visits = (await read(ctx, `/rest/api/3/search/jql?jql=${enc(`project = "${run.inputs.key}" ORDER BY created DESC`)}&maxResults=1&fields=summary`, "the space's newest visit"))?.issues || [];
-    if (visits[0]?.key) {
-      const onVisit = listOf(await read(ctx, `/rest/servicedeskapi/request/${enc(visits[0].key)}/sla`, `the SLAs on ${visits[0].key}`));
-      for (const sla of slas) {
-        const metric = onVisit.find((item) => sameName(item.name, sla.name));
-        const millis = metric?.ongoingCycle?.goalDuration?.millis
-          ?? [...(metric?.completedCycles || [])].reverse().find((cycle) => cycle.goalDuration)?.goalDuration?.millis;
+    const onVisit = Object.entries(visit.fields || {})
+      .filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value) && Array.isArray(value.completedCycles))
+      .map(([fieldId, value]) => ({ fieldId, ...value }));
+    const problems = [];
+    const found = [];
+    for (const sla of tpl.TEMPLATE_SLAS) {
+      const named = onVisit.filter((item) => sameName(item.name, sla.name));
+      if (!named.length) { problems.push(`${sla.name} (missing)`); continue; }
+      if (named.length > 1) { problems.push(`${sla.name} (${named.length} SLAs in the space have this name)`); continue; }
+      const [item] = named;
+      found.push({ sla, item });
+      // What an Open visit can show: which SLAs start when a visit is created
+      // (running now) and which start later (not started yet), pauses, and
+      // the goal of each running one. Where an SLA stops, the goals of the
+      // later ones and the calendar it cannot show.
+      const atCreation = sla.start.includes('created');
+      const running = item.ongoingCycle;
+      if (atCreation && !running) problems.push(`${sla.name} (not running on ${visit.key}; it must start when a visit is created)`);
+      if (!atCreation && (running || item.completedCycles.length)) problems.push(`${sla.name} (already started on ${visit.key}; it must start at ${joined(sla.start, tpl)})`);
+      if (running?.paused === true) problems.push(`${sla.name} (paused on ${visit.key}; it must never pause)`);
+      if (atCreation && running && sla.goalHours !== null) {
+        const millis = running.goalDuration?.millis;
+        if (!Number.isFinite(millis)) problems.push(`${sla.name} (no goal)`);
         // Strict (any environment but production, or unknown): the goal must be
         // FV's. In production an SLA the admin already has keeps its own goal.
-        if (ctx.strictSlaGoals !== false && sla.goalHours !== null && Number.isFinite(millis) && millis !== sla.goalHours * 3600000) {
-          problems.push(`${sla.name} (goal is ${hours(millis)}, not ${sla.goalHours} h)`);
-        }
+        else if (ctx.strictSlaGoals !== false && millis !== sla.goalHours * 3600000) problems.push(`${sla.name} (goal is ${hours(millis)}, not ${sla.goalHours} h)`);
       }
     }
+
+    // The ids the app shows technicians, the manager page and Rovo: this
+    // space's own SLA fields, read off its visit, never found by name across
+    // the site. As on mgtechdemo's FV, only SLAs with a goal, in the
+    // template's order.
+    run.slaFields = found.filter(({ sla }) => sla.goalHours !== null).map(({ sla, item }) => ({ id: item.fieldId, name: sla.name }));
     if (problems.length) throw new NotReady(`SLAs not as Field Trip needs: ${problems.join(', ')}.`);
   }
 };

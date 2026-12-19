@@ -13,7 +13,8 @@ import {
   stepRows,
   countryName,
   startActions,
-  canStartOver
+  canStartOver,
+  showsSummary
 } from '../static/hello-world/src/setupSteps.js';
 
 const good = { name: 'Field Visits', key: 'FV', people: ['a1'], country: 'in', timeZone: 'Asia/Kolkata' };
@@ -113,6 +114,15 @@ test('canStartOver follows the server\'s discard rule: unfinished and no space i
   const server = readFileSync(new URL('../src/setup.js', import.meta.url), 'utf8');
   assert.match(server, /if \(isFinished\(latest\)\) throw new SetupRefusal/);
   assert.match(server, /if \(latest\.ids\?\.projectId\) throw new SetupRefusal/);
+});
+
+test('showsSummary: from Finish in Jira on, not before', () => {
+  const upTo = (step) => SETUP_STEPS.slice(0, SETUP_STEPS.findIndex((item) => item.id === step)).map((item) => item.id);
+  assert.equal(showsSummary(null), false);
+  assert.equal(showsSummary({ done: upTo('ready') }), false);
+  assert.equal(showsSummary({ done: upTo('finish') }), true);
+  assert.equal(showsSummary({ done: upTo('finish'), failed: { step: 'finish', message: 'One thing is left to do in Jira.' } }), true);
+  assert.equal(showsSummary({ done: SETUP_STEPS.map((item) => item.id) }), true);
 });
 
 test('SetupWizard page: start and progress screens use these rules; Start over goes back to the start screen', () => {

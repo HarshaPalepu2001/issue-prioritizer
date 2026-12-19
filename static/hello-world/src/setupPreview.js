@@ -5,7 +5,8 @@
 //
 // Add ?fail=workflow to the URL to see a failed step and Retry,
 // ?admin=no for a non-admin, ?resume=1 for an unfinished run,
-// ?finished=1 for a finished one (start screen: another space, summary).
+// ?finished=1 for a finished one (start screen: another space, summary),
+// ?finish=done to pass Finish in Jira on the first check.
 
 import React from 'react';
 import { SETUP_STEPS } from './setupSteps';
@@ -95,13 +96,13 @@ function fakeServer() {
               rovo: { skill: '/manage-request-type', prompt: `/manage-request-type In the Jira Service Management space ${key} (${run.inputs.name}), edit the request type "Book a field visit" for the Field Visit work type. Put it in the "General" portal group. Make its request form ask, after Summary and in this order: Site Address (customfield_10001, required), Visit Type (customfield_10002, required), Preferred Visit Date (customfield_10003), Description (description), Attachment (attachment). Do not delete anything.` }
             },
             {
-              id: 'slas', label: 'SLAs', ok: false, detail: 'SLAs not as Field Trip needs: Time to dispatch (missing), Time to start trip (missing).',
-              steps: ['Add one SLA for each line below. If one with the same name already exists (Time to resolution), change it instead of adding another.'],
+              id: 'slas', label: 'SLAs', ok: false, detail: 'Field Trip checks the SLAs on an Open visit, and the space has none. Create a test visit, then Re-check.',
+              steps: ['Add one SLA for each line below. If one with the same name already exists (Time to resolution), change it instead of adding another.', 'If the space has no Open visit, create a test visit, then Re-check.'],
               list: ['Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.',
                 'Time to start trip: starts at Assigned; stops at En Route or Cancelled; never pauses; goal 1 h on the Sample 9-5 Calendar.'],
               link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${key}/settings/sla` },
               rovo: { skill: '/manage-sla', prompt: `/manage-sla In the Jira Service Management space ${key} (${run.inputs.name}), add one SLA for each line below, with no pause conditions and the Sample 9-5 Calendar. If one with the same name already exists, change it instead of adding another.\n- Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.\n- Time to start trip: starts at Assigned; stops at En Route or Cancelled; never pauses; goal 1 h on the Sample 9-5 Calendar.` },
-              note: "Field Trip checks that each SLA exists and, from a visit in the space, its goal time. Jira doesn't show an app an SLA's start and stop conditions, so copy those exactly."
+              note: "Field Trip checks the SLAs on the space's newest Open visit: all six there, the right ones running, no pause, and each running one's goal. Jira doesn't show an app where an SLA stops, so copy the stop statuses exactly."
             }
           ],
           failed: { step, message: '2 things are left to do in Jira.' }
@@ -113,6 +114,20 @@ function fakeServer() {
         run = { ...run, failed: { step, message: 'Workflow validation failed: the rule "forge:expression-validator" refers to an extension that is not installed on this site.' } };
         return run;
       }
+      // What a passed readiness check leaves on the run, as the server does.
+      if (step === 'ready') {
+        const ok = (id, label) => ({ id, label, ok: true, detail: null });
+        run = {
+          ...run,
+          ids: { projectId: '10151', requestTypeId: '207', fields: { siteAddress: { id: 'customfield_11084' }, visitType: { id: 'customfield_11085' } } },
+          readiness: [
+            ok('workType', 'Field Visit work type'), ok('fields', 'Fields'), ok('screens', 'Screens and tabs'), ok('workflow', 'Workflow and visit checks'), ok('form', 'On-site checklist'),
+            ok('people', 'Assignable technicians'), ok('app', 'Field Trip panel and technician app'), ok('dispatcher', 'Rovo Dispatcher'), ok('auditor', 'Field Trip Auditor')
+          ]
+        };
+      }
+      // A passed Finish shows both items done on the summary.
+      if (step === 'finish' && run.finish) run = { ...run, finish: run.finish.map((item) => ({ ...item, ok: true, detail: null })) };
       const warnings = step === 'requestType' ? ['Add Site Address to the "Book a field visit" portal form (see instructions).'] : run.warnings;
       run = { ...run, done: [...run.done, step], failed: null, warnings: params.get('warn') ? warnings : run.warnings };
       return run;

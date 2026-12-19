@@ -124,13 +124,13 @@ test('runSetupStep: a second tab waits while the first holds the run; a stale ru
   await refusal(h.runSetupStep({ runId: 'run-1' }, {}), /newer setup/);
 });
 
-test('createTestVisit only once setup is finished', async () => {
+test('createTestVisit only once the space is built and checked', async () => {
   const { h } = handlers();
   await refusal(h.createTestVisit({ address: '1 Main St' }), /Finish setup first/);
   await refusal(h.createTestVisit({ address: '  ' }), /Enter an address/);
 });
 
-async function finishedForTestVisit(addressAnswer) {
+async function finishedForTestVisit(addressAnswer, done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish']) {
   const store = memoryStore();
   const sent = [];
   const { h, calls } = handlers({
@@ -140,7 +140,6 @@ async function finishedForTestVisit(addressAnswer) {
       'POST /rest/api/3/issue': (body) => { sent.push(body); return { status: 201, body: { key: 'NFV-1' } }; }
     }
   });
-  const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish'];
   await store.set('setup:latest', 'r');
   await store.set('setup:run:r', {
     runId: 'r',
@@ -154,6 +153,15 @@ const addressFieldOfType = (custom) => (body, path) => {
   assert.match(path, /[?&]id=customfield_1(&|$)/);
   return { status: 200, body: { values: [{ id: 'customfield_1', name: 'Site Address', schema: { type: 'string', custom: `com.atlassian.jira.plugin.system.customfieldtypes:${custom}` } }] } };
 };
+
+test('createTestVisit works at Finish in Jira too (the SLA check reads an Open visit), not before Ready passed', async () => {
+  const atFinish = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'];
+  const open = await finishedForTestVisit(addressFieldOfType('textarea'), atFinish);
+  assert.deepEqual(await open.h.createTestVisit({ address: '1 Main St' }), { issueKey: 'NFV-1' });
+  const early = await finishedForTestVisit(addressFieldOfType('textarea'), atFinish.slice(0, -1));
+  await refusal(early.h.createTestVisit({ address: '1 Main St' }), /Finish setup first/);
+  assert.equal(early.sent.length, 0);
+});
 
 test('createTestVisit makes a visit with the address and a Visit Type', async () => {
   const { h, sent } = await finishedForTestVisit(addressFieldOfType('textarea'));

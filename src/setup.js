@@ -322,7 +322,9 @@ export function createSetupHandlers(overrides = {}) {
       if (!address) throw new SetupRefusal('Enter an address.');
       if (address.length > 255) throw new SetupRefusal('Use 255 characters or fewer.');
       const run = await latestRun();
-      if (!isFinished(run)) throw new SetupRefusal('Finish setup first.', 409);
+      // Once every built part passed (the run is at Finish or done): the SLA
+      // check reads the SLAs off an Open visit, so the visit comes first.
+      if (!run || !(isFinished(run) || nextStep(run) === 'finish')) throw new SetupRefusal('Finish setup first.', 409);
       const { ids } = run;
       const visitType = ids.fields.visitType?.options || {};
       // Site Address is multi-line (a document) since 17 Dec; spaces set up

@@ -74,9 +74,16 @@ function fakeJira(options = {}) {
     portalFields: {},
     // A new service space's own two SLAs are custom fields of Jira's SLA type (prasadamlokesh SMW, 15 Dec).
     slaFields: ['Time to first response', 'Time to resolution'],
-    // Visits in the space, newest first, and the SLAs Jira shows on the newest.
+    // The space's own SLAs as Jira shows them on its visits (fields with
+    // { id, name, completedCycles, ongoingCycle }): a new service space has
+    // Jira's two, both started when a request is created.
+    spaceSlas: [
+      { name: 'Time to first response', fieldId: 'customfield_sla_Time to first response', start: 'created', goalMillis: 8 * 3600000 },
+      { name: 'Time to resolution', fieldId: 'customfield_sla_Time to resolution', start: 'created', goalMillis: 16 * 3600000 }
+    ],
+    // Open visits in the space, newest first, and the last JQL asked for them.
     visits: [],
-    requestSlas: [],
+    lastJql: null,
     refuseRead: null
   };
   const created = (what, item) => {
@@ -324,10 +331,19 @@ function fakeJira(options = {}) {
     if (method === 'GET' && /^\/rest\/servicedeskapi\/servicedesk\/[^/]+\/requesttypegroup$/.test(p)) {
       return { values: [{ id: '1', name: 'General' }, { id: '2', name: 'Need approval' }] };
     }
-    if (method === 'GET' && p === '/rest/api/3/search/jql') return { issues: state.visits.slice(0, 1).map((key) => ({ key })) };
-    if (method === 'GET' && (m = /^\/rest\/servicedeskapi\/request\/([^/]+)\/sla$/.exec(p))) {
-      if (state.refuseRead === 'sla') return { status: 403, body: { errorMessage: 'You are not an agent of this service space.' } };
-      return { values: state.requestSlas };
+    if (method === 'GET' && p === '/rest/api/3/search/jql') {
+      if (state.refuseRead === 'sla') return { status: 400, body: { errorMessages: ['The value of field status is invalid.'] } };
+      state.lastJql = q('jql');
+      const slaField = (sla) => ({
+        id: String(state.spaceSlas.indexOf(sla) + 100),
+        name: sla.name,
+        completedCycles: sla.completed ? [{ goalDuration: { millis: sla.goalMillis } }] : [],
+        ...(sla.start === 'created' && !sla.completed
+          ? { ongoingCycle: { paused: Boolean(sla.paused), ...(sla.goalMillis === null ? {} : { goalDuration: { millis: sla.goalMillis } }) } }
+          : {})
+      });
+      const fields = () => ({ summary: 'Test visit', status: { id: '1' }, ...Object.fromEntries(state.spaceSlas.map((sla) => [sla.fieldId, slaField(sla)])) });
+      return { issues: state.visits.slice(0, 1).map((key) => ({ key, fields: fields() })) };
     }
     if (method === 'GET' && p === '/rest/api/3/user/assignable/search') {
       return state.roleActors.includes(q('accountId')) ? [{ accountId: q('accountId') }] : [];
@@ -758,10 +774,21 @@ function doTheHandWork(fake, run) {
   fake.state.portalGroups[run.ids.requestTypeId] = ['1'];
   fake.state.portalFields[run.ids.requestTypeId] = ['summary', ...PORTAL_FORM.map((item) => item.id || field(item.key))]
     .map((fieldId) => ({ fieldId, required: fieldId === field('siteAddress') || fieldId === field('visitType') || fieldId === 'summary' }));
-  fake.state.slaFields = [...new Set([...fake.state.slaFields, ...TEMPLATE_SLAS.map((sla) => sla.name)])];
+  // The six SLAs as the Rovo message asks (Time to resolution changed, not
+  // added; Jira's Time to first response left as it is), and the test visit.
+  const others = fake.state.spaceSlas.filter((sla) => !TEMPLATE_SLAS.some((ours) => ours.name === sla.name));
+  fake.state.spaceSlas = [...others, ...TEMPLATE_SLAS.map((sla) => ({
+    name: sla.name,
+    fieldId: `customfield_sla_${sla.name}`,
+    start: sla.start.includes('created') ? 'created' : 'later',
+    goalMillis: sla.goalHours === null ? null : sla.goalHours * 3600000
+  }))];
+  fake.state.visits = ['NFV-1'];
 }
 
-const onVisit = (sla, hours) => ({ name: sla.name, completedCycles: hours === null ? [] : [{ goalDuration: { millis: hours * 3600000 } }] });
+/** One of the space's SLAs, to change what Jira shows on the visit. */
+const spaceSla = (fake, name) => fake.state.spaceSlas.find((sla) => sla.name === name);
+const dropSla = (fake, name) => { fake.state.spaceSlas = fake.state.spaceSlas.filter((sla) => sla.name !== name); };
 
 test('finish: a fresh space is not finished; each item says what to do in Jira and where', async () => {
   const { run, items, reads, madeNothing } = await finishChecked();
@@ -776,13 +803,14 @@ test('finish: a fresh space is not finished; each item says what to do in Jira a
     'Open its form and make it ask, after Summary: Site Address (required), Visit Type (required), Preferred Visit Date, Description, Attachment.'
   ]);
   assert.deepEqual(items.portal.link, { label: 'Open request types', path: '/jira/servicedesk/projects/NFV/settings/request-types' });
-  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (missing), Time to start trip (missing), Time to arrive on site (missing), Time to collect feedback (missing), On-site time (missing).');
-  assert.equal(items.slas.steps.length, 1);
+  assert.equal(items.slas.detail, 'Field Trip checks the SLAs on an Open visit, and the space has none. Create a test visit, then Re-check.');
+  assert.equal(items.slas.steps.length, 2);
+  assert.match(items.slas.steps[1], /create a test visit/);
   assert.equal(items.slas.list.length, TEMPLATE_SLAS.length);
   assert.equal(items.slas.list[0], 'Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.');
   assert.equal(items.slas.list[5], 'On-site time: starts at In Progress; stops at Visit Complete or Cancelled; never pauses; no goal.');
   assert.deepEqual(items.slas.link, { label: 'Open SLAs', path: '/jira/servicedesk/projects/NFV/settings/sla' });
-  assert.match(items.slas.note, /start and stop conditions/);
+  assert.match(items.slas.note, /where an SLA stops/);
   assert.ok(madeNothing, 'the check only reads');
   assert.ok(reads <= 12, `${reads} Jira reads`);
 });
@@ -835,7 +863,7 @@ test('finish: Check again after a partial fix still names only what is left', as
   const first = await runSetupStep(ready, ctx);
   assert.equal(first.failed.message, '2 things are left to do in Jira.');
   doTheHandWork(fake, ready);
-  fake.state.slaFields = fake.state.slaFields.filter((name) => name !== 'On-site time');
+  dropSla(fake, 'On-site time');
   const second = await runSetupStep({ ...first, failed: null }, ctx);
   assert.equal(second.failed.message, 'One thing is left to do in Jira.');
   assert.deepEqual(second.finish.filter((item) => !item.ok).map((item) => item.id), ['slas']);
@@ -867,51 +895,72 @@ test('finish: without a request type, the list starts with adding one', async ()
   assert.equal(items.portal.steps[0], 'Add a request type named "Book a field visit" for the Field Visit work type.');
 });
 
-test('finish: a field with an SLA\'s name that is not an SLA does not count', async () => {
+test('finish: SLAs are read off the newest Open visit of this space only', async () => {
+  const { fake, run } = await finishChecked((fake, ready) => doTheHandWork(fake, ready));
+  assert.equal(run.failed, null);
+  assert.equal(fake.state.lastJql, `project = "NFV" AND status = ${run.ids.statuses.open} ORDER BY created DESC`);
+});
+
+test("finish: an SLA field on the site but not among this space's SLAs does not count", async () => {
   const { items } = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
-    fake.state.slaFields = fake.state.slaFields.filter((name) => name !== 'Time to dispatch');
-    fake.state.fields.push({ id: 'customfield_9', name: 'Time to dispatch', schema: { custom: 'com.atlassian.jira.plugin.system.customfieldtypes:float' } });
+    // Another space has "Time to dispatch"; the site-wide field search finds it, the visit does not.
+    fake.state.slaFields.push('Time to dispatch');
+    dropSla(fake, 'Time to dispatch');
   });
   assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (missing).');
 });
 
-test('finish: with a visit in the space, each SLA Jira has started must have FV\'s goal time', async () => {
-  const wrong = await finishChecked((fake, ready) => {
+test('finish: an SLA that starts at the wrong time is named, with where it must start', async () => {
+  const { items } = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
-    fake.state.visits = ['NFV-3', 'NFV-2'];
-    fake.state.requestSlas = TEMPLATE_SLAS.map((sla) => onVisit(sla, sla.name === 'Time to start trip' ? 2 : sla.goalHours));
+    spaceSla(fake, 'Time to dispatch').start = 'later';
+    spaceSla(fake, 'Time to start trip').start = 'created';
   });
-  assert.equal(wrong.items.slas.detail, 'SLAs not as Field Trip needs: Time to start trip (goal is 2 h, not 1 h).');
-
-  const right = await finishChecked((fake, ready) => {
-    doTheHandWork(fake, ready);
-    fake.state.visits = ['NFV-3'];
-    // An ongoing SLA shows its goal on the ongoing cycle; one Jira has not started on this visit is not judged from it.
-    fake.state.requestSlas = TEMPLATE_SLAS.slice(0, 3).map((sla) => ({ name: sla.name, ongoingCycle: { goalDuration: { millis: sla.goalHours * 3600000 } } }));
-  });
-  assert.equal(right.run.failed, null);
+  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (not running on NFV-1; it must start when a visit is created), Time to start trip (already started on NFV-1; it must start at Assigned).');
 });
 
-test('finish: in production an existing SLA keeps its own goal; anywhere else it must be FV\'s', async () => {
+test('finish: an SLA that already stopped on an Open visit, or paused, is not as FV has it', async () => {
+  const { items } = await finishChecked((fake, ready) => {
+    doTheHandWork(fake, ready);
+    spaceSla(fake, 'Time to arrive on site').completed = true;
+    spaceSla(fake, 'Time to resolution').paused = true;
+  });
+  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to arrive on site (not running on NFV-1; it must start when a visit is created), Time to resolution (paused on NFV-1; it must never pause).');
+});
+
+test("finish: a running SLA must have FV's goal outside production; in production any goal, but a goal", async () => {
   const prepare = (fake, ready) => {
     doTheHandWork(fake, ready);
-    fake.state.visits = ['NFV-3', 'NFV-2'];
-    fake.state.requestSlas = TEMPLATE_SLAS.map((sla) => onVisit(sla, sla.name === 'Time to start trip' ? 2 : sla.goalHours));
+    spaceSla(fake, 'Time to dispatch').goalMillis = 3 * 3600000;
   };
+  const dev = await finishChecked(prepare, { strictSlaGoals: true });
+  assert.equal(dev.items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (goal is 3 h, not 2 h).');
   const prod = await finishChecked(prepare, { strictSlaGoals: false });
   assert.equal(prod.items.slas.ok, true);
-  const dev = await finishChecked(prepare, { strictSlaGoals: true });
-  assert.equal(dev.items.slas.detail, 'SLAs not as Field Trip needs: Time to start trip (goal is 2 h, not 1 h).');
+
+  const noGoal = await finishChecked((fake, ready) => {
+    doTheHandWork(fake, ready);
+    spaceSla(fake, 'Time to resolution').goalMillis = null;
+  }, { strictSlaGoals: false });
+  assert.equal(noGoal.items.slas.detail, 'SLAs not as Field Trip needs: Time to resolution (no goal).');
+});
+
+test('finish: two SLAs with one name in the space are not guessed between', async () => {
+  const { items, slaSaved } = await finishChecked((fake, ready) => {
+    doTheHandWork(fake, ready);
+    fake.state.spaceSlas.push({ name: 'Time to resolution', fieldId: 'customfield_99999', start: 'created', goalMillis: 16 * 3600000 });
+  });
+  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to resolution (2 SLAs in the space have this name).');
+  assert.ok(!slaSaved[0].slaFields.some((sla) => sla.name === 'Time to resolution'));
 });
 
 test('finish: a Jira refusal fails only its own item, with Jira\'s words', async () => {
   const { items } = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
-    fake.state.visits = ['NFV-1'];
     fake.state.refuseRead = 'sla';
   });
-  assert.equal(items.slas.detail, "Couldn't read the SLAs on NFV-1: You are not an agent of this service space.");
+  assert.equal(items.slas.detail, "Couldn't read the space's newest Open visit: The value of field status is invalid.");
   assert.equal(items.portal.ok, true);
 });
 
@@ -986,33 +1035,20 @@ test("finish: with all six SLAs in Jira, the five with a goal are saved in the t
 test('finish: an SLA missing in Jira is left out of what is saved, and the finish still asks for it', async () => {
   const { run, slaSaved } = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
-    fake.state.slaFields = fake.state.slaFields.filter((name) => name !== 'Time to dispatch');
+    dropSla(fake, 'Time to dispatch');
   });
   assert.equal(run.failed.step, 'finish');
   assert.deepEqual(slaSaved[0].slaFields, slaEntries(WITH_A_GOAL.filter((name) => name !== 'Time to dispatch')));
 });
 
-test('finish: two SLA fields with one name are not guessed between: neither is saved and the SLA is not finished', async () => {
-  const { run, items, slaSaved } = await finishChecked((fake, ready) => {
-    doTheHandWork(fake, ready);
-    fake.state.fields.push({ id: 'customfield_99999', name: 'Time to resolution', schema: { custom: SLA_FIELD_TYPE } });
-  });
-  assert.equal(run.failed.step, 'finish');
-  assert.match(items.slas.detail, /Time to resolution \(2 SLA fields have this name/);
-  assert.ok(!slaSaved[0].slaFields.some((sla) => sla.name === 'Time to resolution'));
-  assert.equal(slaSaved[0].slaFields.length, WITH_A_GOAL.length - 1);
-});
+test('finish: with no Open visit, or when Jira cannot answer, nothing is saved and what is saved stays as it is', async () => {
+  const none = await finishChecked((fake, ready) => { doTheHandWork(fake, ready); fake.state.visits = []; });
+  assert.equal(none.run.failed.step, 'finish');
+  assert.deepEqual(none.slaSaved, []);
 
-test('finish: when Jira cannot answer an SLA read, nothing is saved and what is saved stays as it is', async () => {
-  const { run, slaSaved } = await finishChecked((fake, ready, ctx) => {
-    doTheHandWork(fake, ready);
-    const original = ctx.jira;
-    ctx.jira = async (method, path, ...rest) => (path.includes('field/search?query=Time%20to%20dispatch')
-      ? { status: 503, body: { errorMessages: ['Unavailable'] } }
-      : original(method, path, ...rest));
-  });
-  assert.equal(run.failed.step, 'finish');
-  assert.deepEqual(slaSaved, []);
+  const refused = await finishChecked((fake, ready) => { doTheHandWork(fake, ready); fake.state.refuseRead = 'sla'; });
+  assert.equal(refused.run.failed.step, 'finish');
+  assert.deepEqual(refused.slaSaved, []);
 });
 
 test('finish: a refused save fails the finish step plainly', async () => {
@@ -1109,9 +1145,10 @@ test('test names: ready, finish and the Rovo messages use the tagged names, and 
   const ready = await runSetupStep(built1, ctx);
   assert.equal(ready.failed, null, JSON.stringify(ready.failed));
 
+  fake.state.visits = ['NFV-1'];
   const first = await runSetupStep(ready, ctx);
   const items = Object.fromEntries(first.finish.map((item) => [item.id, item]));
-  // The site's own default "Time to resolution" is not this space's SLA.
+  // The space's own default "Time to resolution" is not the tagged SLA.
   assert.match(items.slas.detail, /NFV Time to resolution \(missing\)/);
   assert.equal(items.slas.list[0], 'NFV Time to dispatch: starts at Issue created; stops at NFV Assigned or NFV Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.');
   assert.ok(items.portal.steps.every((step) => !/"Book a field visit"/.test(step)), 'no untagged request type name in the steps');
@@ -1127,7 +1164,9 @@ test('test names: ready, finish and the Rovo messages use the tagged names, and 
   fake.state.portalGroups[first.ids.requestTypeId] = ['1'];
   fake.state.portalFields[first.ids.requestTypeId] = ['summary', ...templateFor(TAG).PORTAL_FORM.map((item) => item.id || field(item.key))]
     .map((fieldId) => ({ fieldId, required: fieldId === field('siteAddress') || fieldId === field('visitType') || fieldId === 'summary' }));
-  fake.state.slaFields = [...fake.state.slaFields, ...templateFor(TAG).TEMPLATE_SLAS.map((sla) => sla.name)];
+  fake.state.spaceSlas = [...fake.state.spaceSlas, ...templateFor(TAG).TEMPLATE_SLAS.map((sla) => ({
+    name: sla.name, fieldId: `customfield_sla_${sla.name}`, start: sla.start.includes('created') ? 'created' : 'later', goalMillis: sla.goalHours === null ? null : sla.goalHours * 3600000
+  }))];
   const done = await runSetupStep(first, ctx);
   assert.equal(nextStep(done), null, JSON.stringify(done.failed));
   assert.deepEqual(slaSaved.at(-1).slaFields.map((sla) => sla.name), ['NFV Time to dispatch', 'NFV Time to start trip', 'NFV Time to arrive on site', 'NFV Time to resolution', 'NFV Time to collect feedback']);

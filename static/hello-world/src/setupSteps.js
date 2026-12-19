@@ -82,6 +82,14 @@ export function isFinished(run) {
 }
 
 /**
+ * The summary screen (what was built, what is left to do in Jira, the test
+ * visit) shows once every built part passed: at Finish in Jira, and after.
+ */
+export function showsSummary(run) {
+  return isFinished(run) || nextStep(run) === 'finish';
+}
+
+/**
  * Start over drops a run. As the server's discardSetup: only an unfinished
  * run that Jira has no space for yet.
  */
