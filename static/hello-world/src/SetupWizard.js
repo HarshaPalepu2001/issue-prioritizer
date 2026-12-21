@@ -904,6 +904,7 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
   // Ask for one step at a time until the run is finished or a step fails.
   const drive = useCallback(async (start) => {
     let current = start;
+    let autoRetriedProject = false;
     setRunning(true);
     try {
       while (alive.current && nextStep(current) && !(current.failed && current.failed.step === nextStep(current))) {
@@ -913,10 +914,25 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
           if (step === 'ready') payload.rovoEnabled = await rovoOn(api);
           const result = await api.invoke('runSetupStep', payload);
           if (!result || !result.runId) throw new Error(result?.message || 'Setup did not answer.');
+          // Provisioning a JSM space can outlive one invocation even though Jira finished it;
+          // wait briefly and re-check once automatically before surfacing Retry.
+          if (result.failed?.step === 'project' && /did not answer in time/i.test(result.failed.message || '') && !autoRetriedProject) {
+            autoRetriedProject = true;
+            current = { ...result, failed: null };
+            if (alive.current) setRun(current);
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            continue;
+          }
           current = result;
           // Another tab is running this step: wait, then ask again.
           if (result.busy) await new Promise((resolve) => setTimeout(resolve, 3000));
         } catch (caught) {
+          if (step === 'project' && !autoRetriedProject) {
+            autoRetriedProject = true;
+            if (alive.current) setRun({ ...current, failed: null });
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            continue;
+          }
           // The step may have finished in Jira even though the answer was lost;
           // Retry asks the server, which records rather than repeats it.
           current = { ...current, failed: { step, message: errorText(caught, 'Setup did not answer.') } };

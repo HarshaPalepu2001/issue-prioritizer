@@ -96,8 +96,8 @@ export function jiraText(body) {
   return parts.filter((part) => typeof part === 'string' && part.trim()).map((part) => part.trim()).join(' ');
 }
 
-async function call(ctx, method, path, body, what, headers) {
-  const response = await ctx.jira(method, path, body, headers);
+async function call(ctx, method, path, body, what, headers, policy) {
+  const response = await ctx.jira(method, path, body, headers, policy);
   if (response.status >= 400) {
     const reason = jiraText(response.body);
     throw new StepError(`${what}: ${reason || `Jira answered ${response.status}.`}`);
@@ -232,6 +232,8 @@ async function stepProject(run, ctx) {
       }
       run.ids.projectId = String(existing.body.id);
     } else if (existing.status === 404) {
+      // Provisioning a JSM space synchronously often takes 10–18 s in Jira Cloud;
+      // give this single POST most of the 22 s request budget instead of the 10 s default.
       const created = await call(ctx, 'POST', '/rest/api/3/project', {
         key,
         name,
@@ -240,15 +242,17 @@ async function stepProject(run, ctx) {
         projectTemplateKey: PROJECT_TEMPLATE,
         assigneeType: 'UNASSIGNED',
         description: described(run, 'Field visits run with Field Trip.')
-      }, 'Creating the space');
+      }, 'Creating the space', undefined, { timeoutMs: 20000, totalTimeoutMs: 20000 });
       run.ids.projectId = String(created.id);
     } else {
       throw new StepError(`Looking up the space: ${jiraText(existing.body) || `Jira answered ${existing.status}.`}`);
     }
     await ctx.checkpoint(run);
+    if (!enough(ctx)) return false;
   }
 
   if (!run.ids.issueTypeId) {
+    if (!enough(ctx)) return false;
     const types = await call(ctx, 'GET', `/rest/api/3/issuetype/project?projectId=${enc(run.ids.projectId)}`, undefined, 'Reading work types');
     const standard = listOf(types).find((type) => !type.subtask && (type.hierarchyLevel ?? 0) === 0);
     if (!standard) throw new StepError('The new space has no work type to use for visits.');
@@ -257,6 +261,7 @@ async function stepProject(run, ctx) {
   }
 
   if (!run.ids.serviceDeskId) {
+    if (!enough(ctx)) return false;
     for (let start = 0; start < 5000; start += 50) {
       const page = await call(ctx, 'GET', `/rest/servicedeskapi/servicedesk?start=${start}&limit=50`, undefined, 'Finding the service space');
       const desk = listOf(page).find((item) => String(item.projectId) === run.ids.projectId);
@@ -271,6 +276,7 @@ async function stepProject(run, ctx) {
   }
 
   if (run.adminAccountId && !run.progress?.adminRolesAdded) {
+    if (!enough(ctx)) return false;
     await ensureRoleMembers(run, ctx, ['Administrators', AGENT_ROLE], [run.adminAccountId], 'Giving you access to the space');
     run.progress = { ...run.progress, adminRolesAdded: true };
     await ctx.checkpoint(run);

@@ -51,12 +51,12 @@ const MAX_SETTINGS_CHARS = 200_000;
 
 /** Jira as `client` (api.asUser() or api.asApp()): { status, body } for any answer. */
 function jiraAs(client) {
-  return async (method, path, body, headers = {}) => {
+  return async (method, path, body, headers = {}, policy = {}) => {
     const response = await requestJiraWithDeadline(client, assumeTrustedRoute(path), {
       method,
       headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
       body: body !== undefined ? JSON.stringify(body) : undefined
-    });
+    }, policy);
     const text = response.status === 204 ? '' : await response.text();
     let parsed = null;
     try {

@@ -841,3 +841,29 @@ test('Field Schemes: surfaces partial 207 failure clearly during setup', async (
   assert.equal(run.failed.step, 'screens');
   assert.match(run.failed.message, /Field scheme locked/);
 });
+
+test('stepProject uses 20s create timeout policy and yields without failing when timeLeft runs low after creating the space', async () => {
+  const fake = fakeJira();
+  const policies = [];
+  let left = 20000;
+  const { ctx } = context(fake, { timeLeft: () => left });
+  const rawJira = ctx.jira;
+  ctx.jira = async (method, path, body, headers, policy) => {
+    if (method === 'POST' && path === '/rest/api/3/project') policies.push(policy);
+    const out = await rawJira(method, path, body, headers, policy);
+    if (method === 'POST' && path === '/rest/api/3/project') left = 2000;
+    return out;
+  };
+  let run = await runSetupStep(fresh(), ctx); // check
+  run = await runSetupStep(run, ctx); // creates space, yields cleanly with failed === null
+  assert.deepEqual(policies, [{ timeoutMs: 20000, totalTimeoutMs: 20000 }]);
+  assert.equal(run.failed, null);
+  assert.equal(nextStep(run), 'project');
+  assert.equal(run.ids.projectId, '10100');
+
+  left = 20000;
+  run = await runSetupStep(run, ctx); // finishes issueTypeId + serviceDeskId cleanly
+  assert.equal(run.failed, null);
+  assert.equal(nextStep(run), 'fields');
+  assert.equal(run.ids.serviceDeskId, '7');
+});
