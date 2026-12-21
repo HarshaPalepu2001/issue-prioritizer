@@ -4,6 +4,12 @@ Everything Harsha (the product owner) has decided across the Claude Code session
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 21 December 2026 — fork/main merged into codegeist; our Set up kept
+
+- Sachin Girish pushed his `final-trip` Set up wizard onto `fork/main` (`9a7b7c7`, 16:04 IST), then a QR code (`667f751`) and a space-create timeout fix (`f356b86`). A trial merge gave 11 conflicting files, nearly all in Set up.
+- Harsha, choosing among the options: "Recommended: merge main into codegeist but keep our Setup."
+- Rule: where they conflict, codegeist's Set up (what is live) is kept. Not taken: the Setup Guide Rovo agent and its action, optional Ready, the final-trip portal and Rovo flow, its template wording (the 16 and 19 Dec "not adopted" list still holds). Taken, ported by hand: the local SVG QR code beside the technician link (Field Trip page and Set up's last screen), and the 20 s create timeout with carry-on and one automatic re-ask. `fork/main` is then fast-forwarded to `codegeist`, so Sachin's commits stay in history.
+
 ## 21 December 2026 — Rovo messages: all missing SLAs in one go; every portal field at any cost
 
 - Harsha: "I want rovo to create all 6 slas in one go with space key in the beginning and also for the request type I want it to make sure all suggested fields are put in the request no matter the order, the * mark but fields should be there at any cost". Also asked: the SLA message lists only the missing SLAs, without "add one SLA", and tells Rovo to create every listed SLA one by one without stopping after the first; the request type message gives the service desk ID and the portal group ID, has the group step only when it is needed, and says the step directly when only one is left.
