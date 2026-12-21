@@ -16,6 +16,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { invoke, router } from '@forge/bridge';
+import QrCode from './QrCode';
 import './App.css';
 
 const REFRESH_EVERY_MS = 60000;
@@ -396,17 +397,20 @@ function TechnicianApp() {
       </p>
       {error && <SectionMessage tone="warn" title="Could not load the address">{error}</SectionMessage>}
       {app && (
-        <>
-          <div className="url num">{app.url}</div>
-          <div className="actions">
-            <button type="button" className="btn primary" onClick={copy}>{copied ? 'Copied' : 'Copy address'}</button>
-            <button type="button" className="btn" onClick={() => router.open(app.url)}>Open</button>
+        <div className="tech-row">
+          <div className="tech-main">
+            <div className="url num">{app.url}</div>
+            <div className="actions">
+              <button type="button" className="btn primary" onClick={copy}>{copied ? 'Copied' : 'Copy address'}</button>
+              <button type="button" className="btn" onClick={() => router.open(app.url)}>Open</button>
+            </div>
+            <p className="subtlest small">
+              Admin setup: in the Atlassian developer console, the OAuth 2.0 app&apos;s callback URL must be{' '}
+              <code>{app.callbackUrl}</code>
+            </p>
           </div>
-          <p className="subtlest small">
-            Admin setup: in the Atlassian developer console, the OAuth 2.0 app&apos;s callback URL must be{' '}
-            <code>{app.callbackUrl}</code>
-          </p>
-        </>
+          <QrCode url={app.url} size={120} label="Scan QR code to open the technician app" />
+        </div>
       )}
     </section>
   );

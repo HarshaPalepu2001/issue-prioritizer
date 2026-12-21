@@ -20,6 +20,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, rovo, router } from '@forge/bridge';
 import { Avatar } from './App';
+import QrCode from './QrCode';
 import { SETUP_STEPS, checkInputs, countryName, isFinished, keyFromName, nextStep, rovoSlashPrompt, stepRows } from './setupSteps';
 import './SetupWizard.css';
 
@@ -808,9 +809,14 @@ function Ready({ api, nav, run, technicianUrl, onDone, onRecheck, rechecking, re
         <h3 id="sw-tech">Technician link</h3>
         <p className="sw-hint">Technicians open this on their phone and sign in with their Atlassian account.</p>
         {technicianUrl ? (
-          <div className="sw-url-row">
-            <code className="sw-url">{technicianUrl}</code>
-            <button type="button" className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+          <div className="sw-tech-wrap">
+            <div className="sw-tech-info">
+              <div className="sw-url-row">
+                <code className="sw-url">{technicianUrl}</code>
+                <button type="button" className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+              </div>
+            </div>
+            <QrCode url={technicianUrl} size={116} label="Scan QR code to open the technician link" />
           </div>
         ) : (
           <p className="sw-hint">Not available yet. Refresh this page in a moment.</p>
