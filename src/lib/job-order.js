@@ -44,6 +44,25 @@ export const JOB_ORDERS = [
 
 export const DEFAULT_JOB_ORDER = 'best';
 
+// Orders kept in the code but not offered for now. Round trip is hidden
+// (Harsha, 19 Dec 2026: "revoke the round trip ... take it away for now").
+// Take it out of this set to bring it back: the page shows the Distance
+// toggle and Save location again by itself.
+export const HIDDEN_JOB_ORDERS = new Set(['round']);
+
+/** The orders the technician page offers today. */
+export const OFFERED_JOB_ORDERS = JOB_ORDERS.filter((order) => !HIDDEN_JOB_ORDERS.has(order.value));
+
+/**
+ * The order a saved or requested `value` gives today: a hidden or unknown
+ * one is DEFAULT_JOB_ORDER, so a technician who left Round trip on gets
+ * Best trip.
+ */
+export function offeredJobOrder(value) {
+  const order = jobOrderFor(value);
+  return order && !HIDDEN_JOB_ORDERS.has(order) ? order : DEFAULT_JOB_ORDER;
+}
+
 // Saved by earlier versions: "Best route" (route) is now Best trip, and the
 // short-lived nearest-first Distance order (6.18 and 6.19) is too.
 const RENAMED_ORDERS = { route: 'best', distance: 'best' };

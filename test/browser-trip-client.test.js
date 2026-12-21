@@ -83,3 +83,36 @@ test('a renewed browser identity can discover and release an old session trip', 
   const view = await other.status(true); assert.equal(view.trip.owned, false);
   await other.abandon(view.trip.id); assert.equal(s.state().phase, 'abandoned');
 });
+
+// Harsha, 20 Dec: "the moment it opens the live sharing should auto resume".
+test('coming back to the page resumes an interrupted trip by itself', async () => {
+  const s = setup(); await s.client.start('DIST-44');
+  s.visible(false); await s.client.interrupt(); assert.equal(s.state().phase, 'interrupted'); assert.equal(s.hasWatch(), false);
+  s.visible(true); await s.client.status(true);
+  assert.equal(s.state().phase, 'active'); assert.equal(s.hasWatch(), true);
+});
+test('a page still in the background does not resume', async () => {
+  const s = setup(); await s.client.start('DIST-44');
+  s.visible(false); await s.client.interrupt(); await s.client.status(true);
+  assert.equal(s.state().phase, 'interrupted'); assert.equal(s.hasWatch(), false);
+});
+test('denied GPS on return leaves the trip interrupted, with Resume sharing still possible', async () => {
+  const s = setup(); await s.client.start('DIST-44');
+  s.visible(false); await s.client.interrupt(); s.visible(true);
+  const get = s.deps.geolocation.getCurrentPosition;
+  s.deps.geolocation.getCurrentPosition = (_, error) => error();
+  const view = await s.client.status(true);
+  assert.equal(view.trip.phase, 'interrupted'); assert.equal(s.state().phase, 'interrupted'); assert.equal(s.hasWatch(), false);
+  s.deps.geolocation.getCurrentPosition = get;
+  await s.client.resume(); assert.equal(s.state().phase, 'active');
+});
+test('a tab that does not own the trip never resumes it', async () => {
+  let locked = false;
+  const acquire = async () => { if (locked) return null; locked = true; return () => { locked = false; }; };
+  const s = setup({ acquire }); await s.client.start('DIST-44');
+  s.visible(false); await s.client.interrupt(); s.visible(true);
+  locked = true; // another tab holds this browser's tracking lock
+  const other = createBrowserTripClient({ ...s.deps, acquire });
+  const view = await other.status(true);
+  assert.equal(view.trip.owned, false); assert.equal(s.state().phase, 'interrupted');
+});

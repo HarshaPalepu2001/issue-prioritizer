@@ -18,6 +18,8 @@
 //   GET  /sw.js                       its service worker (keeps the page on the phone)
 //   GET  /auth/start?n=<nonce>        go to Atlassian sign-in
 //   GET  /auth/callback               back from Atlassian sign-in
+//   POST /auth/handoff                { handoff }  the front door's sealed
+//                                     sign-in → { sessionToken } (one sign-in)
 //   GET  /api/me                      who am I, am I on duty, my settings
 //   POST /api/signout                 sign this device out
 //   POST /api/preferences             { jobOrder }  how I want my jobs ordered
@@ -46,12 +48,17 @@
 //                                     (plain jobs; field visits use End trip)
 //   POST /api/jobs/:key/start-trip    { latitude, longitude, accuracy, timestamp?, … }
 //   POST /api/jobs/:key/end-trip      same; field visits only (lib/trip-capture.js)
+//   GET  /go, /go/start, /go/callback the front door: one link for every site
+//                                     (lib/front-door.js)
 
 import {
+  finishDoorSignIn,
+  finishHandoff,
   finishSignIn,
   forgetUserTokens,
   getAppUrl,
   SignInError,
+  startDoorSignIn,
   startSignIn,
   verifyTechnician
 } from './atlassian-auth.js';
@@ -90,7 +97,7 @@ import {
   updateTechnicianStatus
 } from './sessions.js';
 import { haversineKm, isValidCoordinate } from './lib/distance.js';
-import { factsForJobs, isDistanceOrder, isJobOrder, JOB_ORDERS, jobOrderFor, planJobs } from './lib/job-order.js';
+import { factsForJobs, HIDDEN_JOB_ORDERS, isDistanceOrder, isJobOrder, jobOrderFor, OFFERED_JOB_ORDERS, offeredJobOrder, planJobs } from './lib/job-order.js';
 import { roundTripBase, roundTripChoice, SET_OFF_BASE, validateLocationName, validatePlacePoint } from './lib/places.js';
 import { sessionNeedsRecheck, sessionPastGrace } from './lib/oauth.js';
 import {
@@ -122,6 +129,8 @@ import { fetchRouteMatrix } from './ola-maps.js';
 import { learnTraffic } from './traffic.js';
 import { describeProfile, trafficScale } from './lib/traffic.js';
 import { TECHNICIAN_PAGE_HTML } from './technician-page.js';
+import { FRONT_DOOR_HTML } from './front-door-page.js';
+import { encodeChoices } from './lib/front-door.js';
 import { SERVICE_WORKER_JS } from './service-worker.js';
 import { handleMobileTrip, readMobileTrip } from './mobile-trips.js';
 import { mobileAuth } from './mobile-auth.js';
@@ -160,6 +169,17 @@ export async function handleTechnicianRequest(request, context) {
       return withRequestBudget(() => handleAuthCallback(request, context));
     case 'authRelay':
       return handleAuthRelay(request);
+    case 'authHandoff': {
+      const parsed = parseJsonBody(request, 50000);
+      if (!parsed.ok || typeof parsed.data.handoff !== 'string') return errorResponse(400, 'Invalid sign-in hand-off.');
+      return withRequestBudget(() => handleAuthHandoff(parsed.data.handoff, context));
+    }
+    case 'door':
+      return htmlResponse(FRONT_DOOR_HTML);
+    case 'doorStart':
+      return withRequestBudget(() => handleDoorStart(request));
+    case 'doorCallback':
+      return withRequestBudget(() => handleDoorCallback(request));
     case 'notFound':
       return errorResponse(404, 'Not found.');
     case 'methodNotAllowed':
@@ -210,6 +230,53 @@ async function handleAuthCallback(request, context) {
   } catch (error) {
     console.error('Finishing sign-in failed:', error.message);
     return redirectResponse(`${appUrl}#error=${error instanceof SignInError ? error.code : 'failed'}`);
+  }
+}
+
+// ── Front door (src/lib/front-door.js) ──────────────────────────────────────
+
+async function handleDoorStart(request) {
+  const door = `${await getAppUrl()}/go`;
+  const nonce = getQueryParam(request, 'n');
+  if (!NONCE_PATTERN.test(nonce || '')) return redirectResponse(`${door}#error=failed`);
+  try {
+    return redirectResponse(await startDoorSignIn(nonce));
+  } catch (error) {
+    console.error('Starting front-door sign-in failed:', error.message);
+    return redirectResponse(`${door}#error=${error instanceof SignInError ? error.code : 'failed'}`);
+  }
+}
+
+async function handleDoorCallback(request) {
+  const door = `${await getAppUrl()}/go`;
+  if (getQueryParam(request, 'error')) return redirectResponse(`${door}#error=denied`);
+  try {
+    const { choices, nonce, handoff } = await finishDoorSignIn({
+      code: getQueryParam(request, 'code'),
+      state: getQueryParam(request, 'state')
+    });
+    // After `#`: the sites and links never reach a server log.
+    // The sealed sign-in rides along for the site's link (src/lib/handoff.js).
+    const sealed = handoff ? `&h=${encodeURIComponent(handoff)}` : '';
+    return redirectResponse(`${door}#n=${encodeURIComponent(nonce)}&s=${encodeChoices(choices)}${sealed}`);
+  } catch (error) {
+    console.error('Finishing front-door sign-in failed:', error.message);
+    return redirectResponse(`${door}#error=${error instanceof SignInError ? error.code : 'failed'}`);
+  }
+}
+
+/**
+ * The door page hands this link its sealed sign-in (same origin, POST body).
+ * The answer carries the session token the page then takes through its own
+ * #t=..&n=.. sign-in, nonce check included. Failures say only the code.
+ */
+async function handleAuthHandoff(seal, context) {
+  try {
+    const sessionToken = await finishHandoff({ seal, installContext: context?.installContext, spaces: (await loadSite()).spaces });
+    return jsonResponse(200, { sessionToken });
+  } catch (error) {
+    console.error('Front-door hand-off failed:', error.message);
+    return jsonResponse(error instanceof SignInError && error.code !== 'failed' ? 403 : 502, { code: error instanceof SignInError ? error.code : 'failed' });
   }
 }
 
@@ -408,10 +475,11 @@ async function handleMe(session, site) {
     dayStartedAt: status?.dayStartedAt || null,
     jobsVersion,
     // How this technician orders their jobs, and the choices the page offers.
-    jobOrder: preferences.jobOrder,
+    // A hidden order (Round trip, for now) comes back as Best trip.
+    jobOrder: offeredJobOrder(preferences.jobOrder),
     // The Distance toggle as they last left it: Best trip or Round trip.
-    tripMode: preferences.tripMode,
-    jobOrders: JOB_ORDERS,
+    tripMode: offeredJobOrder(preferences.tripMode),
+    jobOrders: OFFERED_JOB_ORDERS,
     // Saved locations from the copy (no Jira call); the round-trip sheet
     // reads them from Jira when it opens (GET /api/places).
     ...placesReply(await getSavedLocations(session.accountId), preferences.roundTrip)
@@ -488,8 +556,8 @@ async function handleSavePreferences(session, request) {
   const body = parseJsonBody(request);
   if (!body.ok) return errorResponse(400, 'Send a JSON body.');
 
-  if (!isJobOrder(body.data.jobOrder)) {
-    return errorResponse(400, 'jobOrder must be one of: ' + JOB_ORDERS.map((order) => order.value).join(', ') + '.');
+  if (!isJobOrder(body.data.jobOrder) || HIDDEN_JOB_ORDERS.has(body.data.jobOrder)) {
+    return errorResponse(400, 'jobOrder must be one of: ' + OFFERED_JOB_ORDERS.map((order) => order.value).join(', ') + '.');
   }
 
   return jsonResponse(200, await saveJobOrder(session.accountId, body.data.jobOrder));
@@ -539,7 +607,7 @@ async function handleListJobs(session, site, request) {
 
   // The page sends the order it is showing, so a change of order takes
   // effect at once even if saving the preference is still on its way.
-  const order = jobOrderFor(getQueryParam(request, 'order')) || preferences.jobOrder;
+  const order = offeredJobOrder(jobOrderFor(getQueryParam(request, 'order')) || preferences.jobOrder);
   const now = new Date();
   const facts = factsForJobs(jobs, order, status?.currentJob?.key || null, now);
   if (query('facts') === '1') {

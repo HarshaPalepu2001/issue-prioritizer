@@ -19,6 +19,7 @@ import api, { assumeTrustedRoute, getAppContext } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { getAppUrl } from './atlassian-auth.js';
+import { publishTechnicianLink, shareUrl } from './front-door.js';
 import { checkSettings, SETTINGS_KEY, withSlaFields, withSpace } from './lib/settings-check.js';
 import { saveSettings, SettingsError } from './settings.js';
 import {
@@ -73,7 +74,10 @@ function forgeDeps() {
       return appIdsFrom(context.appAri, context.environmentAri);
     },
     appUrl: getAppUrl,
-    strictSlaGoals: () => getAppContext().environmentType !== 'PRODUCTION',
+    // The front door (src/front-door.js): the link to share, and each space
+    // carrying this installation's link so the door can find it.
+    shareUrl,
+    publishLink: publishTechnicianLink,
     // Test runs (temporary): in the development environment only, and only while the
     // Forge variable FIELD_TRIP_TEST_NAMES is "on", a run's fields, statuses,
     // resolutions, SLAs, request type and form are named "<KEY> <name>", so a run
@@ -175,6 +179,7 @@ export function createSetupHandlers(overrides = {}) {
       if (error instanceof SettingsError) throw new StepError(`The new space's settings fail their check: ${error.errors.join('; ')}`);
       throw error;
     }
+    if (deps.publishLink && entry?.id) await deps.publishLink({ [String(entry.id)]: entry });
   }
 
   async function saveSlaFields(projectId, slaFields) {
@@ -205,10 +210,12 @@ export function createSetupHandlers(overrides = {}) {
         userJira('GET', '/rest/api/3/myself'),
         latestRun(),
         store.get(SETTINGS_KEY),
-        deps.appUrl().catch(() => null)
+        (deps.shareUrl || deps.appUrl)().catch(() => null)
       ]);
       // A space deleted in Jira: its unfinished run is over, and the app stops running it.
       const [settings, open] = await Promise.all([dropGoneSpaces(stored, gone), openRun(latest, gone)]);
+      // Each space carries this installation's link, so the front door finds the site.
+      if (settings?.spaces && deps.publishLink) await deps.publishLink(settings.spaces);
       const run = latest && !isFinished(latest) && !open ? null : latest;
       const profile = me.status < 400 ? me.body : {};
       return {
@@ -294,9 +301,6 @@ export function createSetupHandlers(overrides = {}) {
         checkpoint: (current) => writeRun({ ...current, lease }),
         saveSpace,
         saveSlaFields,
-        // Production accepts the goals an admin's existing SLAs already have;
-        // every other environment (and any doubt) requires FV's goals.
-        strictSlaGoals: deps.strictSlaGoals ? deps.strictSlaGoals() : true,
         readSettings: () => store.get(SETTINGS_KEY),
         // From the page (@forge/bridge rovo.isEnabled): only the page can ask.
         rovoEnabled: typeof payload?.rovoEnabled === 'boolean' ? payload.rovoEnabled : null,

@@ -90,22 +90,17 @@ function fakeServer() {
           finish: [
             {
               id: 'portal', label: 'Book a field visit on the customer portal', ok: false,
-              detail: '"Book a field visit" isn\'t in the General portal group; the form doesn\'t ask for Site Address, Visit Type.',
-              steps: ['Put "Book a field visit" in the General portal group.', 'Open its form and make it ask, after Summary: Site Address (required), Visit Type (required), Preferred Visit Date, Description, Attachment.'],
+              detail: '"Book a field visit" isn\'t in the General portal group.',
               link: { label: 'Open request types', path: `/jira/servicedesk/projects/${key}/settings/request-types` },
-              rovo: { skill: '/manage-request-type', prompt: `/manage-request-type In the Jira Service Management space ${key} (${run.inputs.name}), edit the request type "Book a field visit" for the Field Visit work type. Put it in the "General" portal group. Make its request form ask, after Summary and in this order: Site Address (customfield_10001, required), Visit Type (customfield_10002, required), Preferred Visit Date (customfield_10003), Description (description), Attachment (attachment). Do not delete anything.` }
+              rovo: { skill: '/manage-request-type', prompt: `/manage-request-type In the Jira Service Management space ${key} (${run.inputs.name}), update the existing request type "Book a field visit" (request type ID 10):\nAdd it to the "General" portal group so it appears on the customer portal.\nIf you cannot do part of this, do the rest and then tell me what you could not do. Do not delete anything.` }
             },
             {
-              id: 'slas', label: 'SLAs', ok: false, detail: 'Field Trip checks the SLAs on an Open visit, and the space has none. Create a test visit, then Re-check.',
-              steps: ['Add one SLA for each line below. If one with the same name already exists (Time to resolution), change it instead of adding another.', 'If the space has no Open visit, create a test visit, then Re-check.'],
-              list: ['Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.',
-                'Time to start trip: starts at Assigned; stops at En Route or Cancelled; never pauses; goal 1 h on the Sample 9-5 Calendar.'],
+              id: 'slas', label: 'SLAs', ok: false, detail: 'SLAs not as Field Trip needs: Time to dispatch (missing), Time to start trip (missing), Time to arrive on site (missing), Time to resolution (missing), Time to collect feedback (missing), On-site time (missing).',
               link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${key}/settings/sla` },
-              rovo: { skill: '/manage-sla', prompt: `/manage-sla In the Jira Service Management space ${key} (${run.inputs.name}), add one SLA for each line below, with no pause conditions and the Sample 9-5 Calendar. If one with the same name already exists, change it instead of adding another.\n- Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.\n- Time to start trip: starts at Assigned; stops at En Route or Cancelled; never pauses; goal 1 h on the Sample 9-5 Calendar.` },
-              note: "Field Trip checks the SLAs on the space's newest Open visit: all six there, the right ones running, no pause, and each running one's goal. Jira doesn't show an app where an SLA stops, so copy the stop statuses exactly."
+              rovo: { skill: '/manage-sla', prompt: `/manage-sla In the Jira Service Management space ${key} (${run.inputs.name}), add one SLA for each line below, with no pause conditions and the Sample 9-5 Calendar. If one with the same name already exists, change it instead of adding another. If you cannot do part of this, do the rest and then tell me what you could not do.\n- Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.\n- Time to start trip: starts at Assigned; stops at En Route or Cancelled; never pauses; goal 1 h on the Sample 9-5 Calendar.` },
             }
           ],
-          failed: { step, message: '2 things are left to do in Jira.' }
+          failed: { step, message: '2 Jira configurations are left.' }
         };
         return run;
       }
@@ -128,7 +123,7 @@ function fakeServer() {
       }
       // A passed Finish shows both items done on the summary.
       if (step === 'finish' && run.finish) run = { ...run, finish: run.finish.map((item) => ({ ...item, ok: true, detail: null })) };
-      const warnings = step === 'requestType' ? ['Add Site Address to the "Book a field visit" portal form (see instructions).'] : run.warnings;
+      const warnings = step === 'portalForm' ? ['Couldn\'t add the "Book a field visit" form to the portal (Jira said: You cannot add forms to this request type.).'] : run.warnings;
       run = { ...run, done: [...run.done, step], failed: null, warnings: params.get('warn') ? warnings : run.warnings };
       return run;
     },

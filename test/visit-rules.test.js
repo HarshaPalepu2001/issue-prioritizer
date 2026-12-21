@@ -134,6 +134,17 @@ describe('End trip', () => {
     assert.match(failures[0].message, /^You must be within 50 m of the customer address to end the trip\. You are \d+ m away\.$/);
   });
 
+  test('a pin that was not exact at End trip: no distance check, the other checks stay (Harsha, 21 Dec)', () => {
+    const away = metresBetween(FAR_AWAY, SITE);
+    const fields = fieldsBeforeEnd({ [F.tripEndCoordinates]: formatCoordinates(FAR_AWAY), [F.arrivalDistance]: Math.round(away) });
+    assert.deepEqual(checkEndTrip(end({ capture: endCapture({ ...FAR_AWAY, siteExact: false }), fields })), []);
+    assert.deepEqual(checksOf(checkEndTrip(end({ capture: endCapture({ ...FAR_AWAY, siteExact: true }), fields }))), ['too-far']);
+    assert.deepEqual(checksOf(checkEndTrip(end({ capture: endCapture({ ...FAR_AWAY }), fields }))), ['too-far'], 'not recorded: checked (fail closed)');
+
+    const wrongField = fieldsBeforeEnd({ [F.tripEndCoordinates]: formatCoordinates(FAR_AWAY), [F.arrivalDistance]: 10 });
+    assert.deepEqual(checksOf(checkEndTrip(end({ capture: endCapture({ ...FAR_AWAY, siteExact: false }), fields: wrongField }))), ['fields-mismatch']);
+  });
+
   test('distance is recomputed from the capture, not trusted from the field', () => {
     const fields = fieldsBeforeEnd({ [F.tripEndCoordinates]: formatCoordinates(FAR_AWAY), [F.arrivalDistance]: 10 });
     assert.deepEqual(checksOf(checkEndTrip(end({ capture: endCapture({ ...FAR_AWAY }), fields }))), ['too-far', 'fields-mismatch']);

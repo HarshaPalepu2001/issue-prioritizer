@@ -147,6 +147,15 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     font-size: 15px; font-weight: 600; color: var(--text-subtle); }
   .segmented input:checked + span { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(9, 30, 66, 0.25); }
   .segmented input:focus-visible + span { outline: 2px solid var(--brand); outline-offset: 2px; }
+  /* The project filter: the same control, one segment per project the
+     technician has jobs in today, sized to its key and scrolled sideways
+     when there are more than fit. The count is open jobs. */
+  .segmented.filter { overflow-x: auto; scrollbar-width: none; }
+  .segmented.filter::-webkit-scrollbar { display: none; }
+  .segmented.filter label { flex: 1 0 auto; }
+  .segmented.filter span { gap: 6px; padding: 0 14px; white-space: nowrap; }
+  .segmented.filter small { font-size: 14px; font-weight: 600; color: var(--text-subtlest); }
+  .segmented.filter input:checked + span small { color: var(--text-subtle); }
   .select { font: inherit; font-size: 15px; font-weight: 600; color: var(--text); min-height: 48px; padding: 0 32px 0 10px;
             border: 1px solid var(--border-input); border-radius: 4px; background-color: var(--surface-sunken);
             -webkit-appearance: none; appearance: none;
@@ -354,6 +363,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         </select>
         <button id="refresh" class="btn icon-btn" type="button" aria-label="Refresh jobs" title="Refresh jobs"></button>
       </div>
+      <div id="projectFilter" class="segmented filter hidden" role="radiogroup" aria-label="Show jobs from"></div>
       <div id="tripMode" class="segmented hidden" role="radiogroup" aria-label="Distance plan"></div>
       <div id="tripLine" class="trip-line hidden"></div>
       <ol id="jobs" class="children" aria-labelledby="jobsHeading"><li class="empty">Loading your jobs…</li></ol>
@@ -439,6 +449,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     nativeTrip: null, nativeWarning: '', token: null, me: null, onDuty: false, jobs: [], done: [], version: null, plannedAt: null,
     onSiteMinutes: null, arrivedAt: null, loaded: false, barDrawn: false,
     order: 'best', tripMode: 'best', orders: [], trip: null, places: [], roundTrip: null,
+    // The project filter: a project key, or null for all projects.
+    project: null,
     watchId: null, lastFix: null, lastKept: null, moving: false,
     pending: [], lastSentAt: 0, sending: false, offline: false,
     wakeLock: null, nearCounts: {}, activeKey: null, hiddenAt: 0, sheetOpen: false, sheetReturn: null,
@@ -866,7 +878,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     $('who').textContent = me.displayName;
     show($('signedIn'), true);
     show($('signOut'), true);
-    show($('savePlace'), true);
+    show($('savePlace'), roundTripOffered());
     if (confirmed && openingJobsIntent && openingJobsIntent.seq === jobsRequestSeq && sessionMatches(openingJobsIntent.session)) openingJobsIntent.startPlan(state.order);
 
   }
@@ -1148,7 +1160,10 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   // ── Work order (how the technician wants their jobs ordered) ──────────
   // The picker lists Distance and the ticket orders. Under Distance a
   // toggle picks Best trip or Round trip; Round trip asks where from.
-  var DISTANCE_FALLBACK = [{ value: 'best', label: 'Best trip', distance: true }, { value: 'round', label: 'Round trip', distance: true }];
+  // The server lists only the orders it offers; Round trip is hidden for
+  // now (lib/job-order.js HIDDEN_JOB_ORDERS), and with it the toggle and
+  // Save location.
+  var DISTANCE_FALLBACK = [{ value: 'best', label: 'Best trip', distance: true }];
 
   function distanceOrders() {
     var listed = state.orders.filter(function (order) { return order.distance; });
@@ -1158,6 +1173,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   function isDistance(value) {
     return distanceOrders().some(function (order) { return order.value === value; });
   }
+
+  function roundTripOffered() { return isDistance('round'); }
 
   function renderOrderPicker() {
     var select = $('order');
@@ -1178,6 +1195,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   function renderTripMode(distance) {
     var box = $('tripMode');
     clear(box);
+    // One distance order is no choice: no toggle.
+    distance = distance && distanceOrders().length > 1;
     show(box, distance);
     if (!distance) return;
     distanceOrders().forEach(function (order) {
@@ -1193,7 +1212,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       if (isDistance(state.order)) return;
       // Distance comes back as they last left it. A round trip whose place
       // is gone starts as Best trip.
-      value = state.tripMode === 'round' && state.roundTrip ? 'round' : 'best';
+      value = state.tripMode === 'round' && state.roundTrip && roundTripOffered() ? 'round' : 'best';
     }
     if (value !== state.order) useOrder(value);
   }
@@ -1231,8 +1250,10 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var PRECISION_TEXT = {
     exact: 'exact address',
     street: 'street only, not the building',
-    area: 'area only, not the building'
+    area: 'area only, not the building',
+    uncertain: 'approximate, the maps could not confirm it'
   };
+  function exactPin(job) { return !job.locationPrecision || job.locationPrecision === 'exact'; }
 
   // Distance and drive time from the technician, worded exactly as on the
   // dispatcher's queue page.
@@ -1589,7 +1610,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       list.push({ text: text, tone: cls === 'ok' || cls === 'paused' ? '' : cls });
     }
     if (!hasCoordinates(job)) list.push({ text: job.locationStatus || 'No location', tone: 'warn' });
-    else if (job.locationPrecision && job.locationPrecision !== 'exact') list.push({ text: 'Approximate pin', tone: 'warn' });
+    else if (!exactPin(job)) list.push({ text: 'Approximate pin', tone: 'warn' });
     return list;
   }
 
@@ -1638,12 +1659,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 
     $('dayTitle').textContent = 'Today, ' + todayText(new Date());
 
-    // The breadcrumb names the Jira project the jobs come from (the part of
-    // an issue key before the dash, e.g. DIST in DIST-142), so the day
-    // reads as an issue in that project. Hidden until a key is known.
-    var anyKey = (jobs[0] && jobs[0].key) || (done[0] && done[0].key) || '';
-    var project = anyKey.indexOf('-') > 0 ? anyKey.slice(0, anyKey.indexOf('-')) : '';
-    var crumb = project ? project + ' · your day' : '';
+    // The breadcrumb names the Jira projects the day's jobs come from (the
+    // part of an issue key before the dash, e.g. FV in FV-20), so the day
+    // reads as an issue in them. Hidden until a key is known.
+    var projects = dayProjects().map(function (project) { return project.key; });
+    var crumb = projects.length ? projects.join(', ') + ' · your day' : '';
     if (state.staleNote) crumb = crumb ? crumb + ' · ' + state.staleNote : state.staleNote;
     $('dayCrumb').textContent = crumb;
     // The big figure is the share of today's jobs that are done, as Jira
@@ -1716,13 +1736,64 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     }
   }
 
+  // ── Project filter ────────────────────────────────────────────────────
+  // A job's project is the part of its key before the dash: the same for
+  // open and done jobs, and what the technician reads on every row.
+  function projectOf(entry) {
+    var key = (entry && entry.key) || '';
+    var dash = key.indexOf('-');
+    return dash > 0 ? key.slice(0, dash) : '';
+  }
+
+  // The projects of today's jobs, open and done, A to Z, each with its
+  // count of open jobs.
+  function dayProjects() {
+    var open = {};
+    var keys = [];
+    function add(project, counts) {
+      if (!project) return;
+      if (!Object.prototype.hasOwnProperty.call(open, project)) { open[project] = 0; keys.push(project); }
+      if (counts) open[project] += 1;
+    }
+    state.jobs.forEach(function (job) { add(projectOf(job), true); });
+    state.done.forEach(function (entry) { add(projectOf(entry), false); });
+    return keys.sort().map(function (key) { return { key: key, open: open[key] }; });
+  }
+
+  // Shown only when the day spans two or more projects. A filter on a
+  // project that has left the day goes back to All.
+  function renderProjectFilter() {
+    var box = $('projectFilter');
+    var projects = state.loaded ? dayProjects() : [];
+    if (state.project && !projects.some(function (project) { return project.key === state.project; })) state.project = null;
+    clear(box);
+    show(box, projects.length > 1);
+    if (projects.length < 2) return;
+    var choices = [{ key: null, label: 'All', open: state.jobs.length }].concat(projects.map(function (project) {
+      return { key: project.key, label: project.key, open: project.open };
+    }));
+    choices.forEach(function (choice) {
+      var input = el('input', { type: 'radio', name: 'projectFilter', value: choice.key || '', checked: state.project === choice.key });
+      input.setAttribute('aria-label', (choice.key ? choice.key : 'All projects') + ', ' + choice.open + (choice.open === 1 ? ' open job' : ' open jobs'));
+      input.onchange = function () { state.project = choice.key; renderJobs(); };
+      box.appendChild(el('label', {}, [input, el('span', {}, [choice.label, el('small', { className: 'num', textContent: String(choice.open) })])]));
+    });
+  }
+
+  // In the filter: the chosen project's jobs, and always the job the
+  // technician is on (trip started or on site), whatever its project.
+  function inFilter(job) {
+    return !state.project || projectOf(job) === state.project || job.key === state.activeKey || Boolean(job.committed);
+  }
+
   function renderJobs() {
     var list = $('jobs');
     clear(list);
     renderTripLine();
+    renderProjectFilter();
 
     var jobs = openJobs();
-    var done = state.done;
+    var done = state.done.filter(function (entry) { return !state.project || projectOf(entry) === state.project; });
 
     if (!state.loaded) {
       list.appendChild(el('li', { className: 'empty', textContent: 'Loading your jobs…' }));
@@ -1743,6 +1814,13 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       done.forEach(function (entry) { list.appendChild(doneRow(entry)); });
     }
 
+    if (state.project && jobs.filter(inFilter).length === 0) {
+      list.appendChild(el('li', { className: 'empty' }, done.length
+        ? [el('b', { textContent: state.project + ' is done for today.' }), 'Your other jobs are under All.']
+        : [el('b', { textContent: 'No open jobs in ' + state.project + '.' }), 'Your other jobs are under All.']));
+      return;
+    }
+
     if (jobs.length === 0) {
       list.appendChild(el('li', { className: 'empty' }, done.length
         ? [el('b', { textContent: 'That is the day done.' }), 'New jobs assigned to you will appear here.']
@@ -1750,12 +1828,17 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       return;
     }
 
+    // Stops count through the whole day, so a filtered list keeps each
+    // job's place in the plan (#2, #5); the first job shown is opened.
     var stop = 0;
-    jobs.forEach(function (job, index) {
+    var shown = 0;
+    jobs.forEach(function (job) {
       var active = job.key === state.activeKey;
       if (!active) stop += 1;
+      if (!inFilter(job)) return;
       var pendingDistance = state.planning && isDistance(state.order);
-      list.appendChild(active || (index === 0 && (!pendingDistance || job.committed === 'en-route')) ? openRow(job, active, stop) : collapsedRow(job, stop));
+      list.appendChild(active || (shown === 0 && (!pendingDistance || job.committed === 'en-route')) ? openRow(job, active, stop) : collapsedRow(job, stop));
+      shown += 1;
     });
   }
 
@@ -2103,7 +2186,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       : (automatic ? 'You look to be at ' + job.key + '. End trip?' : 'End your trip at ' + job.key + '?');
     var rule = starting
       ? 'Tap this when you leave for the customer. Jira records the time, where you are and the road distance to the customer.'
-      : 'Tap this at the customer\'s door: it only works within ' + (trip.arrivalRadiusM || 50) + ' m of the customer address.';
+      : exactPin(job)
+        ? 'Tap this at the customer\'s door: it only works within ' + (trip.arrivalRadiusM || 50) + ' m of the customer address.'
+        : 'Tap this at the customer\'s door. The pin is approximate, so Jira records how far you are from it.';
 
     sheet = openSheet([el('span', { className: 'key', textContent: job.key })], title, addressOf(job), [
       el('p', { className: 'desc', textContent: rule }),
@@ -2446,6 +2531,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       var job = state.jobs[i];
       if (!hasCoordinates(job) || job.key === state.activeKey || dismissed.indexOf(job.key) !== -1) continue;
       if (job.visit && !(job.trip && job.trip.action === 'end')) continue;
+      // An approximate pin is not the door: being near it is not arriving.
+      if (job.visit && !exactPin(job)) continue;
 
       if (metersBetween(fix, job) <= ARRIVAL_METERS) {
         state.nearCounts[job.key] = (state.nearCounts[job.key] || 0) + 1;

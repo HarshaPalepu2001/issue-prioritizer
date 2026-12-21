@@ -16,6 +16,7 @@ import {
   MAX_REFUSALS,
   previousValues,
   siteCoordinatesUpdate,
+  sitePrecision,
   tripFields,
   tripFor
 } from '../src/lib/trip-capture.js';
@@ -37,7 +38,7 @@ const OUTSIDE = { latitude: SITE.latitude + 0.0018, longitude: SITE.longitude };
  * A fake Jira + storage for one visit. `transition` runs the real
  * validator as the app; `fail` makes a named dependency throw.
  */
-function world({ status = STATUS.ASSIGNED, fields = {}, route = ROUTE, fail = {}, settings = null, lockTaken = false } = {}) {
+function world({ status = STATUS.ASSIGNED, fields = {}, route = ROUTE, fail = {}, settings = null, lockTaken = false, sitePin = null } = {}) {
   const issue = {
     key: ISSUE_KEY,
     fields: {
@@ -82,6 +83,10 @@ function world({ status = STATUS.ASSIGNED, fields = {}, route = ROUTE, fail = {}
       return clone();
     },
     getSettings: async () => settings,
+    getSitePin: async () => {
+      maybeFail('getSitePin');
+      return sitePin;
+    },
     getRoute: async () => {
       maybeFail('getRoute');
       return route;
@@ -229,6 +234,34 @@ test('End trip beyond 50 m is refused, writes nothing and says how far', async (
   assert.equal(refusals.count, 1);
   assert.equal(refusals.entries[0].action, 'end');
   assert.ok(refusals.entries[0].distanceFromSiteM > 190);
+});
+
+test('End trip on a pin that is not exact: allowed from any distance, how far is recorded (Harsha, 21 Dec)', async () => {
+  for (const precision of ['street', 'area', 'uncertain']) {
+    const w = enRoute({}, { sitePin: { address: 'A', coordinates: formatCoordinates(SITE), precision } });
+    const result = await endTrip(w, OUTSIDE);
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    assert.equal(w.issue.fields.status.id, STATUS.IN_PROGRESS, 'the validator agreed');
+    assert.ok(w.issue.fields[F.arrivalDistance] > 190, 'the distance is still recorded as a fact');
+    assert.equal(result.body.siteExact, false);
+    assert.equal(w.properties.get('fieldtrip.capture.end').siteExact, false, 'kept for the audit');
+  }
+});
+
+test('End trip on an exact pin, a hand-set pin or a pin with no record is held to 50 m', async () => {
+  const own = formatCoordinates(SITE);
+  for (const sitePin of [{ address: 'A', coordinates: own, precision: 'exact' }, { address: 'A', coordinates: own, byHand: true }, null,
+    { address: 'A', coordinates: '1.000000, 2.000000', precision: 'area' }]) {
+    const result = await endTrip(enRoute({}, { sitePin }), OUTSIDE);
+    assert.deepEqual(result.body.checks, ['too-far'], JSON.stringify(sitePin));
+  }
+});
+
+test('End trip refuses when it cannot read how exact the pin is (fail closed)', async () => {
+  const w = enRoute({}, { sitePin: { address: 'A', coordinates: formatCoordinates(SITE), precision: 'area' }, fail: { getSitePin: true } });
+  const result = await endTrip(w, OUTSIDE);
+  assert.notEqual(result.status, 200);
+  assert.equal(w.issue.fields.status.id, STATUS.EN_ROUTE);
 });
 
 test('End trip just inside and just outside the radius', async () => {
@@ -556,37 +589,129 @@ test('tripFor gives the next trip and its GPS threshold', () => {
   assert.equal(tripFor(null, MGTECHDEMO_SPACES), null);
 });
 
-test('Site Coordinates: written only from a building-level geocode', () => {
-  const base = { address: '12 MG Road', current: null, marker: null, minPrecision: 'exact' };
-  const exact = siteCoordinatesUpdate({ ...base, geocode: { ...SITE, precision: 'exact' } });
-  assert.equal(exact.value, formatCoordinates(SITE));
-  assert.deepEqual(exact.marker, { address: '12 MG Road', coordinates: formatCoordinates(SITE) });
-  assert.equal(siteCoordinatesUpdate({ ...base, geocode: { ...SITE, precision: 'street' } }), null);
-  assert.equal(siteCoordinatesUpdate({ ...base, geocode: null }), null);
-  assert.ok(siteCoordinatesUpdate({ ...base, geocode: { ...SITE, precision: 'street' }, minPrecision: 'street' }));
+const pinRule = (over) => siteCoordinatesUpdate({ address: 'A', geocode: null, lookupPending: false, current: null, marker: null, ...over });
+const exactAt = (point) => ({ ...point, precision: 'exact' });
+const HAND_PIN = '12.000000, 77.000000';
+const appPin = (address, point, precision = 'exact') => ({ address, coordinates: formatCoordinates(point), precision });
+
+test('Site Coordinates: the best point is written, marked with how exact it is (Harsha, 21 Dec)', () => {
+  const exact = pinRule({ address: '12 MG Road', geocode: exactAt(SITE) });
+  assert.deepEqual(exact, { write: true, value: formatCoordinates(SITE), marker: appPin('12 MG Road', SITE) });
+
+  for (const precision of ['street', 'area', 'uncertain']) {
+    const rough = pinRule({ address: '12 MG Road', geocode: { ...SITE, precision } });
+    assert.deepEqual(rough, { write: true, value: formatCoordinates(SITE), marker: appPin('12 MG Road', SITE, precision) }, precision);
+  }
+  assert.equal(pinRule({ address: '12 MG Road', geocode: null }), null, 'no point at all: nothing to write');
+  assert.equal(pinRule({ address: '12 MG Road', geocode: null, lookupPending: true }), null);
 });
 
-test('Site Coordinates: a pin a person set is never touched', () => {
-  const human = '12.000000, 77.000000';
-  const update = siteCoordinatesUpdate({
-    address: 'New address', geocode: { ...SITE, precision: 'exact' }, current: human,
-    marker: { address: 'Old', coordinates: formatCoordinates(SITE) }, minPrecision: 'exact'
-  });
-  assert.equal(update, null);
-  assert.equal(siteCoordinatesUpdate({ address: 'A', geocode: { ...SITE, precision: 'exact' }, current: human, marker: null, minPrecision: 'exact' }), null);
-});
-
-test('Site Coordinates: the app replaces or clears its own value when the address changes', () => {
+test('Site Coordinates: an address edit always moves the pin, a hand-set pin included', () => {
   const own = formatCoordinates(SITE);
-  const marker = { address: 'Old address', coordinates: own };
-  const same = siteCoordinatesUpdate({ address: 'Old address', geocode: { ...NEAR_SITE, precision: 'exact' }, current: own, marker, minPrecision: 'exact' });
-  assert.equal(same, null, 'same address: keep');
+  const appMarker = appPin('Old address', SITE);
+  const handMarker = { address: 'Old address', coordinates: HAND_PIN, byHand: true };
 
-  const moved = siteCoordinatesUpdate({ address: 'New address', geocode: { ...FAR_AWAY, precision: 'exact' }, current: own, marker, minPrecision: 'exact' });
-  assert.equal(moved.value, formatCoordinates(FAR_AWAY));
+  const moved = pinRule({ address: 'New address', geocode: exactAt(FAR_AWAY), current: own, marker: appMarker });
+  assert.deepEqual(moved, { write: true, value: formatCoordinates(FAR_AWAY), marker: appPin('New address', FAR_AWAY) });
 
-  const vague = siteCoordinatesUpdate({ address: 'New address', geocode: { ...FAR_AWAY, precision: 'area' }, current: own, marker, minPrecision: 'exact' });
-  assert.deepEqual(vague, { value: null, marker: null }, 'no good point for the new address: cleared, not left stale');
+  const handMoved = pinRule({ address: 'New address', geocode: exactAt(FAR_AWAY), current: HAND_PIN, marker: handMarker });
+  assert.equal(handMoved.value, formatCoordinates(FAR_AWAY), 'a hand-set pin belongs to the address it was set for');
+
+  const editedBoth = pinRule({ address: 'New address', geocode: exactAt(FAR_AWAY), current: HAND_PIN, marker: appMarker });
+  assert.equal(editedBoth.value, formatCoordinates(FAR_AWAY), 'address and pin edited together: the address wins');
+
+  const rough = pinRule({ address: 'New address', geocode: { ...FAR_AWAY, precision: 'area' }, current: own, marker: appMarker });
+  assert.deepEqual(rough, { write: true, value: formatCoordinates(FAR_AWAY), marker: appPin('New address', FAR_AWAY, 'area') });
+});
+
+test('Site Coordinates: an edited address with no point at all clears the pin, never leaves it stale', () => {
+  const own = formatCoordinates(SITE);
+  const marker = appPin('Old address', SITE);
+  assert.deepEqual(pinRule({ address: 'New address', geocode: null, current: own, marker }), { write: true, value: null, marker: null });
+  const hand = pinRule({ address: 'New address', current: HAND_PIN, marker: { address: 'Old address', coordinates: HAND_PIN, byHand: true } });
+  assert.deepEqual(hand, { write: true, value: null, marker: null });
+  assert.deepEqual(pinRule({ address: 'New address', current: null, marker }), { write: false, value: null, marker: null }, 'already empty: no Jira write, old record dropped');
+});
+
+test('Site Coordinates: the pin a dispatcher sets for a new address with no point is kept', () => {
+  const own = formatCoordinates(SITE);
+  for (const start of [own, null]) {
+    let marker = appPin('Old address', SITE);
+    let current = start; // null: someone had emptied the field before the edit
+    const step = (over) => {
+      const update = pinRule({ address: 'New address', current, marker, ...over });
+      if (update) { current = update.value; marker = update.marker; }
+      return update;
+    };
+    step({ lookupPending: true });
+    step({ geocode: null });
+    assert.equal(current, null, 'no point: empty');
+    current = HAND_PIN;
+    step({ geocode: null });
+    step({ geocode: null });
+    assert.equal(current, HAND_PIN, 'the hand-set pin stays while the address stays');
+    assert.deepEqual(marker, { address: 'New address', coordinates: HAND_PIN, byHand: true });
+  }
+});
+
+test('Site Coordinates: an edited address still being looked up clears now and is written when the answer comes', () => {
+  const own = formatCoordinates(SITE);
+  const waiting = pinRule({ address: 'New address', lookupPending: true, current: own, marker: appPin('Old address', SITE) });
+  assert.deepEqual(waiting, { write: true, value: null, marker: null });
+
+  const answered = pinRule({ address: 'New address', geocode: exactAt(FAR_AWAY), current: null, marker: null });
+  assert.equal(answered.value, formatCoordinates(FAR_AWAY));
+});
+
+test('Site Coordinates: the app keeps its own pin equal to the current lookup of the same address', () => {
+  const own = formatCoordinates(SITE);
+  const marker = appPin('Same address', SITE);
+
+  assert.equal(pinRule({ address: 'Same address', geocode: exactAt(SITE), current: own, marker }), null, 'quiet: no writes');
+  assert.equal(pinRule({ address: 'Same address', lookupPending: true, current: own, marker }), null, 'lookup not answered (outage): kept');
+
+  const better = pinRule({ address: 'Same address', geocode: exactAt(NEAR_SITE), current: own, marker });
+  assert.equal(better.value, formatCoordinates(NEAR_SITE), 'new lookup rules, new point: replaced');
+
+  const nowUncertain = pinRule({ address: 'Same address', geocode: { ...SITE, precision: 'uncertain' }, current: own, marker });
+  assert.deepEqual(nowUncertain, { write: false, value: own, marker: appPin('Same address', SITE, 'uncertain') }, 'same point, no longer exact: Jira untouched, marked');
+
+  const gone = pinRule({ address: 'Same address', geocode: null, current: own, marker });
+  assert.deepEqual(gone, { write: true, value: null, marker: null }, 'no point any more: cleared');
+});
+
+test('Site Coordinates: a hand-set pin is kept while the address stays the same', () => {
+  const handMarker = { address: 'Same address', coordinates: HAND_PIN, byHand: true };
+  assert.equal(pinRule({ address: 'Same address', geocode: exactAt(SITE), current: HAND_PIN, marker: handMarker }), null);
+  assert.equal(pinRule({ address: 'Same address', geocode: null, current: HAND_PIN, marker: handMarker }), null);
+
+  const own = formatCoordinates(SITE);
+  const seen = pinRule({ address: 'Same address', geocode: exactAt(SITE), current: HAND_PIN, marker: appPin('Same address', SITE) });
+  assert.deepEqual(seen, { write: false, value: HAND_PIN, marker: handMarker }, 'remembered for this address, no Jira write');
+
+  const legacy = pinRule({ address: 'Same address', geocode: exactAt(SITE), current: HAND_PIN, marker: null });
+  assert.deepEqual(legacy, { write: false, value: HAND_PIN, marker: handMarker }, 'a pin with no record is taken as set for the address it has now');
+
+  const matches = pinRule({ address: 'Same address', geocode: { ...SITE, precision: 'street' }, current: own, marker: null });
+  assert.deepEqual(matches, { write: false, value: own, marker: appPin('Same address', SITE, 'street') }, 'equal to the lookup: the app\'s own');
+});
+
+test('Site Coordinates: a pin cleared by hand is filled from the lookup again', () => {
+  const cleared = pinRule({ address: 'Same address', geocode: exactAt(SITE), current: null, marker: { address: 'Same address', coordinates: HAND_PIN, byHand: true } });
+  assert.deepEqual(cleared, { write: true, value: formatCoordinates(SITE), marker: appPin('Same address', SITE) });
+});
+
+test('Site Coordinates: how exact the pin in the field is', () => {
+  const own = formatCoordinates(SITE);
+  const is = (current, marker) => sitePrecision({ current, marker });
+  assert.equal(is(null, appPin('A', SITE)), null, 'no pin');
+  assert.equal(is(own, appPin('A', SITE)), 'exact');
+  assert.equal(is(own, appPin('A', SITE, 'street')), 'street');
+  assert.equal(is(own, appPin('A', SITE, 'uncertain')), 'uncertain');
+  assert.equal(is(HAND_PIN, { address: 'A', coordinates: HAND_PIN, byHand: true }), 'exact', 'set by hand: the accurate alternative');
+  assert.equal(is(HAND_PIN, appPin('A', SITE, 'area')), 'exact', 'changed by hand since: a person set it');
+  assert.equal(is(own, null), 'exact', 'no record: a person set it');
+  assert.equal(is(own, { address: 'A', coordinates: own }), 'exact', 'written before precision was recorded: only exact pins were');
 });
 
 test('load: 1,000 visits through the flow stay fast and leave no storage behind', async () => {

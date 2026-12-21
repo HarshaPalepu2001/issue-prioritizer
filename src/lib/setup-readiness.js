@@ -1,7 +1,8 @@
 // Set up's last two steps. `ready` reads back what Set up built and says,
 // item by item, whether it works. `finish` checks the two things Jira gives
-// an app no way to do, which the admin does by hand in Jira (the request
-// type's portal group and form, and the SLAs), and tells the admin how.
+// an app no way to do, which the admin does in Jira (the request type's
+// portal group, with any portal field Set up's booking form could not ask
+// for, and the SLAs), and tells the admin how.
 // The space is ready only when every item of both passes (decisions.md,
 // 14 Dec: "then only we can say space is ready. Else space is not ready";
 // 15 Dec: the hand-done parts are checked afterwards, queues are skipped).
@@ -11,24 +12,20 @@
 // text, never the others. Cost per run of `ready` (all at once): fields 1,
 // screens 1 + 1 per screen + 1 per tab (20 for the template), workflow 2,
 // form 1, people 1 per person, settings 1 storage read: about 30 Jira reads.
-// `finish`: request type 3, SLAs 1 (the newest Open visit with its fields):
-// 4 reads; Check again repeats them.
+// `finish`: request type 4 (type, its fields, portal groups, the space's
+// forms) plus 1 per form on its portal (Set up's booking form: 1), SLAs 1
+// (the newest visit with its fields) or 2 (no visit yet: also the site's
+// field list): 6–7 reads; Re-check repeats them.
 //
-// What the SLA check can and cannot see. A Forge app cannot read Jira's SLA
-// settings (19 Dec probe: "scope does not match"), so it reads them off an
-// Open visit in the space, where each of the space's SLAs is a field: that
-// all six are this space's own, which start when a visit is created (running)
-// and which start later (not started), pauses, and each running SLA's goal.
-// Where an SLA stops, the later SLAs' goals and the calendar it cannot see;
-// the Rovo /manage-sla message carries those (decisions.md, 19 Dec). The goal
-// check is strict unless `ctx.strictSlaGoals` is false, which Set up sets only
-// in production (15 Dec: reuse what the admin already configured there;
-// development stays an exact copy of FV).
+// The SLA check (Harsha, 20 Dec): Done when the space's six SLAs exist, read
+// off a visit of the space, or, before there is one, off the site's field
+// list. Conditions and goals are not checked; the Rovo /manage-sla message
+// carries them.
 //
 // No Forge imports.
 
 import {
-  ASSIGNEE_LOCKED_STATUSES, PORTAL_GROUP, SLA_CALENDAR,
+  ASSIGNEE_LOCKED_STATUSES, PORTAL_GROUP, SLA_CALENDAR, SLA_FIELD_TYPE,
   TEMPLATE_SCREENS, TEMPLATE_TRANSITIONS, templateFor
 } from './fv-template.js';
 import { ASSIGN_LOCK_PROPERTY, formsRoute, jiraText, validatorRuleKey } from './setup-run.js';
@@ -213,8 +210,6 @@ export function slaLine(sla, tpl = templateFor()) {
   return `${sla.name}: starts at ${joined(sla.start, tpl)}; stops at ${joined(sla.stop, tpl)}; never pauses; ${goal}.`;
 }
 
-const portalFormLine = (tpl) => tpl.PORTAL_FORM.map((field) => `${field.name}${field.required ? ' (required)' : ''}`).join(', ');
-
 /**
  * The same job as a message for Jira's own Rovo chat, whose skills /manage-request-type
  * and /manage-sla make these changes for the admin (Atlassian's request-types page
@@ -224,137 +219,167 @@ const portalFormLine = (tpl) => tpl.PORTAL_FORM.map((field) => `${field.name}${f
  */
 const rovoAsk = (skill, run, task) => ({ skill, prompt: `${skill} In the Jira Service Management space ${run.inputs.key} (${run.inputs.name}), ${task}` });
 
-const portalFormPrompt = (run) => tplOf(run).PORTAL_FORM.map((field) => {
-  const id = field.id || fieldIdFor(run, field.key);
-  return `${field.name} (${id}${field.required ? ', required' : ''})`;
-}).join(', ');
+// Rovo's skills change what they can and say what they could not, instead of
+// refusing the whole job when one part is beyond them (19 Dec: /manage-request-type
+// changed nothing because it could not promise field ids, order and required).
+// No hand work is implied (Harsha, 20 Dec: "not by hand").
+const ROVO_PARTIAL = 'If you cannot do part of this, do the rest and then tell me what you could not do.';
+
+// Each form field by its name, with its field ID so Rovo can tell it from
+// another space's field of the same name (Harsha, 19 Dec: "use field name and
+// also the id as well"). The check reads the form back by id either way.
+const portalFormPrompt = (run, fields) => fields.map((field) =>
+  `${field.name} (field ID ${field.id || fieldIdFor(run, field.key)})`).join(', ');
+
+// The fields Rovo must never skip, by name and this space's field ID. "Required"
+// is not asked: Rovo cannot set it (Harsha, 20 Dec: "since it cannot bring up
+// that * mark we said let's trade off").
+const mustAddPrompt = (run, fields) => fields.filter((field) => field.mustAdd).map((field) =>
+  `${field.name} must be on the form; never skip it.`).join(' ');
 
 const FINISH_GUIDES = {
-  portal: (run) => ({
-    steps: [
-      ...(run.ids.requestTypeId ? [] : [`Add a request type named "${tplOf(run).REQUEST_TYPE.name}" for the ${tplOf(run).WORK_TYPE.name} work type.`]),
-      `Put "${tplOf(run).REQUEST_TYPE.name}" in the ${PORTAL_GROUP} portal group.`,
-      `Open its form and make it ask, after Summary: ${portalFormLine(tplOf(run))}.`
-    ],
-    link: { label: 'Open request types', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/request-types` },
-    rovo: rovoAsk('/manage-request-type', run,
-      // Editing names the request type's id too, so Rovo changes this one even if
-      // another request type has the same name (Sachin Girish's 17 Dec idea).
-      `${run.ids.requestTypeId ? 'edit' : 'create'} the request type "${tplOf(run).REQUEST_TYPE.name}"` +
-      `${run.ids.requestTypeId ? ` (request type ID ${run.ids.requestTypeId})` : ''} for the ${tplOf(run).WORK_TYPE.name} work type. ` +
-      `Put it in the "${PORTAL_GROUP}" portal group. Make its request form ask, after Summary and in this order: ${portalFormPrompt(run)}. ` +
-      'Do not delete anything.')
-  }),
+  // `found.unasked`: the PORTAL_FORM fields neither the request type nor a form
+  // on its portal asks for, as the check read them (Set up's booking form
+  // normally asks for all of them, 20 Dec); unset when the check could not read
+  // them. Only those go to Rovo, so nothing is asked twice on the portal.
+  portal: (run, found) => {
+    const unasked = found.unasked || [];
+    const steps = [`Add it to the "${PORTAL_GROUP}" portal group so it appears on the customer portal.`];
+    if (unasked.length) steps.push(`Add these fields to its portal request form, after Summary: ${portalFormPrompt(run, unasked)}. ${mustAddPrompt(run, unasked)}`.trim());
+    return {
+      link: { label: 'Open request types', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/request-types` },
+      // Numbered steps, as Sachin Girish's message (Harsha, 20 Dec: "we will
+      // make it 2 steps as sachin did"): 1. the portal group, 2. the fields
+      // still unasked. Editing names the request type's id too, so Rovo changes
+      // this one even if another request type has the same name (Sachin's 17 Dec idea).
+      rovo: rovoAsk('/manage-request-type', run,
+        `${run.ids.requestTypeId
+          ? `update the existing request type "${tplOf(run).REQUEST_TYPE.name}" (request type ID ${run.ids.requestTypeId})`
+          : `create the request type "${tplOf(run).REQUEST_TYPE.name}" for the ${tplOf(run).WORK_TYPE.name} work type`}:\n` +
+        (steps.length > 1 ? steps.map((step, index) => `${index + 1}. ${step}`) : steps).join('\n') + '\n' +
+        (unasked.length ? 'Add each field by its name; the field ID picks the right one if more than one field has that name. ' : '') +
+        `${ROVO_PARTIAL} Do not delete anything.`)
+    };
+  },
   slas: (run) => ({
-    steps: [
-      'Add one SLA for each line below. If one with the same name already exists (Time to resolution), change it instead of adding another.',
-      'If the space has no Open visit, create a test visit, then Re-check.'
-    ],
-    list: tplOf(run).TEMPLATE_SLAS.map((sla) => slaLine(sla, tplOf(run))),
     link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/sla` },
     rovo: rovoAsk('/manage-sla', run,
       `add one SLA for each line below, with no pause conditions and the ${SLA_CALENDAR}. ` +
-      'If one with the same name already exists, change it instead of adding another.\n' +
-      tplOf(run).TEMPLATE_SLAS.map((sla) => `- ${slaLine(sla, tplOf(run))}`).join('\n')),
-    note: "Field Trip checks the SLAs on the space's newest Open visit: all six there, the right ones running, no pause, and each running one's goal. Jira doesn't show an app where an SLA stops, so copy the stop statuses exactly."
+      `If one with the same name already exists, change it instead of adding another. ${ROVO_PARTIAL}\n` +
+      tplOf(run).TEMPLATE_SLAS.map((sla) => `- ${slaLine(sla, tplOf(run))}`).join('\n'))
   })
 };
 
+// The forms on the request type's portal read for the check; more is not a
+// booking form Set up or an admin would make.
+const PORTAL_FORMS_READ = 5;
+
 const FINISH_CHECKS = {
-  async portal(run, ctx) {
-    const { serviceDeskId: desk, requestTypeId: type } = run.ids;
-    if (!type) throw new NotReady(`The space has no "${tplOf(run).REQUEST_TYPE.name}" request type.`);
+  async portal(run, ctx, found) {
+    const { serviceDeskId: desk, requestTypeId: type, projectId } = run.ids;
+    if (!type) {
+      found.unasked = tplOf(run).PORTAL_FORM;
+      throw new NotReady(`The space has no "${tplOf(run).REQUEST_TYPE.name}" request type.`);
+    }
     const headers = { 'X-ExperimentalApi': 'opt-in' };
     const base = `/rest/servicedeskapi/servicedesk/${enc(desk)}`;
-    const [requestType, form, groups] = await Promise.all([
+    const [requestType, form, groups, forms] = await Promise.all([
       read(ctx, `${base}/requesttype/${enc(type)}`, 'the request type', headers),
       read(ctx, `${base}/requesttype/${enc(type)}/field`, "the request type's fields", headers),
-      read(ctx, `${base}/requesttypegroup`, "the portal's groups", headers)
+      read(ctx, `${base}/requesttypegroup`, "the portal's groups", headers),
+      read(ctx, formsRoute(projectId), "the space's forms", headers)
     ]);
+    // A Jira form on this request type's portal asks for each field one of its
+    // questions is linked to (the booking form Set up makes, or an admin's).
+    const onPortal = (ids) => (ids || []).map(String).includes(String(type));
+    const designs = await Promise.all(listOf(forms).filter((entry) => onPortal(entry.portalRequestTypeIds)).slice(0, PORTAL_FORMS_READ)
+      .map((entry) => read(ctx, `${formsRoute(projectId)}/${enc(entry.id)}`, `the "${entry.name}" form`, headers)));
     const problems = [];
     const inGroups = (requestType?.groupIds || []).map(String);
     const general = listOf(groups).find((group) => sameName(group.name, PORTAL_GROUP));
     if (general ? !inGroups.includes(String(general.id)) : !inGroups.length) {
       problems.push(general ? `isn't in the ${PORTAL_GROUP} portal group` : "isn't on the customer portal");
     }
-    const asked = new Map((form?.requestTypeFields || []).map((field) => [field.fieldId, field]));
-    const absent = [];
-    const optional = [];
-    for (const field of tplOf(run).PORTAL_FORM) {
-      const asking = asked.get(field.id || fieldIdFor(run, field.key));
-      if (!asking) absent.push(field.name);
-      else if (field.required && asking.required !== true) optional.push(field.name);
+    // Each field must be on the form, by this space's own field id. Order and
+    // "required" are not checked (Harsha, 19 Dec: "as long as I see the field
+    // I am good").
+    const asked = new Set((form?.requestTypeFields || []).map((field) => field.fieldId));
+    for (const design of designs) {
+      if (!onPortal(design?.publish?.portal?.portalRequestTypeIds)) continue;
+      for (const question of Object.values(design?.design?.questions || {})) {
+        if (question?.jiraField) asked.add(question.jiraField);
+        if (question?.type === 'at') asked.add('attachment');
+      }
     }
-    if (absent.length) problems.push(`the form doesn't ask for ${absent.join(', ')}`);
-    if (optional.length) problems.push(`${optional.join(' and ')} must be required on the form`);
-    if (problems.length) throw new NotReady(`"${requestType?.name || tplOf(run).REQUEST_TYPE.name}" ${problems.join('; ')}.`);
+    found.unasked = tplOf(run).PORTAL_FORM.filter((field) => !asked.has(field.id || fieldIdFor(run, field.key)));
+    const absent = found.unasked.map((field) => field.name);
+    if (absent.length) problems.push(`doesn't ask for ${absent.join(', ')} on its form`);
+    if (problems.length) throw new NotReady(`"${requestType?.name || tplOf(run).REQUEST_TYPE.name}" ${problems.join(' and ')}.`);
   },
 
   async slas(run, ctx) {
-    // Jira gives a Forge app no SLA settings: its SLA settings endpoint answers
-    // "scope does not match" (19 Dec probe). An Open visit shows them instead:
-    // each SLA of this space, started or not, is a field on it ({ id, name,
-    // ongoingCycle, completedCycles }), and only this space's SLAs are there.
-    // One read: the newest Open visit with all its fields.
+    // Done when this space's six SLAs exist (Harsha, 20 Dec: "every time you
+    // click on retry then it should check whether sla is created or not, we
+    // need to check whether 6 slas are there or not, if they mark that as
+    // done"). Their conditions and goals are not checked: the Rovo
+    // /manage-sla message carries them.
+    //
+    // Jira gives a Forge app no SLA settings (19 Dec probe: "scope does not
+    // match"). Where it can see them:
+    // - On a visit of the space (1 read): each SLA of this space, started or
+    //   not, is a field on it ({ id, name, ongoingCycle, completedCycles }),
+    //   and only this space's SLAs are there. Used whenever a visit exists.
+    // - With no visit yet, on the site's field list (1 more read): each SLA is
+    //   a custom field of Jira's SLA type, named as the SLA. The list is
+    //   site-wide, and an SLA's field stays after its space is deleted, so a
+    //   name found twice is not guessed between: a test visit settles it.
     const tpl = tplOf(run);
-    const open = run.ids.statuses?.open;
-    if (!open) throw new NotReady('Set up has no record of the space\'s Open status.');
-    const jql = `project = "${run.inputs.key}" AND status = ${open} ORDER BY created DESC`;
-    const visit = (await read(ctx, `/rest/api/3/search/jql?jql=${enc(jql)}&maxResults=1&fields=*all`, "the space's newest Open visit"))?.issues?.[0];
-    if (!visit?.key) throw new NotReady('Field Trip checks the SLAs on an Open visit, and the space has none. Create a test visit, then Re-check.');
+    const jql = `project = "${run.inputs.key}" ORDER BY created DESC`;
+    const visit = (await read(ctx, `/rest/api/3/search/jql?jql=${enc(jql)}&maxResults=1&fields=*all`, "the space's newest visit"))?.issues?.[0];
+    const slas = visit?.key
+      ? Object.entries(visit.fields || {})
+        .filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value) && Array.isArray(value.completedCycles))
+        .map(([fieldId, value]) => ({ fieldId, name: value.name }))
+      : listOf(await read(ctx, '/rest/api/3/field', "the site's fields"))
+        .filter((field) => field?.schema?.custom === SLA_FIELD_TYPE)
+        .map((field) => ({ fieldId: field.id, name: field.name }));
 
-    const onVisit = Object.entries(visit.fields || {})
-      .filter(([, value]) => value && typeof value === 'object' && !Array.isArray(value) && Array.isArray(value.completedCycles))
-      .map(([fieldId, value]) => ({ fieldId, ...value }));
-    const problems = [];
+    const missing = [];
+    const twice = [];
     const found = [];
     for (const sla of tpl.TEMPLATE_SLAS) {
-      const named = onVisit.filter((item) => sameName(item.name, sla.name));
-      if (!named.length) { problems.push(`${sla.name} (missing)`); continue; }
-      if (named.length > 1) { problems.push(`${sla.name} (${named.length} SLAs in the space have this name)`); continue; }
-      const [item] = named;
-      found.push({ sla, item });
-      // What an Open visit can show: which SLAs start when a visit is created
-      // (running now) and which start later (not started yet), pauses, and
-      // the goal of each running one. Where an SLA stops, the goals of the
-      // later ones and the calendar it cannot show.
-      const atCreation = sla.start.includes('created');
-      const running = item.ongoingCycle;
-      if (atCreation && !running) problems.push(`${sla.name} (not running on ${visit.key}; it must start when a visit is created)`);
-      if (!atCreation && (running || item.completedCycles.length)) problems.push(`${sla.name} (already started on ${visit.key}; it must start at ${joined(sla.start, tpl)})`);
-      if (running?.paused === true) problems.push(`${sla.name} (paused on ${visit.key}; it must never pause)`);
-      if (atCreation && running && sla.goalHours !== null) {
-        const millis = running.goalDuration?.millis;
-        if (!Number.isFinite(millis)) problems.push(`${sla.name} (no goal)`);
-        // Strict (any environment but production, or unknown): the goal must be
-        // FV's. In production an SLA the admin already has keeps its own goal.
-        else if (ctx.strictSlaGoals !== false && millis !== sla.goalHours * 3600000) problems.push(`${sla.name} (goal is ${hours(millis)}, not ${sla.goalHours} h)`);
-      }
+      const named = slas.filter((item) => sameName(item.name, sla.name));
+      if (!named.length) missing.push(sla.name);
+      else if (named.length > 1) twice.push(`${sla.name} (${named.length} SLAs ${visit?.key ? 'in the space' : 'on the site'} have this name)`);
+      else found.push({ sla, item: named[0] });
     }
 
-    // The ids the app shows technicians, the manager page and Rovo: this
-    // space's own SLA fields, read off its visit, never found by name across
-    // the site. As on mgtechdemo's FV, only SLAs with a goal, in the
-    // template's order.
+    // The ids the app shows technicians, the manager page and Rovo. As on
+    // mgtechdemo's FV, only SLAs with a goal, in the template's order.
     run.slaFields = found.filter(({ sla }) => sla.goalHours !== null).map(({ sla, item }) => ({ id: item.fieldId, name: sla.name }));
-    if (problems.length) throw new NotReady(`SLAs not as Field Trip needs: ${problems.join(', ')}.`);
+    const problems = [...missing.map((name) => `${name} (missing)`), ...twice];
+    if (!problems.length) return;
+    const settle = twice.length && !visit?.key ? ' Create a test visit, then Re-check: the visit shows which are this space\'s.' : '';
+    throw new NotReady(`SLAs not as Field Trip needs: ${problems.join(', ')}.${settle}`);
   }
 };
 
 /**
- * The finish items for `run`: [{ id, label, ok, detail, steps, list, link, rovo, note }].
- * `steps`, `list` and `link` are what the admin does in Jira; `rovo` is the same job as a Rovo chat message; `detail` says what the
- * check found. Same error rules as checkReadiness.
+ * The finish items for `run`: [{ id, label, ok, detail, link, rovo }].
+ * `rovo` is the job as a Rovo chat message, `link` Jira's own page for it; `detail` says what the
+ * check found. The page shows only Done or Not yet and the two buttons (Harsha, 20 Dec: the
+ * written-out steps were a workaround; "give them the buttons to click"). Same error rules as checkReadiness.
  */
 export async function checkFinish(run, ctx) {
   return Promise.all(FINISH_ITEMS.map(async ({ id, label }) => {
-    const item = { id, label, ...FINISH_GUIDES[id](run) };
+    // What the check found shapes the Rovo message (the portal fields still unasked).
+    const found = {};
     try {
-      await FINISH_CHECKS[id](run, ctx);
-      return { ...item, ok: true, detail: null };
+      await FINISH_CHECKS[id](run, ctx, found);
+      return { id, label, ...FINISH_GUIDES[id](run, found), ok: true, detail: null };
     } catch (error) {
       if (isConsentError(error)) throw error;
-      return { ...item, ok: false, detail: failure(error) };
+      return { id, label, ...FINISH_GUIDES[id](run, found), ok: false, detail: failure(error) };
     }
   }));
 }

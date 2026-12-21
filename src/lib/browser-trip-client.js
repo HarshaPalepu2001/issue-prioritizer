@@ -117,7 +117,12 @@ export const BROWSER_TRIP_CLIENT_JS = String.raw`function createBrowserTripClien
       else if (trip && trip.phase === 'active' && trip.owned !== false) {
         if (visible()) startWatch(); else await pauseAccepted(result);
       }
-      persist(); releaseIdle();
+      persist();
+      // Back in front: a trip this browser paused resumes by itself. Any
+      // failure (GPS denied, visit changed) leaves it interrupted, with
+      // Resume sharing on the page.
+      if (resumable() && visible()) { try { await resume(); } catch { /* Resume sharing stays offered. */ } return snapshot(); }
+      releaseIdle();
     } else deps.onChange(snapshot());
     return snapshot();
   }
@@ -172,6 +177,9 @@ export const BROWSER_TRIP_CLIENT_JS = String.raw`function createBrowserTripClien
     if (trip && trip.owned !== false && ['active', 'starting', 'ending', 'interrupted'].indexOf(trip.phase) !== -1) { trip.phase = 'interrupted'; pendingStop = true; persist(); }
     try { await syncStop(); } catch { /* Local Stop wins until reconnection. */ }
     releaseIdle(); return snapshot();
+  }
+  function resumable() {
+    return Boolean(trip && trip.owned !== false && trip.phase === 'interrupted' && trip.startCapture && !trip.endOperation && !startIntent && !endIntent);
   }
   async function resume() {
     if (busy) throw new Error('A trip action is still being checked.');

@@ -26,10 +26,11 @@ import { fetchPairs } from './ola-maps.js';
 import { learnTraffic } from './traffic.js';
 import { listTechnicianLocations } from './sessions.js';
 import { getAppUrl } from './atlassian-auth.js';
+import { shareUrl } from './front-door.js';
 import { spaceByKey } from './spaces.js';
 import { loadSite, loadSpaces } from './settings.js';
 import { handleIssueEvent } from './jobs.js';
-import { stampAssignment } from './visit-jira.js';
+import { lockSiteAddress, stampAssignment, stampProof } from './visit-jira.js';
 import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
 import { handleTechnicianRequest } from './technician-app.js';
 import { forDispatcher } from './lib/technician-status.js';
@@ -150,15 +151,18 @@ resolver.define('listTechnicians', (req) =>
 
 // The technician web app's address, for the dispatcher to share. Technicians
 // open it on their phone and sign in with Atlassian; no personal link needed.
-resolver.define('getTechnicianAppUrl', async () => {
+async function technicianAppUrl() {
   try {
-    const url = await getAppUrl();
-    return { success: true, url, callbackUrl: `${url}/auth/callback` };
+    const [url, share] = await Promise.all([getAppUrl(), shareUrl()]);
+    // url: this site's own link (the visit panel); shareUrl: the link to hand
+    // technicians, the front door when FRONT_DOOR_URL is set.
+    return { success: true, url, shareUrl: share, callbackUrl: `${url}/auth/callback` };
   } catch (error) {
     console.error('Getting the technician app URL failed:', error);
     return { success: false, message: error.message || 'Could not get the technician app URL.' };
   }
-});
+}
+resolver.define('getTechnicianAppUrl', technicianAppUrl);
 
 export const handler = resolver.getDefinitions();
 
@@ -252,6 +256,9 @@ managerResolver.define('getVisitDispatch', (req) =>
 
 managerResolver.define('getLiveTrip', (req) => withRequestBudget(() => getLiveTrip(req)));
 
+// The panel's "Open in technician app" link (Harsha, 20 Dec). No Jira call.
+managerResolver.define('getTechnicianAppUrl', technicianAppUrl);
+
 // "Let Rovo decide": start a run for one space the viewer may dispatch in
 // (the widget), or for one visit of it (the Field Trip panel, `visitKey`
 // taken from the panel's own issue). The caller subscribes to the viewer's
@@ -331,8 +338,11 @@ export const technicianApp = handleTechnicianRequest;
 export async function issueEvents(event) {
   return withRequestBudget(async () => {
     const spaces = await loadSpaces();
+    // First, so the job list never caches an address that is about to go back.
+    await lockSiteAddress(event, spaces);
     await handleIssueEvent(event, spaces);
     await stampAssignment(event, spaces);
+    await stampProof(event, spaces);
   });
 }
 

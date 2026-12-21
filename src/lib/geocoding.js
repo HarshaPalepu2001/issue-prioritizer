@@ -26,8 +26,17 @@
 // Only one Ola result is considered: its highest-ranked one in the PIN code. A "building" match is only exact if
 // its house number is one the customer wrote (checkHouseNumber) and it is
 // not a landmark the customer is merely near (checkLandmark).
+//   0. Before all of these: when Geoapify and Ola each give an exact building
+//      not in another PIN code and the two are more than AGREE_WITHIN_M apart,
+//      one of them is the wrong building → "uncertain" (reason
+//      'maps-disagree'). Geoapify's building is kept as the best guess
+//      (guessLatitude/Longitude): an approximate Site Coordinates pin, so
+//      End trip has no distance check (Harsha, 21 Dec). TT-1, 20 Dec:
+//      Geoapify's PIN-matched building was 863 m off; Ola's was right.
 //   3. Otherwise, if there was a match but every one is in another PIN code
-//      → "uncertain": no location is used, and the UIs say why.
+//      → "uncertain" with no point at all: that is the wrong place, not an
+//      approximate one (30 Nov, DIST: Bengaluru addresses put in Puducherry
+//      and Arkansas; Harsha, 21 Dec: "right PIN code"). The UIs say why.
 //   4. No match at all → not found.
 
 /**
@@ -256,6 +265,22 @@ export function chooseLocation(pinCode, geoapify, olaMatches = []) {
     ...(ola ? [{ ...ola, source: 'ola' }] : [])
   ];
 
+  const buildings = candidates.filter(
+    (candidate) => candidate.precision === 'exact' && pinStatus(pinCode, candidate) !== 'mismatch'
+  );
+  if (buildings.length === 2 && mapsDisagree(buildings[0], buildings[1])) {
+    return {
+      status: 'uncertain',
+      reason: 'maps-disagree',
+      pinCode,
+      apartM: Math.round(metresBetween(buildings[0], buildings[1])),
+      guessAddress: buildings[0].formattedAddress,
+      guessPostcode: buildings[0].postcode,
+      guessLatitude: buildings[0].latitude,
+      guessLongitude: buildings[0].longitude
+    };
+  }
+
   const confirmed = mostPrecise(candidates.filter((candidate) => pinStatus(pinCode, candidate) === 'match'));
   if (confirmed) return { status: 'geocoded', ...confirmed };
 
@@ -291,11 +316,25 @@ function mostPrecise(candidates) {
 }
 
 /**
- * True when Geoapify's match alone is good enough, so Ola Maps need not be
- * asked: it is the exact place, and in the address's PIN code (or the
- * address has no PIN code).
+ * Two exact buildings this far apart cannot both be the customer's door.
+ * The same 50 m as the default End trip arrival radius (visit-rules.js):
+ * agreeing within it, either point lets a technician at the door end the trip.
  */
-export function geoapifyIsConfirmed(pinCode, geoapify) {
-  if (!geoapify || geoapify.precision !== 'exact') return false;
-  return pinCode ? pinStatus(pinCode, geoapify) === 'match' : true;
+export const AGREE_WITHIN_M = 50;
+
+const isPoint = (p) => Number.isFinite(p?.latitude) && Number.isFinite(p?.longitude);
+
+/** Great-circle metres between two { latitude, longitude } points. */
+function metresBetween(a, b) {
+  const rad = (deg) => (deg * Math.PI) / 180;
+  const dLat = rad(b.latitude - a.latitude);
+  const dLon = rad(b.longitude - a.longitude);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(dLon / 2) ** 2;
+  return 2 * 6371000 * Math.asin(Math.sqrt(h));
+}
+
+/** True when both are valid points more than AGREE_WITHIN_M apart. */
+export function mapsDisagree(a, b) {
+  if (!isPoint(a) || !isPoint(b)) return false;
+  return metresBetween(a, b) > AGREE_WITHIN_M;
 }

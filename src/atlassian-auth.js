@@ -27,6 +27,7 @@ import { createToken, hashToken } from './lib/tokens.js';
 import {
   buildAuthorizeUrl,
   cloudIdFromInstallContext,
+  jiraApiBase,
   combineSpaceAccess,
   hasTechnicianAccess,
   needsRefresh,
@@ -41,6 +42,8 @@ import { allSpaces } from './spaces.js';
 import { createSession } from './sessions.js';
 import { requestWithDeadline } from './lib/request.js';
 import { makeRelayState } from './lib/relay.js';
+import { appIdOf, doorChoices, jiraSites, linkSearchPath, linksFromSearch, nextPageStart } from './lib/front-door.js';
+import { HANDOFF_SECONDS, openHandoff, sealHandoff } from './lib/handoff.js';
 
 const STATE_TTL_MINUTES = 10;
 
@@ -178,6 +181,17 @@ export async function finishSignIn({ code, state, installContext, spaces }) {
   const tokens = toStoredTokens(await tokenResponse.json());
   if (!tokens) throw new SignInError('failed', 'Token response had no access token.');
 
+  const sessionToken = await signInWithTokens({ tokens, cloudId, spaces });
+  return { sessionToken, nonce: pending.nonce, mobileChallenge: pending.mobileChallenge || null };
+}
+
+/**
+ * The checks every sign-in runs once it has Atlassian tokens (from its own
+ * code exchange or from the door's hand-off): the technician can use this
+ * site and is a technician in one of its spaces. Then the tokens are kept
+ * and a session starts. Returns the session token.
+ */
+async function signInWithTokens({ tokens, cloudId, spaces }) {
   const [resources, me] = await Promise.all([
     getJsonWithToken(RESOURCES_URL, tokens.accessToken),
     getJsonWithToken(ME_URL, tokens.accessToken)
@@ -193,14 +207,125 @@ export async function finishSignIn({ code, state, installContext, spaces }) {
 
   await kvs.setSecret(`oauth:${me.account_id}`, tokens);
 
-  const sessionToken = await createSession({
+  return createSession({
     accountId: me.account_id,
     displayName: me.name || me.nickname || 'Technician',
     cloudId,
     siteUrl: site.url
   });
+}
 
-  return { sessionToken, nonce: pending.nonce, mobileChallenge: pending.mobileChallenge || null };
+// ── The front door (src/lib/front-door.js) ─────────────────────────────────
+//
+// Its own sign-in, apart from the one above: it starts at /go/start, comes
+// back to /go/callback (through the relay when it is on), and keeps nothing.
+// The tokens are used for the sites' project searches, then sealed for the
+// site's link (src/lib/handoff.js), which checks them like any sign-in and
+// creates the session there: one sign-in in all. Without the relay key there
+// is no seal, and the technician signs in again at their site's link.
+
+const doorKey = (state) => `door:${hashToken(state)}`;
+
+/** The redirect_uri of a door sign-in: the relay when it is on, else this installation's /go/callback. */
+async function doorRedirectUri() {
+  const relay = relayConfig();
+  return relay ? relay.url : `${await getAppUrl()}/go/callback`;
+}
+
+/** Door step 1: remember the page's nonce and return the Atlassian sign-in URL. */
+export async function startDoorSignIn(nonce) {
+  const client = getClient();
+  if (!client) throw new SignInError('setup', 'ATLASSIAN_CLIENT_ID or ATLASSIAN_CLIENT_SECRET is not set.');
+  const relay = relayConfig();
+  const state = relay
+    ? makeRelayState({ token: createToken(), returnUrl: `${await getAppUrl()}/go/callback`, key: relay.key })
+    : createToken();
+  await kvs.set(doorKey(state), { nonce, createdAt: Date.now() }, { ttl: { value: STATE_TTL_MINUTES, unit: 'MINUTES' } });
+  return buildAuthorizeUrl({ clientId: client.clientId, redirectUri: await doorRedirectUri(), state, scopes: OAUTH_SCOPES });
+}
+
+/**
+ * Door step 2: `{ choices, nonce, handoff }`, where choices are the sites and
+ * links this technician may be sent to (doorChoices) and handoff is the
+ * sealed sign-in for those links (null without the relay key or choices).
+ * One token exchange, one accessible-resources read, and per Jira site the
+ * technician granted (all in parallel) one project search per 50 Field Trip
+ * spaces. A site that does not answer is left out (logged by cloud id); the
+ * state can be used once. Throws SignInError 'expired', 'setup' or 'failed'.
+ */
+export async function finishDoorSignIn({ code, state }) {
+  const client = getClient();
+  if (!client) throw new SignInError('setup');
+  if (!code || !state) throw new SignInError('failed', 'Missing code or state.');
+
+  const pending = await kvs.get(doorKey(state));
+  if (!pending || Date.now() - pending.createdAt > STATE_TTL_MINUTES * 60000) throw new SignInError('expired');
+  await kvs.delete(doorKey(state));
+
+  const appId = appIdOf(await getAppUrl());
+  if (!appId) throw new SignInError('failed', 'This installation\'s link is not a web trigger link.');
+
+  const tokenResponse = await postToken({
+    grant_type: 'authorization_code',
+    client_id: client.clientId,
+    client_secret: client.clientSecret,
+    code,
+    redirect_uri: await doorRedirectUri()
+  });
+  if (!tokenResponse.ok) throw new SignInError('failed', `Token exchange returned ${tokenResponse.status}`);
+  const tokens = toStoredTokens(await tokenResponse.json());
+  if (!tokens) throw new SignInError('failed', 'Token response had no access token.');
+
+  const resources = await getJsonWithToken(RESOURCES_URL, tokens.accessToken);
+  const linksBySite = new Map(await Promise.all(jiraSites(resources).map(async (site) => {
+    try {
+      const values = [];
+      for (let startAt = 0; startAt !== null;) {
+        const body = await getJsonWithToken(`${jiraApiBase(site.id)}${linkSearchPath(startAt)}`, tokens.accessToken);
+        values.push(...(Array.isArray(body?.values) ? body.values : []));
+        startAt = nextPageStart(body, startAt);
+      }
+      return [site.id, linksFromSearch({ values }, appId)];
+    } catch (error) {
+      console.warn(`Front door: site ${site.id} did not answer the space search (${error.message.replace(/\?\S*/, '')}).`);
+      return [site.id, []];
+    }
+  })));
+  const choices = doorChoices(resources, linksBySite);
+  const key = process.env.AUTH_RELAY_KEY || '';
+  const handoff = sealHandoff({ tokens, links: [...new Set(choices.map((choice) => choice.link))], key });
+  return { choices, nonce: pending.nonce, handoff };
+}
+
+/**
+ * The site's link takes the door's sealed sign-in (POST /auth/handoff) and
+ * runs the same checks as its own sign-in. Returns the session token. Throws
+ * SignInError 'not_set_up', 'expired' (bad, expired, used or not for this
+ * link), 'wrong_site', 'no_access' or 'failed'. A seal is used once here:
+ * the mark is kept a little longer than a seal lives.
+ */
+export async function finishHandoff({ seal, installContext, spaces }) {
+  if (!Object.keys(spaces || {}).length) throw new SignInError('not_set_up');
+  const tokens = openHandoff(seal, { key: process.env.AUTH_RELAY_KEY || '', link: await getAppUrl() });
+  if (!tokens) throw new SignInError('expired', 'The hand-off was not valid here.');
+
+  // Marked used in one atomic write: storage refuses the key if it is there,
+  // so two requests with the same seal at the same moment start one session.
+  // Any other storage failure throws, so no session starts (fail closed).
+  const usedKey = `handoff:${hashToken(seal)}`;
+  try {
+    await kvs.set(usedKey, { usedAt: Date.now() }, {
+      keyPolicy: 'FAIL_IF_EXISTS',
+      ttl: { value: Math.ceil(HANDOFF_SECONDS / 60) + 2, unit: 'MINUTES' }
+    });
+  } catch (error) {
+    if (keyTaken(error)) throw new SignInError('expired', 'The hand-off was used already.');
+    throw error;
+  }
+
+  const cloudId = cloudIdFromInstallContext(installContext);
+  if (!cloudId) throw new SignInError('failed', `Unknown install context ${installContext}`);
+  return signInWithTokens({ tokens, cloudId, spaces });
 }
 
 /**
@@ -230,12 +355,17 @@ export async function getUserAccessToken(accountId) {
   finally { if (refreshes.get(accountId) === entry) refreshes.delete(accountId); }
 }
 
+/** True when a FAIL_IF_EXISTS write was refused because the key is there. */
+function keyTaken(error) {
+  return error?.responseDetails?.status === 409 || /exist|conflict/i.test(error?.code || '');
+}
+
 async function takeRefreshLock(accountId) {
   const lockKey = `oauth-refresh:${accountId}`;
   try {
     await kvs.set(lockKey, true, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 60, unit: 'SECONDS' } });
   } catch (error) {
-    if (error?.responseDetails?.status !== 409 && !/exist|conflict/i.test(error?.code || '')) throw error;
+    if (!keyTaken(error)) throw error;
     const busy = new Error('Atlassian sign-in is being refreshed. Please try again shortly.');
     busy.status = 503;
     busy.code = 'TOKEN_REFRESH_BUSY';

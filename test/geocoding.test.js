@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   chooseLocation,
   extractPinCode,
-  geoapifyIsConfirmed,
+  mapsDisagree,
   geoapifyPrecision,
   checkHouseNumber,
   checkLandmark,
@@ -43,14 +43,12 @@ test('pinStatus compares digits only and treats a missing side as unknown', () =
   assert.equal(pinStatus(null, { postcode: '605005' }), 'unknown');
 });
 
-test('an exact Geoapify match in the right PIN code is used without asking Ola', () => {
+test('an exact Geoapify match in the right PIN code is used when Ola finds nothing', () => {
   const geoapify = { ...olaIndiranagar, confidence: 0.9, precision: 'exact' };
-  assert.equal(geoapifyIsConfirmed('560008', geoapify), true);
   assert.deepEqual(chooseLocation('560008', geoapify), { status: 'geocoded', source: 'geoapify', ...geoapify });
 });
 
 test('a Geoapify match in another PIN code is replaced by Ola\'s match in the right one', () => {
-  assert.equal(geoapifyIsConfirmed('560008', puducherry), false);
   const chosen = chooseLocation('560008', puducherry, [{ ...puducherry, postcode: '605005' }, olaIndiranagar]);
   assert.equal(chosen.status, 'geocoded');
   assert.equal(chosen.source, 'ola');
@@ -66,13 +64,25 @@ test('when every match is in another PIN code the location is uncertain', () => 
     guessAddress: puducherry.formattedAddress,
     guessPostcode: '605005'
   });
+  // No point: a match only in another PIN code is the wrong place (30 Nov,
+  // DIST: Bengaluru addresses put in Puducherry and Arkansas), not an
+  // approximate pin (Harsha, 21 Dec: "right PIN code").
+  assert.equal(chosen.guessLatitude, undefined);
+  assert.equal(chosen.guessLongitude, undefined);
+});
+
+test('the two maps\' buildings far apart in the right PIN code keep a best guess; in another PIN code they do not count', () => {
+  const inPin = chooseLocation('560093', malnadGeoapify, [malnadOla]);
+  assert.equal(inPin.guessLatitude, malnadGeoapify.latitude);
+  const elsewhere = chooseLocation('560093', { ...malnadGeoapify, postcode: '605005' }, [{ ...malnadOla, postcode: '605005' }]);
+  assert.equal(elsewhere.status, 'uncertain');
+  assert.equal(elsewhere.reason, undefined, 'not a disagreement: both are in another PIN code');
+  assert.equal(elsewhere.guessLatitude, undefined, 'no pin in another PIN code');
 });
 
 test('a match with no PIN code is used when nothing better is found', () => {
   const noPostcode = { ...olaIndiranagar, postcode: null };
   assert.equal(chooseLocation('560008', puducherry, [noPostcode]).source, 'ola');
-  // Addresses without a PIN code take an exact Geoapify match as before.
-  assert.equal(geoapifyIsConfirmed(null, { ...puducherry, precision: 'exact' }), true);
   assert.equal(chooseLocation(null, puducherry).source, 'geoapify');
 });
 
@@ -184,10 +194,52 @@ test('chooseLocation never trades the PIN code for precision', () => {
   assert.equal(chosen.precision, 'area');
 });
 
-test('Ola is only skipped when Geoapify is in the PIN code and exact', () => {
-  assert.equal(geoapifyIsConfirmed('560102', { postcode: '560102', precision: 'exact' }), true);
-  assert.equal(geoapifyIsConfirmed('560102', { postcode: '560102', precision: 'street' }), false);
-  assert.equal(geoapifyIsConfirmed('560102', { postcode: '560037', precision: 'exact' }), false);
+// Seen 20 Dec on TT-1: Geoapify placed "Malnad Towers, Byrasandra, C.V. Raman
+// Nagar, Bengaluru 560093" on a building 863 m from the real one, exact and in
+// the PIN code; Ola's building was 39 m from the real one.
+const malnadGeoapify = { latitude: 12.9784, longitude: 77.6595, postcode: '560093', formattedAddress: 'Geoapify building', precision: 'exact' };
+const malnadOla = { latitude: 12.9784, longitude: 77.6674, postcode: '560093', formattedAddress: 'Ola building', precision: 'exact' };
+
+test('two exact buildings in the PIN code more than 50 m apart: no location is used', () => {
+  const chosen = chooseLocation('560093', malnadGeoapify, [malnadOla]);
+  assert.equal(chosen.status, 'uncertain');
+  assert.equal(chosen.reason, 'maps-disagree');
+  assert.equal(chosen.pinCode, '560093');
+  assert.ok(chosen.apartM > 800 && chosen.apartM < 900, `apartM ${chosen.apartM}`);
+  assert.equal(chosen.latitude, undefined);
+  // The best guess is kept as an approximate pin (Harsha, 21 Dec): Geoapify's, as everywhere else.
+  assert.equal(chosen.guessLatitude, malnadGeoapify.latitude);
+  assert.equal(chosen.guessLongitude, malnadGeoapify.longitude);
+});
+
+test('two exact buildings within 50 m agree: Geoapify is used as before', () => {
+  const near = { ...malnadOla, latitude: malnadGeoapify.latitude + 0.0003, longitude: malnadGeoapify.longitude }; // ~33 m
+  const chosen = chooseLocation('560093', malnadGeoapify, [near]);
+  assert.equal(chosen.status, 'geocoded');
+  assert.equal(chosen.source, 'geoapify');
+});
+
+test('the 50 m boundary: 50 m apart agrees, just over disagrees', () => {
+  const at = (metres) => ({ ...malnadOla, latitude: malnadGeoapify.latitude + metres / 111195, longitude: malnadGeoapify.longitude });
+  assert.equal(mapsDisagree(malnadGeoapify, at(49.9)), false);
+  assert.equal(mapsDisagree(malnadGeoapify, at(50.5)), true);
+});
+
+test('disagreement needs two exact buildings, both in the PIN code', () => {
+  // A street or area point can be anywhere along the street or locality: no proof of a wrong building.
+  assert.equal(chooseLocation('560093', malnadGeoapify, [{ ...malnadOla, precision: 'street' }]).source, 'geoapify');
+  assert.equal(chooseLocation('560093', { ...malnadGeoapify, precision: 'street' }, [malnadOla]).source, 'ola');
+  // Ola's building in another PIN code does not count against Geoapify's.
+  assert.equal(chooseLocation('560093', malnadGeoapify, [{ ...malnadOla, postcode: '560075' }]).source, 'geoapify');
+  // Missing or invalid points never count as a disagreement.
+  assert.equal(mapsDisagree(malnadGeoapify, null), false);
+  assert.equal(mapsDisagree(malnadGeoapify, { ...malnadOla, latitude: NaN }), false);
+});
+
+test('without a PIN code, two exact buildings far apart also disagree', () => {
+  const chosen = chooseLocation(null, malnadGeoapify, [{ ...malnadOla, postcode: null }]);
+  assert.equal(chosen.status, 'uncertain');
+  assert.equal(chosen.reason, 'maps-disagree');
 });
 
 test('a match with a house number the customer did not write is not exact', () => {

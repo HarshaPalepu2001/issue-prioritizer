@@ -164,6 +164,14 @@ function fakeJira(options = {}) {
         .map((name) => ({ id: `customfield_sla_${name}`, name, schema: { custom: SLA_FIELD_TYPE } }));
       return { values: ids.length ? state.fields.filter((field) => ids.includes(field.id)) : [...match(state.fields, q('query')), ...slaMatches] };
     }
+    if (method === 'GET' && p === '/rest/api/3/field') {
+      if (state.refuseRead === 'siteFields') return { status: 403, body: { errorMessages: ['You cannot see the fields.'] } };
+      // Every SLA on the site is a field of Jira's SLA type, this space's and others'.
+      const sla = (id, name) => ({ id, name, schema: { custom: SLA_FIELD_TYPE } });
+      const bySpace = state.spaceSlas.map((item) => sla(item.fieldId, item.name));
+      const others = state.slaFields.map((name) => sla(`customfield_sla_${name}`, name)).filter((field) => !bySpace.some((own) => own.id === field.id));
+      return [...state.fields, ...bySpace, ...others];
+    }
     if (method === 'POST' && p === '/rest/api/3/field') {
       const field = created('field', { id: `customfield_${id()}`, name: body.name, description: body.description, schema: { custom: body.type } });
       state.fields.push(field);
@@ -313,12 +321,23 @@ function fakeJira(options = {}) {
       throw Object.assign(new Error('Authentication Required'), { name: 'NEEDS_AUTHENTICATION_ERR', status: 401 });
     }
     if (/^\/forms\/project\/[^/]+\/form$/.test(p)) {
-      if (method === 'GET') return state.refuseRead === 'form' ? { status: 403, body: { errorMessage: 'Forms are not available to you.' } } : state.forms;
-      const form = created('form', { id: id(), name: body?.design?.settings?.name });
+      // List: FormTemplateIndexEntry, with the request types whose portal shows the form.
+      if (method === 'GET') {
+        return state.refuseRead === 'form'
+          ? { status: 403, body: { errorMessage: 'Forms are not available to you.' } }
+          : state.forms.map(({ design, publish, ...entry }) => ({ ...entry, portalRequestTypeIds: publish?.portal?.portalRequestTypeIds || [] }));
+      }
+      if (refuse === 'bookingForm' && body?.publish) return { status: 403, body: { errorMessage: 'You cannot add forms to this request type.' } };
+      const form = created('form', { id: id(), name: body?.design?.settings?.name, design: body?.design, publish: body?.publish });
       state.forms.push(form);
       state.formDesigns.push(body?.design);
       // Documented answer: FormIndexEntry (id and formTemplate.id).
       return { id: form.id, formTemplate: { id: form.id }, name: form.name };
+    }
+    if (method === 'GET' && (m = /^\/forms\/project\/[^/]+\/form\/([^/]+)$/.exec(p))) {
+      // One form: FormTemplate { id, design, publish }.
+      const form = state.forms.find((item) => String(item.id) === m[1]);
+      return form ? { id: form.id, design: form.design, publish: form.publish } : { status: 404, body: { errorMessage: 'No form.' } };
     }
     if (method === 'GET' && (m = /^\/rest\/servicedeskapi\/servicedesk\/[^/]+\/requesttype\/([^/]+)$/.exec(p))) {
       const type = state.requestTypes.find((item) => item.id === m[1]);
@@ -591,8 +610,9 @@ test('the form step makes the checklist as a native Jira form, once', async () =
   const { ctx } = context(fake);
   const { run } = await runToEnd(fresh(), ctx);
   assert.ok(built(run));
-  assert.equal(fake.state.formDesigns.length, 1);
-  const design = fake.state.formDesigns[0];
+  const checklists = fake.state.formDesigns.filter((item) => item.settings.name === 'On-site completion checklist');
+  assert.equal(checklists.length, 1);
+  const design = checklists[0];
   assert.equal(design.settings.name, 'On-site completion checklist');
   assert.deepEqual(design.settings.submit, { lock: true, pdf: false });
   const questions = Object.values(design.questions);
@@ -609,7 +629,7 @@ test('the form step makes the checklist as a native Jira form, once', async () =
   const placed = design.layout[0].content.filter((node) => node.attrs?.extensionKey === 'question').map((node) => String(node.attrs.parameters.id));
   assert.deepEqual(placed.sort(), Object.keys(design.questions).sort());
   assert.ok(!/templateId|templateFormUuid|mgtechdemo/.test(JSON.stringify(design)));
-  assert.equal(run.ids.formId, String(fake.state.forms[0].id));
+  assert.equal(run.ids.formId, String(fake.state.forms.find((form) => form.name === 'On-site completion checklist').id));
 });
 
 test('a checklist already in the space (an answer lost to a timeout) is used, not made again', async () => {
@@ -618,7 +638,7 @@ test('a checklist already in the space (an answer lost to a timeout) is used, no
   fake.state.forms.push({ id: '55', name: 'On-site completion checklist' });
   const { run } = await runToEnd(fresh(), ctx);
   assert.ok(built(run));
-  assert.equal(fake.state.formDesigns.length, 0);
+  assert.equal(fake.state.formDesigns.filter((item) => item.settings.name === 'On-site completion checklist').length, 0);
   assert.equal(run.ids.formId, '55');
 });
 
@@ -689,6 +709,18 @@ test('settings entry maps stages and the Reached option to this site\'s ids', as
   assert.deepEqual(entry.visit.regions.centres, []);
 });
 
+// Harsha, 20 Dec: the address is fixed from Start trip on, "accross upcoming
+// setups as well". The lock reads only these three from the space's settings.
+test('settings entry carries what the Site Address lock needs, so every new space is locked', async () => {
+  const fake = fakeJira();
+  const { run } = await runToEnd(fresh(), context(fake).ctx);
+  const entry = entryFromRun(run);
+  const s = run.ids.statuses;
+  assert.equal(entry.addressField, run.ids.fields.siteAddress.id);
+  assert.equal(entry.visit.trips.start.toStatus, s.enRoute);
+  assert.deepEqual(entry.visit.assignableStatuses, [s.open, s.assigned]);
+});
+
 test('checkSetupInputs: the server applies the page\'s rules', () => {
   assert.equal(checkSetupInputs(INPUTS).ok, true);
   const bad = checkSetupInputs({ name: ' ', key: 'nf', people: [], country: 'IND', timeZone: 'Mars/Base' });
@@ -749,7 +781,117 @@ test('readiness: Rovo off fails the Dispatcher and the Auditor, which both ship 
   assert.match(unknown.items.auditor.detail, /Couldn't tell whether Rovo is on/);
 });
 
+// ── The booking form: a native Jira form on the request type's portal ──
+// Probe on mgtechdemo TT (20 Dec): a form question linked to a field
+// (jiraField) fills that field when the customer raises the request, and a
+// linked dropdown takes its choices from the field. Rovo's /manage-request-type
+// added the fields only sometimes, so Set up makes this form itself.
+
+const bookingForm = (fake) => fake.state.forms.find((form) => form.name === REQUEST_TYPE.name);
+
+test('the portal form step asks for every portal field on one form, linked to this space\'s fields and shown on the request type', async () => {
+  const fake = fakeJira();
+  const { run, failures } = await runToEnd(fresh(), context(fake).ctx);
+  assert.deepEqual(failures, []);
+  assert.ok(run.done.includes('portalForm'));
+  const form = bookingForm(fake);
+  assert.ok(form, 'the booking form is made');
+  assert.equal(run.ids.bookingFormId, String(form.id));
+  const field = (key) => run.ids.fields[key].id;
+  const questions = Object.values(form.design.questions);
+  assert.deepEqual(questions.map(({ label, type, jiraField, validation }) => ({ label, type, jiraField, rq: validation.rq })), [
+    { label: 'Site Address', type: 'rt', jiraField: field('siteAddress'), rq: true },
+    { label: 'Visit Type', type: 'cd', jiraField: field('visitType'), rq: true },
+    { label: 'Preferred Visit Date', type: 'da', jiraField: field('preferredVisitDate'), rq: false },
+    { label: 'Description', type: 'rt', jiraField: 'description', rq: false },
+    // Jira forms link no question to Attachment: the files stay on the form.
+    { label: 'Attachment', type: 'at', jiraField: undefined, rq: false }
+  ]);
+  // A linked dropdown takes the field's own options; the form keeps none.
+  assert.ok(questions.every((question) => !question.choices));
+  const placed = form.design.layout[0].content.filter((node) => node.attrs?.extensionKey === 'question').map((node) => String(node.attrs.parameters.id));
+  assert.deepEqual(placed, Object.keys(form.design.questions));
+  assert.deepEqual(form.publish, { portal: { portalRequestTypeIds: [Number(run.ids.requestTypeId)], submitOnCreate: true, validateOnCreate: true } });
+  assert.equal(form.design.settings.name, REQUEST_TYPE.name);
+});
+
+test('the portal form step follows the field\'s real type: a single-line Site Address is asked as short text', async () => {
+  const fake = fakeJira();
+  const { ctx } = context(fake);
+  const before = await runToEnd(fresh(), { ...ctx, jira: async (method, path, body, headers) => {
+    // Spaces set up before 17 Dec have a single-line Site Address.
+    const answer = await fake.jira(method, path, body, headers);
+    if (method === 'POST' && path === '/rest/api/3/field' && body?.name === 'Site Address') answer.body.schema.custom = 'com.atlassian.jira.plugin.system.customfieldtypes:textfield';
+    return answer;
+  } });
+  assert.deepEqual(before.failures, []);
+  const address = Object.values(bookingForm(fake).design.questions).find((question) => question.label === 'Site Address');
+  assert.equal(address.type, 'ts');
+});
+
+test('the portal form step asks only for what the request type does not already ask for, and makes no form when it asks for all', async () => {
+  const some = fakeJira();
+  const someCtx = context(some).ctx;
+  const partial = await runToEnd(fresh(), { ...someCtx, jira: async (method, path, body, headers) => {
+    const answer = await some.jira(method, path, body, headers);
+    if (method === 'POST' && /\/requesttype$/.test(path)) some.state.portalFields[answer.body.id] = ['summary', 'description', 'attachment'];
+    return answer;
+  } });
+  assert.deepEqual(partial.failures, []);
+  assert.deepEqual(Object.values(bookingForm(some).design.questions).map((question) => question.label), ['Site Address', 'Visit Type', 'Preferred Visit Date']);
+
+  const all = fakeJira();
+  const allCtx = context(all).ctx;
+  const whole = await runToEnd(fresh(), { ...allCtx, jira: async (method, path, body, headers) => {
+    const answer = await all.jira(method, path, body, headers);
+    if (method === 'POST' && /\/requesttype$/.test(path)) {
+      const run = { ids: { fields: {} } };
+      for (const item of all.state.fields) run.ids.fields[TEMPLATE_FIELDS.find((field) => field.name === item.name)?.key] = { id: item.id };
+      all.state.portalFields[answer.body.id] = ['summary', ...PORTAL_FORM.map((item) => item.id || run.ids.fields[item.key].id)];
+    }
+    return answer;
+  } });
+  assert.deepEqual(whole.failures, []);
+  assert.ok(whole.run.done.includes('portalForm'));
+  assert.equal(bookingForm(all), undefined, 'nothing asked twice on the portal');
+});
+
+test('a booking form already in the space (an answer lost to a timeout) is used, not made again', async () => {
+  const fake = fakeJira();
+  fake.state.forms.push({ id: '77', name: REQUEST_TYPE.name });
+  const { run } = await runToEnd(fresh(), context(fake).ctx);
+  assert.equal(run.ids.bookingFormId, '77');
+  assert.equal(fake.state.forms.filter((form) => form.name === REQUEST_TYPE.name).length, 1);
+});
+
+test('a refused booking form is a warning, not a stop; Finish then asks Rovo for the fields', async () => {
+  const fake = fakeJira({ refuse: 'bookingForm' });
+  const { run, failures } = await runToEnd(fresh(), context(fake).ctx);
+  assert.deepEqual(failures, []);
+  assert.ok(run.done.includes('portalForm'));
+  assert.match(run.warnings.join(' '), /You cannot add forms to this request type/);
+  assert.equal(bookingForm(fake), undefined);
+});
+
+test('without a request type there is no portal to put the form on: the step passes, Finish asks Rovo', async () => {
+  const fake = fakeJira({ refuse: 'requestType' });
+  const { run, failures } = await runToEnd(fresh(), context(fake).ctx);
+  assert.deepEqual(failures, []);
+  assert.ok(run.done.includes('portalForm'));
+  assert.equal(bookingForm(fake), undefined);
+});
+
+test('a run stopped at Finish takes the portal form step next; a finished run stays finished', () => {
+  const stopped = { done: SETUP_STEPS.filter((step) => step !== 'portalForm' && step !== 'finish') };
+  assert.equal(nextStep(stopped), 'portalForm');
+  const finished = { done: SETUP_STEPS.filter((step) => step !== 'portalForm') };
+  assert.equal(nextStep(finished), null);
+});
+
 // ── Finish: the portal group and form, and the SLAs, done by hand and checked ──
+
+const slaEntries = (names) => names.map((name) => ({ id: `customfield_sla_${name}`, name }));
+const WITH_A_GOAL = TEMPLATE_SLAS.filter((sla) => sla.goalHours !== null).map((sla) => sla.name);
 
 /** A built space whose readiness passed, then the finish step. */
 async function finishChecked(prepare = () => {}, extra = {}) {
@@ -786,47 +928,67 @@ function doTheHandWork(fake, run) {
   fake.state.visits = ['NFV-1'];
 }
 
+/** An admin takes Set up's booking form off the request type's portal. */
+function detachBookingForm(fake) {
+  for (const form of fake.state.forms) if (form.publish) form.publish = { portal: { portalRequestTypeIds: [], submitOnCreate: true, validateOnCreate: true } };
+}
+
 /** One of the space's SLAs, to change what Jira shows on the visit. */
 const spaceSla = (fake, name) => fake.state.spaceSlas.find((sla) => sla.name === name);
 const dropSla = (fake, name) => { fake.state.spaceSlas = fake.state.spaceSlas.filter((sla) => sla.name !== name); };
 
-test('finish: a fresh space is not finished; each item says what to do in Jira and where', async () => {
+test('finish: a fresh space is not finished; each item says what the check found and where to fix it', async () => {
   const { run, items, reads, madeNothing } = await finishChecked();
   assert.equal(nextStep(run), 'finish');
   assert.equal(run.failed.step, 'finish');
-  assert.equal(run.failed.message, '2 things are left to do in Jira.');
+  assert.equal(run.failed.message, '2 Jira configurations are left.');
   assert.deepEqual(Object.keys(items), ['portal', 'slas']);
   assert.equal(items.portal.ok, false);
-  assert.equal(items.portal.detail, '"Book a field visit" isn\'t in the General portal group; the form doesn\'t ask for Site Address, Visit Type, Preferred Visit Date, Description, Attachment.');
-  assert.deepEqual(items.portal.steps, [
-    'Put "Book a field visit" in the General portal group.',
-    'Open its form and make it ask, after Summary: Site Address (required), Visit Type (required), Preferred Visit Date, Description, Attachment.'
-  ]);
+  // Set up's booking form asks for every portal field: only the group is left (20 Dec).
+  assert.equal(items.portal.detail, '"Book a field visit" isn\'t in the General portal group.');
   assert.deepEqual(items.portal.link, { label: 'Open request types', path: '/jira/servicedesk/projects/NFV/settings/request-types' });
-  assert.equal(items.slas.detail, 'Field Trip checks the SLAs on an Open visit, and the space has none. Create a test visit, then Re-check.');
-  assert.equal(items.slas.steps.length, 2);
-  assert.match(items.slas.steps[1], /create a test visit/);
-  assert.equal(items.slas.list.length, TEMPLATE_SLAS.length);
-  assert.equal(items.slas.list[0], 'Time to dispatch: starts at Issue created; stops at Assigned or Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.');
-  assert.equal(items.slas.list[5], 'On-site time: starts at In Progress; stops at Visit Complete or Cancelled; never pauses; no goal.');
+  // No visit yet: the SLAs are looked for on the site's field list, where the
+  // new space has only Jira's own two.
+  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (missing), Time to start trip (missing), Time to arrive on site (missing), Time to collect feedback (missing), On-site time (missing).');
   assert.deepEqual(items.slas.link, { label: 'Open SLAs', path: '/jira/servicedesk/projects/NFV/settings/sla' });
-  assert.match(items.slas.note, /where an SLA stops/);
+  // Only the buttons' payload goes to the page: no written-out steps (Harsha, 20 Dec).
+  for (const item of Object.values(items)) assert.deepEqual(Object.keys(item).sort(), ['detail', 'id', 'label', 'link', 'ok', 'rovo']);
   assert.ok(madeNothing, 'the check only reads');
   assert.ok(reads <= 12, `${reads} Jira reads`);
 });
 
-test('finish: each item carries a Rovo chat message built from the template and this space\'s ids', async () => {
+test('finish: with the booking form on the portal, the Rovo message asks only for the portal group', async () => {
   const { run, items } = await finishChecked();
+  const lines = items.portal.rovo.prompt.split('\n');
+  assert.ok(lines[0].endsWith(`update the existing request type "${REQUEST_TYPE.name}" (request type ID ${run.ids.requestTypeId}):`));
+  assert.equal(lines[1], `Add it to the "${PORTAL_GROUP}" portal group so it appears on the customer portal.`);
+  assert.equal(lines.length, 3);
+  assert.equal(lines[2], 'If you cannot do part of this, do the rest and then tell me what you could not do. Do not delete anything.');
+  assert.ok(!/field ID/.test(items.portal.rovo.prompt), 'no field to add: nothing asked twice on the portal');
+});
+
+test('finish: each item carries a Rovo chat message built from the template and this space\'s ids', async () => {
+  // The booking form taken off the portal: every field is unasked again.
+  const { run, items } = await finishChecked((fake) => detachBookingForm(fake));
   const field = (key) => run.ids.fields[key].id;
 
   const portal = items.portal.rovo;
   assert.equal(portal.skill, '/manage-request-type');
   assert.ok(portal.prompt.startsWith('/manage-request-type '), 'the skill leads, so Rovo chat reads it as the command');
   assert.match(portal.prompt, /space NFV \(Field Visits\)/);
-  assert.ok(portal.prompt.includes(`edit the request type "${REQUEST_TYPE.name}" (request type ID ${run.ids.requestTypeId}) for the`), 'the space has the request type: edit that one, by its id');
-  assert.ok(portal.prompt.includes(`"${PORTAL_GROUP}" portal group`));
-  // The form, in the template's order, with this space's own field ids and what is required.
-  assert.ok(portal.prompt.includes(`Site Address (${field('siteAddress')}, required), Visit Type (${field('visitType')}, required), Preferred Visit Date (${field('preferredVisitDate')}), Description (description), Attachment (attachment).`));
+  // Two numbered steps, as Sachin's message (Harsha, 20 Dec): the group, then the form.
+  const [head, groupStep, formStep, ...rest] = portal.prompt.split('\n');
+  assert.ok(head.endsWith(`update the existing request type "${REQUEST_TYPE.name}" (request type ID ${run.ids.requestTypeId}):`), 'the space has the request type: update that one, by its id');
+  assert.equal(groupStep, `1. Add it to the "${PORTAL_GROUP}" portal group so it appears on the customer portal.`);
+  // Each form field by name with this space's own field id, in the template's order;
+  // Site Address is never skipped (Harsha, 20 Dec).
+  assert.equal(formStep, `2. Add these fields to its portal request form, after Summary: Site Address (field ID ${field('siteAddress')}), Visit Type (field ID ${field('visitType')}), Preferred Visit Date (field ID ${field('preferredVisitDate')}), Description (field ID description), Attachment (field ID attachment). Site Address must be on the form; never skip it.`);
+  assert.equal(rest.length, 1, 'one closing line after the two steps');
+  assert.ok(rest[0].startsWith('Add each field by its name; the field ID picks the right one if more than one field has that name.'));
+  assert.ok(!/required/i.test(portal.prompt), 'no required ask');
+  // Rovo does what it can and says what it could not; no hand work (Harsha, 20 Dec: "not by hand").
+  assert.ok(portal.prompt.includes('do the rest and then tell me what you could not do.'));
+  assert.ok(!/by hand/.test(portal.prompt));
   assert.match(portal.prompt, /Do not delete anything\./);
 
   const slas = items.slas.rovo;
@@ -835,14 +997,15 @@ test('finish: each item carries a Rovo chat message built from the template and 
   assert.match(slas.prompt, /space NFV \(Field Visits\)/);
   for (const sla of TEMPLATE_SLAS) assert.ok(slas.prompt.includes(`- ${slaLine(sla)}`), `${sla.name} is in the message exactly as in the list`);
   assert.match(slas.prompt, /no pause conditions and the Sample 9-5 Calendar/);
-  assert.match(slas.prompt, /change it instead of adding another/);
+  assert.match(slas.prompt, /change it instead of adding another\. If you cannot do part of this, do the rest and then tell me what you could not do\.\n/);
   assert.equal(slas.prompt.split('\n').length, TEMPLATE_SLAS.length + 1, 'one line per SLA after the instruction');
 });
 
 test('finish: with no request type yet, the message asks Rovo to create it', async () => {
   const { items } = await finishChecked((fake, ready) => { delete ready.ids.requestTypeId; });
   assert.ok(items.portal.rovo.prompt.includes(`create the request type "${REQUEST_TYPE.name}"`));
-  assert.ok(!items.portal.rovo.prompt.includes('edit the request type'));
+  assert.ok(!items.portal.rovo.prompt.includes('update the existing request type'));
+  assert.ok(items.portal.rovo.prompt.includes('\n1. Add it to the'), 'the same two steps follow');
   assert.ok(!items.portal.rovo.prompt.includes('request type ID'), 'no id to name yet');
 });
 
@@ -861,44 +1024,104 @@ test('finish: Check again after a partial fix still names only what is left', as
   ctx.readSettings = async () => settings;
   const ready = await runSetupStep(built, ctx);
   const first = await runSetupStep(ready, ctx);
-  assert.equal(first.failed.message, '2 things are left to do in Jira.');
+  assert.equal(first.failed.message, '2 Jira configurations are left.');
   doTheHandWork(fake, ready);
   dropSla(fake, 'On-site time');
   const second = await runSetupStep({ ...first, failed: null }, ctx);
-  assert.equal(second.failed.message, 'One thing is left to do in Jira.');
+  assert.equal(second.failed.message, 'One Jira configuration is left.');
   assert.deepEqual(second.finish.filter((item) => !item.ok).map((item) => item.id), ['slas']);
   assert.equal(second.finish.find((item) => item.id === 'slas').detail, 'SLAs not as Field Trip needs: On-site time (missing).');
 });
 
-test('finish: the request type in another group, or a form that leaves Site Address optional, is not finished', async () => {
+test('finish: the request type in another group, or a form missing a field, is not finished; order and required do not count', async () => {
   const wrongGroup = await finishChecked((fake, ready) => { doTheHandWork(fake, ready); fake.state.portalGroups[ready.ids.requestTypeId] = ['2']; });
   assert.equal(wrongGroup.items.portal.detail, '"Book a field visit" isn\'t in the General portal group.');
 
-  const optional = await finishChecked((fake, ready) => {
+  // Harsha, 19 Dec: "as long as I see the field I am good". Every field optional
+  // and in reverse order still passes.
+  const optionalReversed = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
     fake.state.portalFields[ready.ids.requestTypeId] = fake.state.portalFields[ready.ids.requestTypeId]
-      .map((entry) => ({ ...entry, required: false }));
+      .map((entry) => ({ ...entry, required: false })).reverse();
   });
-  assert.equal(optional.items.portal.detail, '"Book a field visit" Site Address and Visit Type must be required on the form.');
+  assert.equal(optionalReversed.items.portal.ok, true, optionalReversed.items.portal.detail);
 
   const leftOut = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
+    detachBookingForm(fake);
     fake.state.portalFields[ready.ids.requestTypeId] = fake.state.portalFields[ready.ids.requestTypeId]
       .filter((entry) => !['description', 'attachment'].includes(entry.fieldId));
   });
-  assert.equal(leftOut.items.portal.detail, '"Book a field visit" the form doesn\'t ask for Description, Attachment.');
+  assert.equal(leftOut.items.portal.detail, '"Book a field visit" doesn\'t ask for Description, Attachment on its form.');
 });
 
-test('finish: without a request type, the list starts with adding one', async () => {
+test('finish: the booking form alone asks for the portal fields: with the group, the portal is Done', async () => {
+  const { items, reads } = await finishChecked((fake, ready) => { fake.state.portalGroups[ready.ids.requestTypeId] = ['1']; });
+  assert.equal(items.portal.ok, true, items.portal.detail);
+  assert.ok(reads <= 12, `${reads} Jira reads`);
+});
+
+test('finish: a question taken off the booking form, or the form on another request type\'s portal, does not count', async () => {
+  const lessForm = await finishChecked((fake, ready) => {
+    fake.state.portalGroups[ready.ids.requestTypeId] = ['1'];
+    const form = fake.state.forms.find((item) => item.name === REQUEST_TYPE.name);
+    const questions = Object.entries(form.design.questions).filter(([, question]) => !['Description', 'Attachment'].includes(question.label));
+    form.design = { ...form.design, questions: Object.fromEntries(questions) };
+  });
+  assert.equal(lessForm.items.portal.detail, '"Book a field visit" doesn\'t ask for Description, Attachment on its form.');
+  assert.match(lessForm.items.portal.rovo.prompt, /\n2\. Add these fields to its portal request form, after Summary: Description \(field ID description\), Attachment \(field ID attachment\)\. ?\n/);
+
+  const elsewhere = await finishChecked((fake, ready) => {
+    fake.state.portalGroups[ready.ids.requestTypeId] = ['1'];
+    const form = fake.state.forms.find((item) => item.name === REQUEST_TYPE.name);
+    form.publish = { portal: { portalRequestTypeIds: [999], submitOnCreate: true, validateOnCreate: true } };
+  });
+  assert.equal(elsewhere.items.portal.detail, '"Book a field visit" doesn\'t ask for Site Address, Visit Type, Preferred Visit Date, Description, Attachment on its form.');
+});
+
+test('finish: without a request type, the Rovo message asks to create one', async () => {
   const { items } = await finishChecked((fake, ready) => { ready.ids.requestTypeId = undefined; });
   assert.equal(items.portal.detail, 'The space has no "Book a field visit" request type.');
-  assert.equal(items.portal.steps[0], 'Add a request type named "Book a field visit" for the Field Visit work type.');
+  assert.ok(items.portal.rovo.prompt.includes('create the request type "Book a field visit" for the Field Visit work type:\n1. '));
 });
 
-test('finish: SLAs are read off the newest Open visit of this space only', async () => {
+test('finish: SLAs are read off the newest visit of this space, in any status', async () => {
   const { fake, run } = await finishChecked((fake, ready) => doTheHandWork(fake, ready));
   assert.equal(run.failed, null);
-  assert.equal(fake.state.lastJql, `project = "NFV" AND status = ${run.ids.statuses.open} ORDER BY created DESC`);
+  assert.equal(fake.state.lastJql, 'project = "NFV" ORDER BY created DESC');
+});
+
+// Harsha, 20 Dec: "every time you click on retry then it should check whether
+// sla is created or not … if they mark that as done". No test visit needed.
+test('finish: with no visit yet, the six SLAs on the site are Done, and their ids are saved', async () => {
+  const { run, items, slaSaved } = await finishChecked((fake, ready) => { doTheHandWork(fake, ready); fake.state.visits = []; });
+  assert.equal(items.slas.ok, true, items.slas.detail);
+  assert.equal(run.failed, null);
+  assert.deepEqual(slaSaved[0].slaFields, slaEntries(WITH_A_GOAL));
+});
+
+test('finish: with no visit yet, a name found twice on the site is not guessed between; a test visit settles it', async () => {
+  const twice = await finishChecked((fake, ready) => {
+    doTheHandWork(fake, ready);
+    fake.state.visits = [];
+    // A deleted space's SLA field stays on the site (mgtechdemo, 20 Dec: "OV Time to dispatch").
+    fake.state.slaFields.push('Time to dispatch');
+    fake.state.spaceSlas.find((sla) => sla.name === 'Time to dispatch').fieldId = 'customfield_13960';
+  });
+  assert.equal(twice.items.slas.detail, "SLAs not as Field Trip needs: Time to dispatch (2 SLAs on the site have this name). Create a test visit, then Re-check: the visit shows which are this space's.");
+  assert.ok(!twice.slaSaved[0].slaFields.some((sla) => sla.name === 'Time to dispatch'));
+
+  const withVisit = await finishChecked((fake, ready) => {
+    doTheHandWork(fake, ready);
+    fake.state.slaFields.push('Time to dispatch');
+    fake.state.spaceSlas.find((sla) => sla.name === 'Time to dispatch').fieldId = 'customfield_13960';
+  });
+  assert.equal(withVisit.items.slas.ok, true, withVisit.items.slas.detail);
+});
+
+test('finish: when the site list cannot be read, SLAs are Not yet with Jira\'s words', async () => {
+  const { items } = await finishChecked((fake, ready) => { doTheHandWork(fake, ready); fake.state.visits = []; fake.state.refuseRead = 'siteFields'; });
+  assert.equal(items.slas.detail, "Couldn't read the site's fields: You cannot see the fields.");
 });
 
 test("finish: an SLA field on the site but not among this space's SLAs does not count", async () => {
@@ -911,39 +1134,17 @@ test("finish: an SLA field on the site but not among this space's SLAs does not 
   assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (missing).');
 });
 
-test('finish: an SLA that starts at the wrong time is named, with where it must start', async () => {
-  const { items } = await finishChecked((fake, ready) => {
+test('finish: SLA conditions and goals do not block Done; the six being there does', async () => {
+  const { items, run } = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
     spaceSla(fake, 'Time to dispatch').start = 'later';
     spaceSla(fake, 'Time to start trip').start = 'created';
-  });
-  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (not running on NFV-1; it must start when a visit is created), Time to start trip (already started on NFV-1; it must start at Assigned).');
-});
-
-test('finish: an SLA that already stopped on an Open visit, or paused, is not as FV has it', async () => {
-  const { items } = await finishChecked((fake, ready) => {
-    doTheHandWork(fake, ready);
     spaceSla(fake, 'Time to arrive on site').completed = true;
     spaceSla(fake, 'Time to resolution').paused = true;
+    spaceSla(fake, 'Time to collect feedback').goalMillis = 3 * 3600000;
   });
-  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: Time to arrive on site (not running on NFV-1; it must start when a visit is created), Time to resolution (paused on NFV-1; it must never pause).');
-});
-
-test("finish: a running SLA must have FV's goal outside production; in production any goal, but a goal", async () => {
-  const prepare = (fake, ready) => {
-    doTheHandWork(fake, ready);
-    spaceSla(fake, 'Time to dispatch').goalMillis = 3 * 3600000;
-  };
-  const dev = await finishChecked(prepare, { strictSlaGoals: true });
-  assert.equal(dev.items.slas.detail, 'SLAs not as Field Trip needs: Time to dispatch (goal is 3 h, not 2 h).');
-  const prod = await finishChecked(prepare, { strictSlaGoals: false });
-  assert.equal(prod.items.slas.ok, true);
-
-  const noGoal = await finishChecked((fake, ready) => {
-    doTheHandWork(fake, ready);
-    spaceSla(fake, 'Time to resolution').goalMillis = null;
-  }, { strictSlaGoals: false });
-  assert.equal(noGoal.items.slas.detail, 'SLAs not as Field Trip needs: Time to resolution (no goal).');
+  assert.equal(items.slas.ok, true, items.slas.detail);
+  assert.equal(run.failed, null);
 });
 
 test('finish: two SLAs with one name in the space are not guessed between', async () => {
@@ -960,7 +1161,7 @@ test('finish: a Jira refusal fails only its own item, with Jira\'s words', async
     doTheHandWork(fake, ready);
     fake.state.refuseRead = 'sla';
   });
-  assert.equal(items.slas.detail, "Couldn't read the space's newest Open visit: The value of field status is invalid.");
+  assert.equal(items.slas.detail, "Couldn't read the space's newest visit: The value of field status is invalid.");
   assert.equal(items.portal.ok, true);
 });
 
@@ -1021,8 +1222,6 @@ test('readiness: a consent request from any other read still goes to the page', 
 
 // ── Finish: the SLA fields found in Jira are saved into the space's settings ──
 
-const slaEntries = (names) => names.map((name) => ({ id: `customfield_sla_${name}`, name }));
-const WITH_A_GOAL = TEMPLATE_SLAS.filter((sla) => sla.goalHours !== null).map((sla) => sla.name);
 
 test("finish: with all six SLAs in Jira, the five with a goal are saved in the template's order (FV's own list)", async () => {
   const { run, slaSaved } = await finishChecked((fake, ready) => doTheHandWork(fake, ready));
@@ -1041,11 +1240,7 @@ test('finish: an SLA missing in Jira is left out of what is saved, and the finis
   assert.deepEqual(slaSaved[0].slaFields, slaEntries(WITH_A_GOAL.filter((name) => name !== 'Time to dispatch')));
 });
 
-test('finish: with no Open visit, or when Jira cannot answer, nothing is saved and what is saved stays as it is', async () => {
-  const none = await finishChecked((fake, ready) => { doTheHandWork(fake, ready); fake.state.visits = []; });
-  assert.equal(none.run.failed.step, 'finish');
-  assert.deepEqual(none.slaSaved, []);
-
+test('finish: when Jira cannot answer, nothing is saved and what is saved stays as it is', async () => {
   const refused = await finishChecked((fake, ready) => { doTheHandWork(fake, ready); fake.state.refuseRead = 'sla'; });
   assert.equal(refused.run.failed.step, 'finish');
   assert.deepEqual(refused.slaSaved, []);
@@ -1130,8 +1325,9 @@ test('test names: a tagged run makes its own copy of every site-wide object and 
   assert.ok(workflowStatuses.every((name) => name.startsWith(`${TAG} `)), workflowStatuses.join(', '));
   assert.deepEqual(fake.state.resolutions.filter((item) => item.name.startsWith(`${TAG} `)).map((item) => item.name), [`${TAG} Completed`, `${TAG} Cancelled`]);
 
-  // The form and the request type.
-  assert.deepEqual(fake.state.forms.map((form) => form.name), [`${TAG} On-site completion checklist`]);
+  // The forms and the request type.
+  assert.deepEqual(fake.state.forms.map((form) => form.name), [`${TAG} On-site completion checklist`, `${TAG} Book a field visit`]);
+  assert.ok(Object.values(fake.state.forms[1].design.questions).every((question) => !question.jiraField || !old.has(question.jiraField)), 'the booking form links only this run\'s fields');
   assert.deepEqual(fake.state.requestTypes.map((type) => type.name), [`${TAG} Book a field visit`]);
 });
 
@@ -1146,17 +1342,16 @@ test('test names: ready, finish and the Rovo messages use the tagged names, and 
   assert.equal(ready.failed, null, JSON.stringify(ready.failed));
 
   fake.state.visits = ['NFV-1'];
+  detachBookingForm(fake);
   const first = await runSetupStep(ready, ctx);
   const items = Object.fromEntries(first.finish.map((item) => [item.id, item]));
   // The space's own default "Time to resolution" is not the tagged SLA.
   assert.match(items.slas.detail, /NFV Time to resolution \(missing\)/);
-  assert.equal(items.slas.list[0], 'NFV Time to dispatch: starts at Issue created; stops at NFV Assigned or NFV Cancelled; never pauses; goal 2 h on the Sample 9-5 Calendar.');
-  assert.ok(items.portal.steps.every((step) => !/"Book a field visit"/.test(step)), 'no untagged request type name in the steps');
-  assert.ok(items.portal.steps[0].includes('"NFV Book a field visit"'));
-  assert.ok(items.portal.steps[1].includes('Site Address'), 'form line names the tagged field');
-  assert.ok(items.portal.steps[1].includes('NFV Site Address (required)'));
+  assert.ok(!/"Book a field visit"/.test(items.portal.rovo.prompt), 'no untagged request type name in the message');
   assert.ok(items.portal.rovo.prompt.includes('"NFV Book a field visit"'));
-  assert.ok(items.portal.rovo.prompt.includes('NFV Site Address (customfield_'));
+  assert.ok(items.portal.rovo.prompt.includes('NFV Site Address (field ID customfield_'));
+  assert.ok(items.portal.rovo.prompt.includes(`NFV Site Address (field ID ${first.ids.fields.siteAddress.id})`));
+  assert.ok(items.portal.rovo.prompt.includes('NFV Site Address must be on the form; never skip it.'));
   assert.ok(items.slas.rovo.prompt.includes('- NFV Time to dispatch: starts at Issue created; stops at NFV Assigned or NFV Cancelled;'));
 
   // The admin (or Rovo) makes the group, the form and the six tagged SLAs.

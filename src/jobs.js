@@ -44,7 +44,8 @@ const metaKey = (accountId) => `jobsmeta:${accountId}`;
 // 4: jobs carry locationPrecision.
 // 5: jobs from every space; field visits carry their trip step.
 // 6: a field visit leaves the list at Visit Complete (jobDoneStatuses).
-const JOB_SCHEMA = 6;
+// 7: a Site Coordinates pin carries how exact it is (street, area, uncertain).
+const JOB_SCHEMA = 7;
 
 // Fields that matter to the technician. A change in any of them bumps the
 // list version, so the phone reloads its list; edits to anything else (for
@@ -63,16 +64,16 @@ function isOpenAssignedJob(ticket, spaces) {
 
 /**
  * Where the technician goes. For a field visit with Site Coordinates set,
- * that point: it is what End trip measures the 50 m to. Otherwise the
- * geocoded address.
+ * that point, with how exact it is (End trip measures the 50 m to it only
+ * when exact). Otherwise the geocoded address.
  */
 function jobLocation(ticket) {
   if (ticket.siteCoordinates) {
     return {
       latitude: ticket.siteCoordinates.latitude,
       longitude: ticket.siteCoordinates.longitude,
-      locationPrecision: 'exact',
-      locationStatus: 'Geocoded'
+      locationPrecision: ticket.sitePrecision || 'exact',
+      locationStatus: ticket.sitePrecision === 'uncertain' ? ticket.locationStatus : 'Geocoded'
     };
   }
   return {

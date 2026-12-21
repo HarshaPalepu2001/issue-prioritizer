@@ -208,9 +208,13 @@ export function checkEndTrip(visit) {
     }
   }
 
-  // Recomputed from the capture, never taken from the field.
+  // Recomputed from the capture, never taken from the field. Checked only
+  // when the pin was exact at End trip (capture.siteExact, set by the app;
+  // a capture without it is checked): a technician must be able to end the
+  // trip at the real door when the pin is only approximate (Harsha, 21 Dec).
+  // Arrival Distance still records how far apart they were.
   const away = metresBetween(capture, site);
-  if (away > settings.arrivalRadiusM) {
+  if (capture.siteExact !== false && away > settings.arrivalRadiusM) {
     failures.push({
       check: 'too-far',
       message: `You must be within ${settings.arrivalRadiusM} m of the customer address to end the trip. You are ${Math.ceil(away)} m away.`,
@@ -244,27 +248,36 @@ export function checkEndTrip(visit) {
  * O(attachments + forms).
  */
 export function proofStatus(visit) {
-  const { fields, forms, settings, space } = visit;
+  const { forms, settings, space } = visit;
+  const { arrivedAt, times } = onSitePhotoTimes(visit);
+  const checklist = (forms || []).find((form) => sameName(form?.name, space.checklistForm)) ?? null;
+  return { arrivedAt, photoCount: times.length, photosNeeded: settings.minOnSitePhotos, checklistName: space.checklistForm, checklist };
+}
+
+/**
+ * The photos that count as on-site proof: images the assignee uploaded
+ * after arriving (End trip). { arrivedAt, times }: upload times in ms, in
+ * attachment order (not sorted). O(attachments).
+ */
+export function onSitePhotoTimes(visit) {
+  const { fields, space } = visit;
   const assigneeId = accountIdOf(fields.assignee);
   const arrivedAt = timeOf(fields[space.fields.tripEndedAt]);
-
-  // Images the assignee uploaded after arriving.
-  let photoCount = 0;
+  const times = [];
   if (arrivedAt !== null) {
     for (const file of fields.attachment || []) {
+      const created = timeOf(file?.created);
       if (
         typeof file?.mimeType === 'string' &&
         file.mimeType.toLowerCase().startsWith('image/') &&
         accountIdOf(file.author) === assigneeId &&
-        timeOf(file.created) > arrivedAt
+        created > arrivedAt
       ) {
-        photoCount += 1;
+        times.push(created);
       }
     }
   }
-
-  const checklist = (forms || []).find((form) => sameName(form?.name, space.checklistForm)) ?? null;
-  return { arrivedAt, photoCount, photosNeeded: settings.minOnSitePhotos, checklistName: space.checklistForm, checklist };
+  return { arrivedAt, times };
 }
 
 /** Complete visit: proof complete (on-site photos + submitted checklist). */

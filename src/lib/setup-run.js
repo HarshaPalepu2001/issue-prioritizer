@@ -28,6 +28,8 @@ import {
   ASSIGNEE_LOCKED_STATUSES,
   CHECKLIST_FORM,
   FIELD_TYPES,
+  FORM_QUESTION_TYPES,
+  FORM_SYSTEM_QUESTIONS,
   REQUEST_TYPE,
   TEMPLATE_FIELDS,
   TEMPLATE_RESOLUTIONS,
@@ -38,7 +40,7 @@ import {
 } from './fv-template.js';
 import { checkFinish, checkReadiness } from './setup-readiness.js';
 
-export const SETUP_STEPS = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish'];
+export const SETUP_STEPS = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'portalForm', 'people', 'settings', 'ready', 'finish'];
 
 // Jira's blank company-managed service template (Harsha, 15 Dec: "use blank
 // template"), so the portal shows only "Book a field visit" and not the
@@ -184,9 +186,15 @@ export function newRun({ runId, inputs, adminAccountId, now }) {
   };
 }
 
-/** The first step not yet done, or null when the run is finished. */
+/**
+ * The first step not yet done, or null when the run is finished. A run that
+ * finished stays finished when a later version adds a step (portalForm, 20
+ * Dec); a run stopped before Finish takes the new step on its way there.
+ */
 export function nextStep(run) {
-  return SETUP_STEPS.find((step) => !(run?.done || []).includes(step)) ?? null;
+  const done = run?.done || [];
+  if (done.includes('finish')) return null;
+  return SETUP_STEPS.find((step) => !done.includes(step)) ?? null;
 }
 
 export const isFinished = (run) => Boolean(run) && nextStep(run) === null;
@@ -826,6 +834,90 @@ async function stepRequestType(run, ctx) {
   return true;
 }
 
+/**
+ * The customer's booking form (fv-template.js FORM_QUESTION_TYPES): one
+ * native Jira form on the request type's portal, asking for every PORTAL_FORM
+ * field the request type does not ask for itself, each question linked to the
+ * field so the answer fills it. Nothing is asked twice on the portal.
+ * Retry-safe: a form of this name in the space is used, not made again.
+ * A refusal is a warning: Finish's portal check then names the fields not
+ * asked for, and its Rovo message asks for them.
+ * Cost: 1 read (forms); first time also 1 (request type's fields), 1 (field
+ * types) and 1 write (the form).
+ */
+async function stepPortalForm(run, ctx) {
+  const tpl = templateFor(run.inputs?.nameTag);
+  const { projectId, serviceDeskId: desk, requestTypeId: type } = run.ids;
+  if (!type) return true; // the requestType step warned; Finish asks Rovo to create it
+  const name = tpl.REQUEST_TYPE.name;
+  const path = formsRoute(projectId);
+  const forms = listOf(await call(ctx, 'GET', path, undefined, 'Reading the space\'s forms', FORMS_HEADERS));
+  const found = forms.find((form) => sameName(form.name, name));
+  if (found) {
+    run.ids.bookingFormId = String(found.id);
+    return true;
+  }
+
+  const asked = await call(ctx, 'GET', `/rest/servicedeskapi/servicedesk/${enc(desk)}/requesttype/${enc(type)}/field`, undefined, 'Reading the request type\'s fields', FORMS_HEADERS);
+  const have = new Set((asked?.requestTypeFields || []).map((field) => field.fieldId));
+  const wanted = tpl.PORTAL_FORM.map((field) => ({ ...field, fieldId: field.id || fieldIdFor(run, field.key) })).filter((field) => !have.has(field.fieldId));
+  if (!wanted.length) return true;
+
+  // The question type follows the field's real type (a Site Address made
+  // before 17 Dec is single-line).
+  const customIds = wanted.filter((field) => field.key).map((field) => field.fieldId);
+  const types = new Map(customIds.length
+    ? listOf(await call(ctx, 'GET', `/rest/api/3/field/search?type=custom&${customIds.map((id) => `id=${enc(id)}`).join('&')}&maxResults=50`, undefined, 'Reading the portal fields\' types'))
+      .map((field) => [field.id, FORM_QUESTION_TYPES[String(field.schema?.custom || '').split(':').pop()]])
+    : []);
+  const questions = [];
+  for (const field of wanted) {
+    const question = field.key ? { type: types.get(field.fieldId), jiraField: field.fieldId } : FORM_SYSTEM_QUESTIONS[field.id];
+    if (question?.type) questions.push({ label: field.name, required: field.required, ...question });
+    else run.warnings.push(`The "${name}" form can't ask for ${field.name}: Field Trip doesn't know its field type.`);
+  }
+  if (!questions.length) return true;
+
+  const created = await ctx.jira('POST', path, bookingFormBody(name, type, questions), FORMS_HEADERS);
+  if (created.status >= 400) {
+    run.warnings.push(`Couldn't add the "${name}" form to the portal (Jira said: ${jiraText(created.body) || created.status}).`);
+    return true;
+  }
+  run.ids.bookingFormId = String(created.body?.id || created.body?.formTemplate?.id || '');
+  await ctx.checkpoint(run);
+  return true;
+}
+
+/**
+ * The Forms API body for the booking form: `questions` [{ label, type,
+ * jiraField?, required }] in order, shown on request type `requestTypeId`'s
+ * portal. Shaped as Jira's form editor saves it (read back on mgtechdemo,
+ * 20 Dec): a linked question has no choices; the portal submits the form with
+ * the request and checks required answers first.
+ */
+export function bookingFormBody(name, requestTypeId, questions) {
+  const ids = questions.map((question, index) => index + 1);
+  return {
+    design: {
+      settings: { name, submit: { lock: false, pdf: false }, primaryLocale: 'en-US' },
+      layout: [{
+        version: 1,
+        type: 'doc',
+        content: ids.map((id) => ({ type: 'extension', attrs: { extensionKey: 'question', extensionType: 'com.thinktilt.proforma', parameters: { id }, layout: 'default' } }))
+      }],
+      conditions: {},
+      sections: {},
+      questions: Object.fromEntries(questions.map((question, index) => [ids[index], {
+        type: question.type,
+        label: question.label,
+        validation: { rq: Boolean(question.required) },
+        ...(question.jiraField ? { jiraField: question.jiraField } : {})
+      }]))
+    },
+    publish: { portal: { portalRequestTypeIds: [Number(requestTypeId)], submitOnCreate: true, validateOnCreate: true } }
+  };
+}
+
 async function stepPeople(run, ctx) {
   const pid = run.ids.projectId;
   const roles = await call(ctx, 'GET', `/rest/api/3/project/${enc(pid)}/role`, undefined, 'Reading the space\'s roles');
@@ -904,7 +996,7 @@ async function stepFinish(run, ctx) {
   // what is saved stays as it is.
   if (Array.isArray(run.slaFields)) await ctx.saveSlaFields(run.ids.projectId, run.slaFields);
   const left = run.finish.filter((item) => !item.ok).length;
-  if (left) throw new StepError(`${left === 1 ? 'One thing is' : `${left} things are`} left to do in Jira.`);
+  if (left) throw new StepError(`${left === 1 ? 'One Jira configuration is' : `${left} Jira configurations are`} left.`);
   return true;
 }
 
@@ -917,6 +1009,7 @@ const STEPS = {
   workflow: stepWorkflow,
   form: stepForm,
   requestType: stepRequestType,
+  portalForm: stepPortalForm,
   people: stepPeople,
   settings: stepSettings,
   ready: stepReady,

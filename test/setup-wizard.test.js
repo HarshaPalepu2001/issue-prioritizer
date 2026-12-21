@@ -51,7 +51,7 @@ test('checkInputs: names each bad field', () => {
 
 test('steps: the page lists exactly the server\'s steps, in its order', () => {
   assert.deepEqual(SETUP_STEPS.map((step) => step.id), SERVER_STEPS);
-  assert.deepEqual(SERVER_STEPS, ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish']);
+  assert.deepEqual(SERVER_STEPS, ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'portalForm', 'people', 'settings', 'ready', 'finish']);
 });
 
 test('nextStep walks the steps in order and ends with null', () => {
@@ -61,7 +61,11 @@ test('nextStep walks the steps in order and ends with null', () => {
   const all = SETUP_STEPS.map((step) => step.id);
   assert.equal(nextStep({ done: all }), null);
   assert.equal(isFinished({ done: all }), true);
-  assert.equal(isFinished({ done: all.slice(1) }), false);
+  assert.equal(isFinished({ done: all.slice(0, -1) }), false);
+  // A run that finished before a step was added stays finished (portalForm, 20 Dec);
+  // one stopped before Finish takes the new step on its way there.
+  assert.equal(isFinished({ done: all.filter((step) => step !== 'portalForm') }), true);
+  assert.equal(nextStep({ done: all.filter((step) => step !== 'portalForm' && step !== 'finish') }), 'portalForm');
   assert.equal(isFinished(null), false);
 });
 
@@ -121,7 +125,7 @@ test('showsSummary: from Finish in Jira on, not before', () => {
   assert.equal(showsSummary(null), false);
   assert.equal(showsSummary({ done: upTo('ready') }), false);
   assert.equal(showsSummary({ done: upTo('finish') }), true);
-  assert.equal(showsSummary({ done: upTo('finish'), failed: { step: 'finish', message: 'One thing is left to do in Jira.' } }), true);
+  assert.equal(showsSummary({ done: upTo('finish'), failed: { step: 'finish', message: 'One Jira configuration is left.' } }), true);
   assert.equal(showsSummary({ done: SETUP_STEPS.map((item) => item.id) }), true);
 });
 
@@ -184,4 +188,39 @@ test('the Auditor can read, never change: its actions are all GET and it has no 
     assert.match(manifest.slice(at, at + 400), /actionVerb: GET/, action);
   }
   assert.ok(!actions.includes('assign-visit') && !actions.includes('put-rovo-picks'));
+});
+
+test('Set up: each Not yet item shows its one line of why, so Re-check visibly answers (Harsha, 20 Dec)', () => {
+  const source = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
+  const items = source.slice(source.indexOf('function JiraItems'), source.indexOf('function Progress'));
+  assert.match(items, /!item\.ok && item\.detail && <div className="sw-hint sw-check-why">\{item\.detail\}<\/div>/);
+});
+
+test('the technician link is a real link on the Set up screen and on every visit panel (Harsha, 20 Dec)', () => {
+  const wizard = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
+  assert.match(wizard, /<a\s+className="sw-url"\s+href=\{technicianUrl\}\s+target="_blank"/);
+  assert.ok(!/<code className="sw-url">/.test(wizard), 'not plain text any more');
+  const panel = readFileSync(new URL('../static/hello-world/src/FieldTripPanel.js', import.meta.url), 'utf8');
+  assert.match(panel, /invoke\('getTechnicianAppUrl'\)/);
+  assert.match(panel, /href=\{url\}\s+target="_blank"/);
+  assert.match(panel, />\s*Open in technician app\s*</);
+  // Shown whatever the visit's state: after the dispatch or trip view, before the Auditor.
+  assert.match(panel, /<VisitDispatch answer=\{answer\} reload=\{load\} \/>\}\s*<TechnicianAppLink \/>\s*<AuditorBar \/>/);
+});
+
+test('every server call of the manager page, the widget and the visit panel exists on their resolver (manager-resolver)', () => {
+  // 20 Dec: the panel asked manager-resolver for getTechnicianAppUrl, which only the
+  // queue page's resolver had, so "Open in technician app" never showed.
+  const index = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  const defined = new Set([...index.matchAll(/managerResolver\.define\('([A-Za-z]+)'/g)].map((match) => match[1]));
+  const loop = index.match(/for \(const name of \[([^\]]+)\]\) \{\s*managerResolver\.define\(name/);
+  for (const name of (loop?.[1] || '').matchAll(/'([A-Za-z]+)'/g)) defined.add(name[1]);
+  const files = ['FieldTripPanel.js', 'LiveTrip.js', 'useRovoRun.js', 'RovoBoard.js', 'Manager.js', 'SetupWizard.js'];
+  for (const file of files) {
+    const source = readFileSync(new URL(`../static/hello-world/src/${file}`, import.meta.url), 'utf8');
+    for (const [, name] of source.matchAll(/invoke\('([A-Za-z]+)'/g)) {
+      assert.ok(defined.has(name), `${file} calls ${name}, which manager-resolver does not define`);
+    }
+  }
+  assert.ok(defined.has('getTechnicianAppUrl'));
 });

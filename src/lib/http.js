@@ -142,6 +142,11 @@ const ROUTES = [
   { method: 'GET', pattern: /^\/auth\/start$/, name: 'authStart' },
   { method: 'GET', pattern: /^\/auth\/callback$/, name: 'authCallback' },
   { method: 'GET', pattern: /^\/auth\/relay$/, name: 'authRelay' },
+  { method: 'POST', pattern: /^\/auth\/handoff$/, name: 'authHandoff' },
+  // The front door (src/lib/front-door.js): one link for every site.
+  { method: 'GET', pattern: /^\/go\/?$/, name: 'door' },
+  { method: 'GET', pattern: /^\/go\/start$/, name: 'doorStart' },
+  { method: 'GET', pattern: /^\/go\/callback$/, name: 'doorCallback' },
   { method: 'GET', pattern: /^\/auth\/mobile$/, name: 'mobileAuthStart' },
   { method: 'POST', pattern: /^\/auth\/mobile-exchange$/, name: 'mobileAuthExchange' },
   { method: 'GET', pattern: /^\/api\/mobile\/trip$/, name: 'mobileTrip' },

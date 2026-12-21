@@ -67,6 +67,9 @@ const PRECISION_TEXT = {
   area: 'area only, not the building'
 };
 
+// How to get an exact pin, shown under any location that is not exact.
+const EXACT_PIN_HINT = 'For an exact pin, add the building or house number to Site Address, or type the exact "lat, lng" in Site Coordinates.';
+
 /** Distance and drive time, worded exactly as in the technician app. */
 function travelText(travel) {
   return `${travel.distanceKm} km · ≈${Math.max(1, travel.travelMinutes)} min ${travel.byRoad ? 'by road' : '(estimated)'}`;
@@ -327,9 +330,13 @@ function Requests({ tickets }) {
                           <span className={approximate ? 'warn-text' : 'subtlest'}>
                             {' '}· {PRECISION_TEXT[ticket.locationPrecision] || PRECISION_TEXT.area}
                           </span>
+                          {approximate ? <div className="subtlest">{EXACT_PIN_HINT}</div> : null}
                         </div>
                       ) : (
-                        <div className="small warn-text">{ticket.locationStatus}</div>
+                        <div className="small warn-text">
+                          {ticket.locationStatus}
+                          {ticket.address && ticket.locationStatus !== 'Waiting for geocoding' ? <div className="subtlest">{EXACT_PIN_HINT}</div> : null}
+                        </div>
                       )}
                     </td>
                     <td><Lozenge tone={STATUS_TONE[ticket.statusCategory] || ''}>{ticket.status}</Lozenge></td>
@@ -380,7 +387,7 @@ function TechnicianApp() {
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(app.url);
+      await navigator.clipboard.writeText(app.shareUrl || app.url);
       setCopied(true);
     } catch {
       setCopied(false);
@@ -397,10 +404,10 @@ function TechnicianApp() {
       {error && <SectionMessage tone="warn" title="Could not load the address">{error}</SectionMessage>}
       {app && (
         <>
-          <div className="url num">{app.url}</div>
+          <div className="url num">{app.shareUrl || app.url}</div>
           <div className="actions">
             <button type="button" className="btn primary" onClick={copy}>{copied ? 'Copied' : 'Copy address'}</button>
-            <button type="button" className="btn" onClick={() => router.open(app.url)}>Open</button>
+            <button type="button" className="btn" onClick={() => router.open(app.shareUrl || app.url)}>Open</button>
           </div>
           <p className="subtlest small">
             Admin setup: in the Atlassian developer console, the OAuth 2.0 app&apos;s callback URL must be{' '}

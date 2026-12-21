@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { orderJobs, planJobs, committedJobs, isDistanceOrder, isJobOrder, jobOrderFor, JOB_ORDERS, DEFAULT_JOB_ORDER } from '../src/lib/job-order.js';
+import { orderJobs, planJobs, committedJobs, isDistanceOrder, isJobOrder, jobOrderFor, JOB_ORDERS, DEFAULT_JOB_ORDER, HIDDEN_JOB_ORDERS, OFFERED_JOB_ORDERS, offeredJobOrder } from '../src/lib/job-order.js';
 import { travelBetween } from '../src/lib/distance.js';
 import { priorityRank, urgencyRank } from '../src/lib/ranking.js';
 import { ROUTE_SETTINGS } from '../src/config.js';
@@ -226,4 +226,14 @@ test('ranks put Emergency and Critical first, and unknown names in the middle', 
   assert.equal(priorityRank('Something custom'), priorityRank('Medium'));
   assert.ok(urgencyRank('Critical') < urgencyRank('High'));
   assert.ok(urgencyRank('Low') < urgencyRank(null));
+});
+
+test('Round trip is hidden for now: not offered, and a saved or asked Round trip is Best trip', () => {
+  assert.deepEqual(OFFERED_JOB_ORDERS.map((order) => order.value), ['best', 'sla', 'priority', 'urgency', 'due']);
+  assert.ok(HIDDEN_JOB_ORDERS.has('round'));
+  assert.equal(offeredJobOrder('round'), 'best');
+  assert.equal(offeredJobOrder('route'), 'best');
+  assert.equal(offeredJobOrder('sla'), 'sla');
+  assert.equal(offeredJobOrder('nonsense'), DEFAULT_JOB_ORDER);
+  assert.equal(offeredJobOrder(undefined), DEFAULT_JOB_ORDER);
 });

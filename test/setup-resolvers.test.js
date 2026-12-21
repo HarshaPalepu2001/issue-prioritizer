@@ -18,8 +18,9 @@ function memoryStore() {
   };
 }
 
-function handlers({ admin = true, clock = { now: 1000 }, jira = {}, store = memoryStore(), testNameTag } = {}) {
+function handlers({ admin = true, clock = { now: 1000 }, jira = {}, store = memoryStore(), testNameTag, shareUrl } = {}) {
   const calls = [];
+  const published = [];
   const userJira = async (method, path, body) => {
     calls.push(`${method} ${path}`);
     if (path.startsWith('/rest/api/3/mypermissions')) return { status: 200, body: { permissions: { ADMINISTER: { havePermission: admin } } } };
@@ -35,14 +36,15 @@ function handlers({ admin = true, clock = { now: 1000 }, jira = {}, store = memo
     appJira: async () => ({ status: 200, body: { accountId: 'app-account' } }),
     store,
     appIds: () => ({ appId: 'app-1', environmentId: 'env-1' }),
-    strictSlaGoals: () => true,
     testNameTag,
     appUrl: async () => 'https://example.test/technician',
+    shareUrl: shareUrl || (async () => 'https://example.test/technician'),
+    publishLink: async (spaces) => { published.push(Object.keys(spaces)); },
     saveSettings: async (record) => store.set('settings:spaces', record),
     now: () => clock.now,
     newId: () => `run-${++ids}`
   });
-  return { h, calls, store, clock };
+  return { h, calls, store, clock, published };
 }
 
 const refusal = (promise, pattern) => assert.rejects(promise, (error) => error instanceof SetupRefusal && pattern.test(error.message));
@@ -65,6 +67,20 @@ test('getSetupState: defaults from the admin\'s profile, not configured, no run'
   assert.deepEqual(state.defaults, { name: 'Field Visits', key: 'FV', country: 'in', timeZone: 'Asia/Kolkata' });
   assert.deepEqual(state.me, { accountId: 'lead-1', displayName: 'Harsha' });
   assert.equal(state.technicianUrl, 'https://example.test/technician');
+});
+
+test('front door: Set up shows the link to share, and opening it publishes this site\'s link on every saved space', async () => {
+  const none = handlers();
+  await none.h.getSetupState({});
+  assert.deepEqual(none.published, [], 'no spaces, nothing to publish');
+
+  const store = memoryStore();
+  await store.set('settings:spaces', MGTECHDEMO);
+  const door = 'https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian.net/x1/AbCdEfGh123/go';
+  const { h, published } = handlers({ store, shareUrl: async () => door });
+  const state = await h.getSetupState({});
+  assert.equal(state.technicianUrl, door, 'the door is what technicians are given');
+  assert.deepEqual(published, [Object.keys(MGTECHDEMO.spaces)]);
 });
 
 test('checkSpaceKey passes Jira\'s words through; a bad pattern never reaches Jira', async () => {
@@ -130,7 +146,7 @@ test('createTestVisit only once the space is built and checked', async () => {
   await refusal(h.createTestVisit({ address: '  ' }), /Enter an address/);
 });
 
-async function finishedForTestVisit(addressAnswer, done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish']) {
+async function finishedForTestVisit(addressAnswer, done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'portalForm', 'people', 'settings', 'ready', 'finish']) {
   const store = memoryStore();
   const sent = [];
   const { h, calls } = handlers({
@@ -155,7 +171,7 @@ const addressFieldOfType = (custom) => (body, path) => {
 };
 
 test('createTestVisit works at Finish in Jira too (the SLA check reads an Open visit), not before Ready passed', async () => {
-  const atFinish = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'];
+  const atFinish = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'portalForm', 'people', 'settings', 'ready'];
   const open = await finishedForTestVisit(addressFieldOfType('textarea'), atFinish);
   assert.deepEqual(await open.h.createTestVisit({ address: '1 Main St' }), { issueKey: 'NFV-1' });
   const early = await finishedForTestVisit(addressFieldOfType('textarea'), atFinish.slice(0, -1));
@@ -221,7 +237,7 @@ test('runSetupStep: Forge asking for the admin\'s consent goes to the page untou
 test('runSetupStep: the readiness check gets the page\'s Rovo answer and this site\'s saved settings', async () => {
   const store = memoryStore();
   const { h } = handlers({ store });
-  const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings'];
+  const done = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'portalForm', 'people', 'settings'];
   await store.set('setup:latest', 'r');
   await store.set('setup:run:r', { runId: 'r', inputs: INPUTS, done, failed: null, warnings: [], ids: { projectId: '10100', fields: {}, screens: {}, statuses: {} } });
   await store.set('settings:spaces', { version: 1, timeZone: 'Asia/Kolkata', spaces: { 10100: {} } });

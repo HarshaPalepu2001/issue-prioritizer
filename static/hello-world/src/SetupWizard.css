@@ -118,3 +118,15 @@ select.sw-input { cursor: pointer; }
 .sw-rovo { margin: 4px 0 8px; }
 .sw-rovo-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sw-prompt { margin: 8px 0 0; padding: 8px 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/16px var(--font-mono, monospace); color: var(--text); background: var(--neutral, #f1f2f4); border-radius: 3px; user-select: all; }
+
+/* Additional Jira configurations: each item says Done or Not yet; until it is
+   done, two buttons (Rovo, Jira's own page). Not yet is neutral, not an error. */
+.sw-check-body { flex: 1; min-width: 0; }
+.sw-check-head { display: flex; align-items: baseline; gap: 12px; }
+.sw-check-status { margin-left: auto; flex: none; font-size: 12px; line-height: 20px; color: var(--text-subtlest); }
+.sw-check.done .sw-check-status { color: var(--success-text); }
+.sw-check.todo .sw-rovo { margin: 8px 0 4px; }
+.sw-check .sw-check-why { margin-top: 2px; }
+a.sw-url { display: block; color: var(--brand); text-decoration: none; font-family: var(--font-mono, monospace); }
+a.sw-url:hover { text-decoration: underline; }
+.sw-rovo .sw-hint .link { font-size: inherit; }

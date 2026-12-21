@@ -271,14 +271,15 @@ function Preview({ onBack, onNext }) {
           <ul>
             <li>Visit details people fill in, and the trip and audit trail only Field Trip writes</li>
             <li>On-site completion checklist (Jira form)</li>
+            <li>Book a field visit form on the customer portal (Jira form)</li>
             <li>Screens for assign, complete, feedback and cancel</li>
             <li>Assignee locked once the trip starts</li>
             <li>A technician link for phones</li>
           </ul>
         </div>
         <div className="sw-get">
-          <h4>Two things to do in Jira</h4>
-          <p>The portal group and form for Book a field visit, and the SLAs: Jira gives an app no way to make them. After setup, a list shows each step and checks it for you.</p>
+          <h4>Two Jira configurations</h4>
+          <p>Book a field visit's portal group, and the SLAs. Jira makes these itself: after setup, a button hands each to Rovo, and Field Trip checks the result.</p>
         </div>
       </section>
 
@@ -531,69 +532,73 @@ function Readiness({ items }) {
 }
 
 // One Finish item's Rovo chat message (`rovo`: { skill, prompt }, written out by the
-// server from the template). Jira's own skill makes the change; the check afterwards
-// says whether it got it right. If chat does not open, or opens without the message,
-// the same text is here to copy.
-function RovoAsk({ api, rovo: ask }) {
-  const [shown, setShown] = useState(false);
-  const [note, setNote] = useState('');
+// server from the template). Jira's own skill makes the change; Re-check says
+// whether it got it right. The message stays out of sight unless Rovo chat
+// cannot take it: then it is shown to copy.
+function RovoAsk({ api, rovo: ask, children }) {
+  const [state, setState] = useState('');
   const open = async () => {
     try {
       if (!api.openRovo) throw new Error('Rovo chat cannot be opened from here.');
       await api.openRovo(ask.prompt);
-      setNote('Rovo chat is open. If the message is not in it, press Copy message and paste it in.');
+      setState('open');
     } catch {
-      setShown(true);
-      setNote("Rovo chat didn't open. Copy the message and paste it into Rovo chat in Jira.");
+      setState('closed');
     }
   };
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(ask.prompt);
-      setNote('Copied.');
+      setState('copied');
     } catch {
-      setShown(true);
-      setNote('Select the message below and copy it.');
+      setState('select');
     }
   };
+  const copyButton = <button type="button" className="link" onClick={copy}>Copy message</button>;
   return (
     <div className="sw-rovo">
       <div className="sw-rovo-actions">
-        <button type="button" className="btn" onClick={open}>Run {ask.skill} in Rovo</button>
-        <button type="button" className="btn" onClick={copy}>Copy message</button>
-        <button type="button" className="btn" aria-expanded={shown} onClick={() => setShown((value) => !value)}>{shown ? 'Hide message' : 'Show message'}</button>
+        <button type="button" className="btn" onClick={open}>Set up with Rovo</button>
+        {children}
       </div>
-      {note && <p className="sw-hint" role="status">{note}</p>}
-      {shown && <pre className="sw-prompt">{ask.prompt}</pre>}
+      <div role="status">
+        {state === 'open' && <p className="sw-hint">Rovo chat is open. Message not there? {copyButton}</p>}
+        {state === 'closed' && <p className="sw-hint">Rovo chat didn't open. {copyButton} and paste it into Rovo chat in Jira.</p>}
+        {state === 'copied' && <p className="sw-hint">Copied. Paste it into Rovo chat in Jira.</p>}
+        {state === 'select' && <p className="sw-hint">Select the message and copy it.</p>}
+      </div>
+      {(state === 'closed' || state === 'select') && <pre className="sw-prompt">{ask.prompt}</pre>}
     </div>
   );
 }
 
-// The two things Jira gives an app no way to do (the request type on the
-// portal, the SLAs), as on Sachin Girish's setup screen (19 Dec): each says
-// what the last check found, what to do, and offers Rovo or Jira's own page.
-// The server writes the steps and the Rovo message from the template.
+// The Jira configurations an app cannot make (the request type on the portal,
+// the SLAs). Each says Done or Not yet, and until it is done offers two
+// buttons: Rovo with the server's message, or Jira's own page. Harsha, 20 Dec:
+// the written-out steps and SLA lines were a workaround; "give them the
+// buttons to click". The check behind Done stays (16 Dec).
 function JiraItems({ items, nav, api }) {
   return (
-    <ul className="sw-box sw-checks" aria-label="Done in Jira">
+    <ul className="sw-box sw-checks" aria-label="Additional Jira configurations">
       {items.map((item) => (
-        <li key={item.id} className={`sw-check ${item.ok ? 'done' : 'failed'}`}>
-          <StepIcon state={item.ok ? 'done' : 'failed'} />
-          <div>
-            <div className="sw-step-label">{item.label}</div>
-            {!item.ok && (
-              <>
-                {item.detail && <div className="sw-step-error">{item.detail}</div>}
-                <ol className="sw-todo">
-                  {item.steps.map((text) => <li key={text}>{text}</li>)}
-                </ol>
-                {item.list?.length > 0 && <ul className="sw-todo">{item.list.map((text) => <li key={text}>{text}</li>)}</ul>}
-                {item.note && <p className="sw-hint">{item.note}</p>}
-                {item.rovo && <RovoAsk api={api} rovo={item.rovo} />}
-                {item.link && (
-                  <button type="button" className="link" onClick={() => nav.open(item.link.path)}>{item.link.label}</button>
-                )}
-              </>
+        <li key={item.id} className={`sw-check ${item.ok ? 'done' : 'todo'}`}>
+          <StepIcon state={item.ok ? 'done' : 'waiting'} />
+          <div className="sw-check-body">
+            <div className="sw-check-head">
+              <span className="sw-step-label">{item.label}</span>
+              <span className="sw-check-status">{item.ok ? 'Done' : 'Not yet'}</span>
+            </div>
+            {/* One line of why, so Re-check visibly answers (Harsha, 20 Dec). */}
+            {!item.ok && item.detail && <div className="sw-hint sw-check-why">{item.detail}</div>}
+            {!item.ok && item.rovo && (
+              <RovoAsk api={api} rovo={item.rovo}>
+                {item.link && <button type="button" className="btn" onClick={() => nav.open(item.link.path)}>{item.link.label}</button>}
+              </RovoAsk>
+            )}
+            {!item.ok && !item.rovo && item.link && (
+              <div className="sw-rovo-actions sw-rovo">
+                <button type="button" className="btn" onClick={() => nav.open(item.link.path)}>{item.link.label}</button>
+              </div>
             )}
           </div>
         </li>
@@ -657,7 +662,7 @@ function Progress({ run, running, onRetry, onDiscard }) {
 // The summary, in the layout of Sachin Girish's setup screen (19 Dec): what
 // Set up built, what is left to do in Jira (the request type on the portal
 // and the SLAs, both needed before the space is ready), the test visit (the
-// SLA check reads the SLAs off it), and the technician link. Shown from
+// SLA check reads the space's own SLAs off it once it exists), and the technician link. Shown from
 // Finish in Jira on; "Your space is ready" only once both Jira items pass.
 function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
   const [copied, setCopied] = useState(false);
@@ -670,7 +675,6 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
   const finished = isFinished(run);
   const inJira = run.finish || [];
   const left = inJira.filter((item) => !item.ok).length;
-  const fieldId = (field) => run.ids?.fields?.[field]?.id;
 
   const copy = async () => {
     try {
@@ -714,7 +718,9 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
         <p>
           {finished
             ? `Field Trip is running on ${name}.`
-            : 'Field Trip built everything Jira lets an app build. Two things are left to do in Jira; Re-check when they are done.'}
+            : left === 1
+              ? 'Field Trip built the rest. One Jira configuration is left.'
+              : left > 1 ? `Field Trip built the rest. ${left} Jira configurations are left.` : 'Field Trip built the rest. Re-check to finish.'}
         </p>
       </div>
 
@@ -740,9 +746,6 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
                 <StepIcon state={item.ok ? 'done' : 'failed'} />
                 <div>
                   <div className="sw-step-label">{item.label}</div>
-                  {item.id === 'fields' && item.ok && fieldId('siteAddress') && fieldId('visitType') && (
-                    <div className="sw-hint">Includes Site Address ({fieldId('siteAddress')}) and Visit Type ({fieldId('visitType')})</div>
-                  )}
                   {!item.ok && item.detail && <div className="sw-hint">{item.detail}</div>}
                 </div>
               </li>
@@ -753,16 +756,16 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
 
       {inJira.length > 0 && (
         <section className="sw-next" aria-labelledby="sw-jira">
-          <h3 id="sw-jira">Done in Jira</h3>
+          <h3 id="sw-jira">Additional Jira configurations</h3>
           <p className="sw-hint">
             {left
-              ? 'Jira gives an app no way to do these. Do them with Rovo or in Jira, then Re-check. Field Trip needs both.'
-              : 'Both are done.'}
+              ? "Jira makes these itself. Set them up with Rovo or on Jira's page, then Re-check."
+              : 'All done.'}
           </p>
           <JiraItems items={inJira} nav={nav} api={api} />
           {!finished && onCheck && (
             <div className="sw-card-actions sw-retry">
-              <button type="button" className="btn primary" onClick={onCheck} disabled={running}>{running ? 'Checking…' : 'Re-check Jira setup'}</button>
+              <button type="button" className="btn primary" onClick={onCheck} disabled={running}>{running ? 'Checking…' : 'Re-check'}</button>
             </div>
           )}
         </section>
@@ -774,13 +777,11 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
           <p>
             Created{' '}
             <button type="button" className="issue-link" onClick={() => nav.open(`/browse/${visit}`)}>{visit}</button>
-            {finished
-              ? '. Assign it to yourself from the Field Trip page, then open the technician link on your phone.'
-              : '. Re-check Jira setup to check the SLAs on it.'}
+            . Assign it to yourself from the Field Trip page, then open the technician link on your phone.
           </p>
         ) : (
           <form className="sw-test" onSubmit={createVisit} noValidate>
-            <label htmlFor="sw-address" className="sw-hint">Create a test visit at an address you can walk to. Field Trip checks the SLAs on it.</label>
+            <label htmlFor="sw-address" className="sw-hint">Create a test visit at an address you can walk to.</label>
             <div className="sw-url-row">
               <input
                 id="sw-address"
@@ -801,7 +802,16 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
         <p className="sw-hint">Technicians open this on their phone and sign in with their Atlassian account.</p>
         {technicianUrl ? (
           <div className="sw-url-row">
-            <code className="sw-url">{technicianUrl}</code>
+            {/* A real link: tapping it opens the technician app in the browser (Harsha, 20 Dec). */}
+            <a
+              className="sw-url"
+              href={technicianUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(event) => { event.preventDefault(); nav.open(technicianUrl); }}
+            >
+              {technicianUrl}
+            </a>
             <button type="button" className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
           </div>
         ) : (

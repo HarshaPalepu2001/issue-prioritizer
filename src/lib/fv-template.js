@@ -243,16 +243,34 @@ export const TEMPLATE_SLAS = [
 // What mgtechdemo FV's customer portal form asks (15 Dec 2026, read from
 // GET /rest/servicedeskapi/servicedesk/601/requesttype/1303/field), after
 // Summary, which Jira always asks. `key` is a template field; `id` a Jira
-// system field. Jira's API cannot set this form or a request type's portal
-// group, so Set up's Finish step has the admin do it and then checks it.
+// system field. Jira's API cannot add fields to a request type's own form or
+// put it in a portal group: Set up asks for these fields on a Jira form (the
+// portalForm step, below), and Finish has the admin (or Rovo) do the group.
 export const PORTAL_GROUP = 'General';
+// mustAdd: the Rovo message tells Rovo never to skip this field. Site Address
+// is where the customer's location comes from (Harsha, 20 Dec: "we should make
+// sure rovo will definitely put that field on the request type").
 export const PORTAL_FORM = [
-  { key: 'siteAddress', name: 'Site Address', required: true },
+  { key: 'siteAddress', name: 'Site Address', required: true, mustAdd: true },
   { key: 'visitType', name: 'Visit Type', required: true },
   { key: 'preferredVisitDate', name: 'Preferred Visit Date', required: false },
   { id: 'description', name: 'Description', required: false },
   { id: 'attachment', name: 'Attachment', required: false }
 ];
+
+// Set up asks for the PORTAL_FORM fields the request type does not ask for
+// itself on one native Jira form, "Book a field visit", shown on the request
+// type's portal. Each question is linked to its field (Forms API `jiraField`),
+// so the customer's answer fills the field when the request is raised; a
+// linked dropdown takes its choices from the field. Probed on mgtechdemo TT,
+// 20 Dec: Site Address, Visit Type and Preferred Visit Date all filled at
+// create, and Site Coordinates followed. Question types (Forms API): by the
+// field's Jira type, the part of schema.custom after ':'. A linked question
+// must match its field's type (Jira's form editor enforces it).
+export const FORM_QUESTION_TYPES = { textarea: 'rt', textfield: 'ts', select: 'cd', datepicker: 'da' };
+// Jira system fields: Description links like a paragraph; Jira forms link no
+// question to Attachment, so its files stay on the form (Attachment question).
+export const FORM_SYSTEM_QUESTIONS = { description: { type: 'rt', jiraField: 'description' }, attachment: { type: 'at' } };
 
 // Jira's field type for an SLA (an SLA is a custom field of this type).
 export const SLA_FIELD_TYPE = 'com.atlassian.servicedesk:sd-sla-field';

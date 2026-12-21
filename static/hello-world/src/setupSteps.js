@@ -15,6 +15,7 @@ export const SETUP_STEPS = [
   { id: 'workflow', label: 'Setting up the workflow and visit checks' },
   { id: 'form', label: 'Adding the on-site checklist' },
   { id: 'requestType', label: 'Adding the request type' },
+  { id: 'portalForm', label: 'Adding the booking form to the portal' },
   { id: 'people', label: 'Adding your people' },
   { id: 'settings', label: 'Saving Field Trip settings' },
   { id: 'ready', label: 'Checking that everything works' },
@@ -70,9 +71,13 @@ export function checkInputs({ name, key, people, country, timeZone }) {
   return errors;
 }
 
-/** The first step not yet done, or null when the run is finished. */
+/**
+ * The first step not yet done, or null when the run is finished. As the
+ * server's: a finished run stays finished when a later version adds a step.
+ */
 export function nextStep(run) {
   const done = new Set(run?.done || []);
+  if (done.has('finish')) return null;
   const step = SETUP_STEPS.find((item) => !done.has(item.id));
   return step ? step.id : null;
 }

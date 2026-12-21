@@ -28,7 +28,7 @@ import { DEFAULT_VISIT_SETTINGS, visitSpaceFor, visitSpacesFrom } from '../field
 import { effectiveSettings } from './workflow-validator.js';
 import { STAGE_RULES, weakEndFlag } from './visit-rules.js';
 import { formatCoordinates, parseCoordinates } from './coordinates.js';
-import { haversineKm } from './distance.js';
+import { haversineKm, isValidCoordinate } from './distance.js';
 import { precisionAtLeast } from '../spaces.js';
 
 export const TRIP_LABELS = { start: 'Start trip', end: 'End trip' };
@@ -204,7 +204,9 @@ export function forensicRecord(capture, device = {}) {
     // The phone's own clock, for comparison with server time.
     deviceTime: Number.isFinite(device.deviceTime) ? new Date(device.deviceTime).toISOString() : null,
     userAgent: typeof device.userAgent === 'string' ? device.userAgent.slice(0, 300) : null,
-    route: capture.route
+    route: capture.route,
+    // End trip: false when the pin was not exact, so no distance was checked.
+    ...(typeof capture.siteExact === 'boolean' ? { siteExact: capture.siteExact } : {})
   };
 }
 
@@ -231,33 +233,70 @@ export function tripFor(ticket, spaces) {
 }
 
 /**
- * Whether to write Site Coordinates, and what. The field is the point the
- * 50 m rule measures to, so only a geocode at least as precise as the
- * space's minSitePrecision (the building, by default) is written.
+ * Whether to write Site Coordinates, and what. The lookup always aims for
+ * the exact building; anything less is still written, as the best point,
+ * and marked with how exact it is (Harsha, 21 Dec). The caller runs this
+ * only before Start trip (lib/address-lock.js locks it after).
  *
- *   geocode  { latitude, longitude, precision } of the ticket's address, or
- *            null when it was not found or is uncertain
- *   current  the field's text now
- *   marker   { address, coordinates } the app wrote last time, or null
+ *   address        the visit's Site Address now
+ *   geocode        { latitude, longitude, precision } of that address, or null
+ *                  when the lookup found no point. precision: 'exact',
+ *                  'street', 'area' or 'uncertain' (a best guess)
+ *   lookupPending  true while the lookup has not answered for this address
+ *                  (new address, or the map service failed): nothing is known
+ *   current        the field's text now
+ *   marker         { address, coordinates, precision } the app wrote, or
+ *                  { address, coordinates, byHand: true } a person set; the
+ *                  address is the one the pin belongs to. null if unknown
  *
- * A value the app did not write (a person set the pin) is never touched.
- * The app's own value is replaced or cleared when the address changed, so
- * a visit never measures arrival against an old address.
+ * Rules (Harsha, 21 Dec: the pin follows the address "no matter what"):
+ *  - Address edited: the pin becomes the lookup of the new address, a
+ *    hand-set pin included; empty while there is no point (or no answer
+ *    yet), so arrival is never measured against an old address.
+ *  - Same address: the app keeps its own pin equal to the current lookup
+ *    (new lookup rules can move, re-mark or clear it); a pin a person set
+ *    stays (it is how someone gives a more accurate location).
+ *  - A pin with no record is taken as set for the address it has now.
  *
- * Returns null (no change) or { value: text | null, marker: … | null }.
+ * Returns null (no change) or { write, value, marker }: `write` says whether
+ * Jira's field changes to `value`; `marker` is stored (null: deleted).
  */
-export function siteCoordinatesUpdate({ address, geocode, current, marker, minPrecision }) {
-  const found =
-    geocode && precisionAtLeast(geocode.precision, minPrecision) ? formatCoordinates(geocode) : null;
+export function siteCoordinatesUpdate({ address, geocode, lookupPending = false, current, marker }) {
+  const point =
+    !lookupPending && isValidCoordinate(geocode?.latitude, geocode?.longitude)
+      ? { coordinates: formatCoordinates(geocode), precision: geocode.precision || 'area' }
+      : null;
+  const found = point?.coordinates ?? null;
+  const appMarker = (coordinates) => (coordinates ? { address, coordinates, precision: point.precision } : null);
+  const setTo = (value) => ({ write: value !== (current || null), value, marker: appMarker(value) });
 
-  if (!current) {
-    return found ? { value: found, marker: { address, coordinates: found } } : null;
+  // Address edited: the record moves to the new address even when the field
+  // stays as it is, so a pin set by hand afterwards is kept.
+  if (marker && marker.address !== address) return setTo(found);
+
+  if (!current) return found ? setTo(found) : null;
+
+  if (!marker || marker.coordinates !== current) {
+    const byHand = { address, coordinates: current, byHand: true };
+    return { write: false, value: current, marker: current === found ? appMarker(current) : byHand };
   }
 
-  const appOwned = marker && marker.coordinates === current;
-  if (!appOwned || marker.address === address) return null;
+  if (marker.byHand || lookupPending) return null;
+  if (found === current && marker.precision === point.precision) return null;
+  return setTo(found);
+}
 
-  return { value: found, marker: found ? { address, coordinates: found } : null };
+/**
+ * How exact the pin in Site Coordinates is: 'exact', 'street', 'area',
+ * 'uncertain', or null when the field is empty. A pin a person set, or one
+ * the app has no record of, counts as exact (it is held to the 50 m rule).
+ * A record from before precision was kept is exact: only exact pins were
+ * written then.
+ */
+export function sitePrecision({ current, marker }) {
+  if (!current) return null;
+  if (!marker || marker.coordinates !== current || marker.byHand) return 'exact';
+  return marker.precision || 'exact';
 }
 
 // ---------------------------------------------------------------------------
@@ -416,6 +455,7 @@ export function createTripCapture(deps) {
       recordedAt: new Date(capture.capturedAt).toISOString(),
       route: capture.route,
       arrivalDistanceM: action === 'end' ? writes[f.arrivalDistance] : null,
+      ...(action === 'end' ? { siteExact: capture.siteExact } : {}),
       site: context.site
     });
   }
@@ -457,8 +497,24 @@ export function createTripCapture(deps) {
     }
 
     try {
-      const capture = buildCapture({ action, issueKey, accountId, now: deps.now(), reading });
+      let capture = buildCapture({ action, issueKey, accountId, now: deps.now(), reading });
       const site = parseCoordinates(issue.fields[space.fields.siteCoordinates]);
+
+      // End trip measures 50 m only to an exact pin (Harsha, 21 Dec). The
+      // pin cannot change from Start trip on, so it is read now and kept in
+      // the trip record the validator reads.
+      if (action === 'end') {
+        let pin;
+        try {
+          pin = await deps.getSitePin(issueKey);
+        } catch (error) {
+          log.error('Reading the site pin failed', { issueKey, error: error?.message });
+          return reply(503, { error: 'Could not read the customer location; try End trip again in a moment.' });
+        }
+        const precision = sitePrecision({ current: issue.fields[space.fields.siteCoordinates] || null, marker: pin ?? null });
+        capture = { ...capture, siteExact: precisionAtLeast(precision, space.minSitePrecision) };
+      }
+
       return await record({ issueKey, action, accountId, space, trip, settings, issue, capture, site, device, spaces });
     } finally {
       await Promise.resolve(deps.unlock(issueKey)).catch((error) =>

@@ -12,7 +12,7 @@
 // after an assignment; it never polls.
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { invoke, rovo, view } from '@forge/bridge';
+import { invoke, rovo, router, view } from '@forge/bridge';
 import { Avatar } from './App';
 import { ageText, AssignBar, slaAtRisk, StateIcon } from './Manager';
 import LiveTrip from './LiveTrip';
@@ -226,6 +226,39 @@ function AuditorBar() {
   );
 }
 
+/**
+ * The technician app as a link on every visit, so whoever has the ticket open
+ * (on a phone too) taps straight into the app in the browser (Harsha, 20 Dec).
+ * One resolver call when the panel opens; no Jira call (the address is the
+ * app's own web trigger). Hidden if the address can't be had.
+ */
+export function TechnicianAppLink() {
+  const [url, setUrl] = useState(null);
+
+  useEffect(() => {
+    let live = true;
+    invoke('getTechnicianAppUrl')
+      .then((result) => live && result?.success && setUrl(result.url))
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+
+  if (!url) return null;
+  return (
+    <div className="rb rb-techapp">
+      <a
+        className="link"
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(event) => { event.preventDefault(); router.open(url); }}
+      >
+        Open in technician app
+      </a>
+    </div>
+  );
+}
+
 export default function FieldTripPanel() {
   const [answer, setAnswer] = useState(null);
   const [error, setError] = useState(null);
@@ -252,6 +285,7 @@ export default function FieldTripPanel() {
   return (
     <>
       {answer.mode !== 'dispatch' ? <LiveTrip /> : <VisitDispatch answer={answer} reload={load} />}
+      <TechnicianAppLink />
       <AuditorBar />
     </>
   );

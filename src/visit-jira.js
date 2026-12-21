@@ -21,13 +21,17 @@ import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { kvs } from '@forge/kvs';
 import { captureKey, visitFieldsToRead, visitSettingsKey, visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
-import { appendRefusal, createTripCapture, siteCoordinatesUpdate } from './lib/trip-capture.js';
+import { appendRefusal, createTripCapture, siteCoordinatesUpdate, sitePrecision } from './lib/trip-capture.js';
 import { assigneeToRestore, assignmentFields, currentAssignment } from './lib/assignment.js';
+import { addressToRestore, siteLocked } from './lib/address-lock.js';
+import { proofStamp, stampsProofAt } from './lib/proof-stamp.js';
+import { effectiveSettings } from './lib/workflow-validator.js';
 import { isInServiceArea } from './lib/ola-maps.js';
 import { parseCoordinates } from './lib/coordinates.js';
 import { fetchRoadDistance } from './ola-maps.js';
 import { ensureOk } from './jira.js';
 import { refreshJob } from './jobs.js';
+import { WAITING } from './geo.js';
 
 // Attachments are only needed by Complete visit, not by the trips.
 const tripFields = (visitSpaces) => [...visitFieldsToRead(visitSpaces).filter((id) => id !== 'attachment'), 'created', 'creator'].join(',');
@@ -259,10 +263,111 @@ export async function stampAssignment(event, spaces) {
   }
 }
 
+/**
+ * Site Address is fixed from Start trip on (lib/address-lock.js): when an
+ * event says the address of a started visit changed, put back the address it
+ * started with. Cost: nothing unless the event's changelog has the space's
+ * address field; then one history read, and one write only when it differs.
+ * Never throws: a failure is logged and the next address event repairs it.
+ */
+export async function lockSiteAddress(event, spaces) {
+  const issueKey = event?.issue?.key;
+  const items = event?.changelog?.items;
+  if (!issueKey || event.eventType !== 'avi:jira:updated:issue' || !Array.isArray(items)) return;
+  const projectId = event.issue.fields?.project?.id;
+  const candidates = Object.values(spaces || {}).filter((space) =>
+    space?.visit?.trips?.start?.toStatus && space.addressField &&
+    (!projectId || String(space.id) === String(projectId)) &&
+    items.some((item) => item.fieldId === space.addressField));
+  // Without the project in the event, a field shared by two spaces cannot say which.
+  if (candidates.length !== 1) return;
+  const [space] = candidates;
+
+  try {
+    const restore = addressToRestore({
+      histories: await getHistories(issueKey),
+      addressFieldId: space.addressField,
+      startStatusId: space.visit.trips.start.toStatus
+    });
+    if (!restore) return;
+    // REST v2 takes plain text for both single- and multi-line text fields.
+    const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/2/issue/${issueKey}?overrideScreenSecurity=true`, {
+      method: 'PUT',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: { [space.addressField]: restore.value } })
+    });
+    await ensureOk(response, `Putting the Site Address back on ${issueKey}`);
+    console.warn('Site Address changed after Start trip; the address the trip started with was put back', { issueKey });
+  } catch (error) {
+    console.error(`Keeping the Site Address of ${issueKey} failed:`, error?.message || error, error?.details || '');
+  }
+}
+
+// What stampProof reads: the status, the assignee and the on-site photos,
+// the arrival time and the stamp itself, for every visit space (Jira
+// ignores ids that don't apply).
+const proofFields = (visitSpaces) => {
+  const ids = new Set(['project', 'status', 'assignee', 'attachment']);
+  for (const space of Object.values(visitSpaces)) {
+    if (space.fields?.tripEndedAt) ids.add(space.fields.tripEndedAt);
+    if (space.fields?.proofSubmittedAt) ids.add(space.fields.proofSubmittedAt);
+  }
+  return [...ids].join(',');
+};
+
+/** Forms on the issue ([{ id, name, submitted, updated, … }]); [] when none (404). */
+async function getIssueForms(issueKey) {
+  const response = await requestJiraWithDeadline(api.asApp(), route`/forms/issue/${issueKey}/form`, {
+    headers: { Accept: 'application/json', 'X-ExperimentalApi': 'opt-in' }
+  });
+  if (response.status === 404) return [];
+  await ensureOk(response, `Reading the forms on ${issueKey}`);
+  return response.json();
+}
+
+/**
+ * Stamp Proof Submitted At on a visit at Visit Complete or Closed that has
+ * none (lib/proof-stamp.js). Cost: nothing when the event shows another
+ * status; else one issue read, and while the stamp is missing one forms
+ * read, one storage read and one write, once per visit. Never throws: a
+ * failure is logged and the next event on the visit tries again.
+ */
+export async function stampProof(event, spaces) {
+  const issueKey = event?.issue?.key;
+  if (!issueKey || !ASSIGNMENT_EVENTS.has(event.eventType)) return;
+  const visitSpaces = visitSpacesFrom(spaces);
+  if (!Object.keys(visitSpaces).length) return;
+  const projectId = event.issue.fields?.project?.id;
+  const known = projectId ? visitSpaceFor(projectId, visitSpaces) : null;
+  if (projectId && !known?.fields?.proofSubmittedAt) return;
+  // The event says where the visit is: skip any other status. With no
+  // status in the event, read the issue rather than guess.
+  const eventStatus = event.issue.fields?.status?.id;
+  if (known && eventStatus != null && !stampsProofAt(known, eventStatus)) return;
+
+  try {
+    const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueKey}?fields=${proofFields(visitSpaces)}`, {
+      headers: { Accept: 'application/json' }
+    });
+    if (response.status === 404) return;
+    await ensureOk(response, `Loading ${issueKey}`);
+    const { fields = {} } = await response.json();
+    const space = visitSpaceFor(fields.project?.id, visitSpaces);
+    if (!space?.fields?.proofSubmittedAt || fields[space.fields.proofSubmittedAt] || !stampsProofAt(space, fields.status?.id)) return;
+
+    const [forms, saved] = await Promise.all([getIssueForms(issueKey), kvs.get(visitSettingsKey(space.id))]);
+    const writes = proofStamp({ fields, forms: Array.isArray(forms) ? forms : [], settings: effectiveSettings(space.settings, saved), space });
+    if (Object.keys(writes).length > 0) await updateVisitFields(issueKey, writes);
+  } catch (error) {
+    console.error(`Stamping Proof Submitted At on ${issueKey} failed:`, error?.message || error, error?.details || '');
+  }
+}
+
 /** Start/End trip from the technician web app. */
 export const captureTrip = createTripCapture({
   getIssue: getVisitIssue,
   getSettings: async (projectId) => (await kvs.get(visitSettingsKey(projectId))) ?? null,
+  getSitePin: async (issueKey) => (await kvs.get(siteKey(issueKey))) ?? null,
   getRoute,
   lock: (issueKey) => takeLock(lockKey(issueKey)),
   unlock: (issueKey) => kvs.delete(lockKey(issueKey)),
@@ -283,11 +388,15 @@ export const captureTrip = createTripCapture({
 /**
  * "Site located": keep Site Coordinates in step with each visit's geocoded
  * address (lib/trip-capture.js siteCoordinatesUpdate). Takes tickets from
- * locateTickets and returns them with `siteCoordinates` as now stored.
- * A failure on one visit is logged and leaves that visit as it was.
+ * locateTickets and returns them with `siteCoordinates` as now stored and
+ * `sitePrecision` (how exact that pin is: 'exact', 'street', 'area',
+ * 'uncertain', or null). A failure on one visit is logged and leaves that
+ * visit as it was.
  *
- * Cost: one storage read per visit ticket, and writes only when the value
- * changes, so a quiet day costs no Jira writes.
+ * Cost: one storage read per visit ticket (also from Start trip on, to say
+ * how exact the locked pin is), a Jira write only when the value changes
+ * and a storage write only when the record changes, so a quiet day costs no
+ * writes.
  */
 export async function syncSiteCoordinates(tickets, spaces) {
   const visitSpaces = visitSpacesFrom(spaces);
@@ -297,23 +406,29 @@ export async function syncSiteCoordinates(tickets, spaces) {
       if (!space) return ticket;
 
       try {
-        const geocode =
-          ticket.locationStatus === 'Geocoded'
-            ? { latitude: ticket.latitude, longitude: ticket.longitude, precision: ticket.locationPrecision }
-            : null;
+        const current = ticket.siteCoordinatesText || null;
+        const marker = (await kvs.get(siteKey(ticket.key))) ?? null;
+        // From Start trip on the point the trip measures to stays put (lib/address-lock.js).
+        if (siteLocked(ticket.statusId, space)) return { ...ticket, sitePrecision: sitePrecision({ current, marker }) };
+
         const update = siteCoordinatesUpdate({
           address: ticket.address,
-          geocode,
-          current: ticket.siteCoordinatesText || null,
-          marker: (await kvs.get(siteKey(ticket.key))) ?? null,
-          minPrecision: space.minSitePrecision
+          geocode: ticket.bestPoint ?? null,
+          lookupPending: ticket.locationStatus === WAITING,
+          current,
+          marker
         });
-        if (!update) return ticket;
+        if (!update) return { ...ticket, sitePrecision: sitePrecision({ current, marker }) };
 
-        await updateVisitFields(ticket.key, { [space.fields.siteCoordinates]: update.value });
+        if (update.write) await updateVisitFields(ticket.key, { [space.fields.siteCoordinates]: update.value });
         await (update.marker ? kvs.set(siteKey(ticket.key), update.marker) : kvs.delete(siteKey(ticket.key)));
 
-        return { ...ticket, siteCoordinatesText: update.value, siteCoordinates: parseCoordinates(update.value) };
+        return {
+          ...ticket,
+          siteCoordinatesText: update.value,
+          siteCoordinates: parseCoordinates(update.value),
+          sitePrecision: sitePrecision({ current: update.value, marker: update.marker })
+        };
       } catch (error) {
         console.error(`Updating Site Coordinates on ${ticket.key} failed:`, error.message, error.details || '');
         return ticket;

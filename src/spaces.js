@@ -20,9 +20,10 @@
 //                    lowEndAccuracy  End trip read worse than endMaxAccuracyM.
 //                    Without it, such an End trip is refused (fail closed)
 //     checklistForm  form that must be submitted before Complete visit
-//     minSitePrecision  least precise geocode written as Site Coordinates:
-//                    'exact' (the building) by default, because a street or
-//                    area point cannot prove a 50 m arrival rule
+//     minSitePrecision  least precise Site Coordinates pin End trip holds
+//                    to the 50 m rule: 'exact' (the building) by default.
+//                    A less exact pin is still written, marked, and its End
+//                    trip has no distance check (Harsha, 21 Dec)
 //     settings       threshold overrides (see DEFAULT_VISIT_SETTINGS)
 //     regions        Visit Region: its field, and a centre per option name.
 //                    The manager page places a waiting visit in the region
