@@ -47,6 +47,7 @@ import { getTechnicianStatus } from './sessions.js';
 import { allSpaces, spaceById, spaceByKey } from './spaces.js';
 import { parseCoordinates } from './lib/coordinates.js';
 import { dispatchStatuses, regionFor } from './lib/dispatch-grid.js';
+import { createSetupHandlers, SetupRefusal } from './setup.js';
 import {
   candidatesAnswer,
   issueKeyFrom,
@@ -418,4 +419,24 @@ export async function rovoPeriodSummary(payload, context) {
     const summary = periodSummaryAnswer({ issues, space, window, filters: { region: region || null, technician }, complete });
     return complete ? summary : { ...summary, note: `Only the first ${PERIOD_ISSUE_LIMIT} visits of the period were counted. Ask for a shorter period.` };
   });
+}
+
+/** get-setup-guide (GET): live readiness & instructions for finishing Jira setup. */
+export async function rovoSetupGuide(payload, context) {
+  logShape('get-setup-guide', payload, context);
+  try {
+    return await createSetupHandlers().getSetupGuide(payload || {}, {
+      accountId: context?.principal?.accountId,
+      cloudId: context?.cloudId
+    });
+  } catch (error) {
+    if (error instanceof NeedsAuthenticationError || error?.name === 'NEEDS_AUTHENTICATION_ERR') {
+      return { error: NEEDS_CONSENT };
+    }
+    if (error instanceof SetupRefusal) {
+      return { error: error.message };
+    }
+    console.error('Rovo get-setup-guide failed:', error);
+    return { error: error?.message || 'Field Trip could not read the setup state.' };
+  }
 }

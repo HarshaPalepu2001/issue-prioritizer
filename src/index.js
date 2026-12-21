@@ -308,7 +308,7 @@ managerResolver.define('getRovoRun', async (req) => {
 // Set up (Apps → Field Trip → Set up, static/hello-world/src/SetupWizard.js).
 // Each checks that the caller is a Jira admin (src/setup.js); a refusal comes
 // back as { success: false, message } for the page to show.
-for (const name of ['getSetupState', 'searchPeople', 'checkSpaceKey', 'startSetup', 'discardSetup', 'runSetupStep', 'createTestVisit', 'exportSettings', 'importSettings']) {
+for (const name of ['getSetupState', 'searchPeople', 'checkSpaceKey', 'startSetup', 'discardSetup', 'diagnoseDesk', 'runSetupStep', 'createTestVisit', 'exportSettings', 'importSettings']) {
   managerResolver.define(name, (req) =>
     withRequestBudget(async () => {
       try {

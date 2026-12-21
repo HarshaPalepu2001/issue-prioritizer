@@ -32,31 +32,26 @@ import {
   TEMPLATE_FIELDS,
   TEMPLATE_RESOLUTIONS,
   TEMPLATE_SCREENS,
+  TEMPLATE_SLAS,
   TEMPLATE_STATUSES,
-  TEMPLATE_TRANSITIONS,
-  templateFor
+  TEMPLATE_TRANSITIONS
 } from './fv-template.js';
-import { checkFinish, checkReadiness } from './setup-readiness.js';
+import { checkReadiness, findSlaFields } from './setup-readiness.js';
 
-export const SETUP_STEPS = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish'];
+export const SETUP_STEPS = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready'];
 
-// Jira's blank company-managed service template (Harsha, 15 Dec: "use blank
-// template"), so the portal shows only "Book a field visit" and not the
-// Basic template's seven IT request types. It is in the documented
-// `projectTemplateKey` list of POST /rest/api/3/project (Jira Cloud OpenAPI)
-// though not on a site's own Create space page. Tried on mgtechdemo, 15 Dec:
-// POST answered 201 and made a classic service project with work types Task,
-// Sub-task and General request; the "Service Desk Team" role, a "General"
-// portal group, the SLAs "Time to first response" and "Time to resolution",
-// four queues, and one request type, "Emailed request", which is on no
-// portal group. Set up then adds FV's fields, workflow and request type.
-export const PROJECT_TEMPLATE = 'com.atlassian.servicedesk:company-managed-blank-service-project';
+// Jira's "Basic" company-managed service template, like FV. Read from a real
+// site's template list (prema-naik, 14 Dec); setup adds FV's fields,
+// workflow and request type on top of it.
+export const PROJECT_TEMPLATE = 'com.atlassian.servicedesk:basic-service-desk-project';
 export const VALIDATOR_MODULE = 'field-trip-visit-check';
 export const AGENT_ROLE = 'Service Desk Team';
 export const NO_JSM =
   "This site doesn't have Jira Service Management, which Field Trip's space needs. Add it (Settings → Billing → Explore more apps; the Free plan is enough), then Retry.";
 // A step stops starting new work when less than this is left of the call.
 export const STEP_MARGIN_MS = 5000;
+export const PORTAL_FORM_WARNING =
+  `Add Site Address and Visit Type to the "${REQUEST_TYPE.name}" portal form (space settings → Request types), so customers can book a visit.`;
 
 // Workflow rule keys: read from mgtechdemo's FV workflow, and all read back
 // unchanged from the workflow Setup made on prasadamlokesh (14 Dec).
@@ -69,10 +64,7 @@ export const RULES = {
   appCheck: (key) => ({ ruleKey: 'forge:expression-validator', parameters: { key, config: '{}' } }), // LIVE
   screen: (screenId) => ({ ruleKey: 'system:transition-screen', parameters: { screenId: String(screenId) } }), // LIVE
   resolution: (resolutionId) => ({ ruleKey: 'system:update-field', parameters: { field: 'resolution', value: String(resolutionId), mode: 'replace' } }), // LIVE
-  // The two values below are Jira's own tokens, as mgtechdemo's FV workflow
-  // has them (read 15 Dec 2026, workflow v14, transitions 11, 41, 51).
-  stampNow: (fieldId) => ({ ruleKey: 'system:update-field', parameters: { field: fieldId, value: '%%CURRENT_DATETIME%%', mode: 'replace' } }), // LIVE (FV)
-  stampUser: (fieldId) => ({ ruleKey: 'system:update-field', parameters: { field: fieldId, value: '%%CURRENT_USER%%', mode: 'replace' } }) // LIVE (FV)
+  stampNow: (fieldId) => ({ ruleKey: 'system:update-field', parameters: { field: fieldId, value: 'now', mode: 'replace' } }) // LIVE
 };
 export const ASSIGN_LOCK_PROPERTY = 'jira.permission.assign.user';
 
@@ -193,30 +185,6 @@ export const isFinished = (run) => Boolean(run) && nextStep(run) === null;
 
 // ── Steps ───────────────────────────────────────────────────────────────
 
-// The names of the objects Set up makes that Jira keeps site-wide: another
-// object with the same name (left by an earlier space with this key) makes
-// Jira refuse ours, and Set up cannot use it (it is not marked as ours).
-const VISIT_SCHEME = 'Field Visits Issue Type Scheme';
-const globalNames = (key) => ({
-  screens: TEMPLATE_SCREENS.map((screen) => `${key}: ${screen.name}`),
-  screenSchemes: [`${key}: Visit screens`],
-  issueTypeSchemes: [`${key}: ${VISIT_SCHEME}`],
-  issueTypeScreenSchemes: [`${key}: Visit screen scheme`],
-  workflows: [`${key}: Field Visit Workflow`],
-  workflowSchemes: [`${key}: Field Visit Workflow Scheme`]
-});
-
-/** Every object of `path` (one paged list) whose name is in `names`. */
-async function namesTaken(ctx, path, names, what) {
-  const taken = [];
-  for (let startAt = 0; startAt < 2000; startAt += 50) {
-    const page = await call(ctx, 'GET', `${path}${path.includes('?') ? '&' : '?'}startAt=${startAt}&maxResults=50`, undefined, what);
-    taken.push(...listOf(page).filter((item) => names.some((name) => sameName(item.name, name))).map((item) => item.name));
-    if (page?.isLast !== false) break;
-  }
-  return taken;
-}
-
 async function stepCheck(run, ctx) {
   const { key, name } = run.inputs;
   if (!ctx.app?.appAccountId) throw new StepError("Couldn't find Field Trip's own Jira account, which the assignee lock needs.");
@@ -250,79 +218,7 @@ async function stepCheck(run, ctx) {
       }
     }
   }
-
-  // Screens, schemes and workflows are named site-wide, so an earlier space
-  // with this key that was deleted may have left some behind, and Jira would
-  // refuse ours half-way through (prasadamlokesh, 15 Dec). Say so now.
-  const wanted = globalNames(key);
-  const prefix = enc(`${key}:`);
-  const clashes = [
-    ['screens', 'Screens', `/rest/api/3/screens?queryString=${prefix}`],
-    ['screenSchemes', 'Screen schemes', `/rest/api/3/screenscheme?queryString=${prefix}`],
-    ['issueTypeSchemes', 'Work type schemes', `/rest/api/3/issuetypescheme?queryString=${prefix}`],
-    ['issueTypeScreenSchemes', 'Work type screen schemes', `/rest/api/3/issuetypescreenscheme?queryString=${prefix}`],
-    ['workflows', 'Workflows', `/rest/api/3/workflows/search?queryString=${prefix}`],
-    ['workflowSchemes', 'Workflow schemes', '/rest/api/3/workflowscheme']
-  ];
-  const leftovers = [];
-  for (const [kind, label, path] of clashes) {
-    const taken = await namesTaken(ctx, path, wanted[kind], `Checking the ${label.toLowerCase()}`);
-    if (taken.length) leftovers.push(`${label}: ${taken.join(', ')}`);
-  }
-  if (leftovers.length) {
-    throw new StepError(`Jira already has objects that Set up would make for ${key}, probably left by an earlier space with this key. Delete them in Jira's settings, or pick another key. ${leftovers.join('. ')}.`);
-  }
   return true;
-}
-
-/**
- * The Field Visit work type, as FV has it: a work type of its own, in a work
- * type scheme of its own that holds only it (FV's "FV: Field Visits Issue Type
- * Scheme"). A new service space comes with Task, Sub-task and General request,
- * and Set up used to build the request type on Task (OV, 17 Dec).
- * The work type is site-wide, so one with this name (FV's own, or the one an
- * earlier space of ours made) is shared, not made again. `issueTypeId` is set
- * last: until the space uses the scheme, a retry carries on from here.
- */
-async function ensureVisitWorkType(run, ctx) {
-  const tpl = templateFor(run.inputs?.nameTag);
-  const pid = run.ids.projectId;
-
-  if (!run.ids.workTypeId) {
-    const all = listOf(await call(ctx, 'GET', '/rest/api/3/issuetype', undefined, 'Reading work types'));
-    // A site-wide, standard work type; not a sub-task, and not one that belongs to a single team-managed space.
-    const found = all.find((type) => !type.scope && !type.subtask && (type.hierarchyLevel ?? 0) === 0 && sameName(type.name, tpl.WORK_TYPE.name));
-    const made = found || await call(ctx, 'POST', '/rest/api/3/issuetype', {
-      name: tpl.WORK_TYPE.name,
-      description: described(run, tpl.WORK_TYPE.description),
-      hierarchyLevel: 0
-    }, `Adding the ${tpl.WORK_TYPE.name} work type`);
-    if (!made?.id) throw new StepError(`Jira did not return the ${tpl.WORK_TYPE.name} work type. Retry.`);
-    run.ids.workTypeId = String(made.id);
-    await ctx.checkpoint(run);
-  }
-
-  if (!run.ids.issueTypeSchemeId) {
-    const name = `${run.inputs.key}: ${VISIT_SCHEME}`; // globalNames(key).issueTypeSchemes
-    const mine = (await findByName(ctx, '/rest/api/3/issuetypescheme', name, 'Looking for the work type scheme')).find((item) => ours(run, item));
-    const id = mine ? mine.id : (await call(ctx, 'POST', '/rest/api/3/issuetypescheme', {
-      name,
-      description: described(run, `Only the ${tpl.WORK_TYPE.name} work type, for the ${run.inputs.name} service space.`),
-      issueTypeIds: [run.ids.workTypeId],
-      defaultIssueTypeId: run.ids.workTypeId
-    }, 'Adding the work type scheme')).issueTypeSchemeId;
-    if (!id) throw new StepError('Jira did not return the work type scheme. Retry.');
-    run.ids.issueTypeSchemeId = String(id);
-    await ctx.checkpoint(run);
-  }
-
-  if (!run.progress.issueTypeSchemeAssigned) {
-    await call(ctx, 'PUT', '/rest/api/3/issuetypescheme/project', { issueTypeSchemeId: run.ids.issueTypeSchemeId, projectId: pid }, `Giving the space the ${tpl.WORK_TYPE.name} work type`);
-    run.progress.issueTypeSchemeAssigned = true;
-    await ctx.checkpoint(run);
-  }
-  run.ids.issueTypeId = run.ids.workTypeId;
-  await ctx.checkpoint(run);
 }
 
 async function stepProject(run, ctx) {
@@ -352,7 +248,13 @@ async function stepProject(run, ctx) {
     await ctx.checkpoint(run);
   }
 
-  if (!run.ids.issueTypeId) await ensureVisitWorkType(run, ctx);
+  if (!run.ids.issueTypeId) {
+    const types = await call(ctx, 'GET', `/rest/api/3/issuetype/project?projectId=${enc(run.ids.projectId)}`, undefined, 'Reading work types');
+    const standard = listOf(types).find((type) => !type.subtask && (type.hierarchyLevel ?? 0) === 0);
+    if (!standard) throw new StepError('The new space has no work type to use for visits.');
+    run.ids.issueTypeId = String(standard.id);
+    await ctx.checkpoint(run);
+  }
 
   if (!run.ids.serviceDeskId) {
     for (let start = 0; start < 5000; start += 50) {
@@ -365,6 +267,12 @@ async function stepProject(run, ctx) {
       if (page?.isLastPage !== false || !listOf(page).length) break;
     }
     if (!run.ids.serviceDeskId) throw new StepError('Jira made the space but not its service desk yet. Retry in a moment.');
+    await ctx.checkpoint(run);
+  }
+
+  if (run.adminAccountId && !run.progress?.adminRolesAdded) {
+    await ensureRoleMembers(run, ctx, ['Administrators', AGENT_ROLE], [run.adminAccountId], 'Giving you access to the space');
+    run.progress = { ...run.progress, adminRolesAdded: true };
     await ctx.checkpoint(run);
   }
   return true;
@@ -380,10 +288,13 @@ async function ensureField(run, ctx, field) {
     const mine = listOf(found).find((item) => sameName(item.name, field.name) && ours(run, item));
     if (mine) {
       record.id = mine.id;
+      const customType = mine.schema?.custom;
+      record.type = customType?.endsWith(':textarea') ? 'paragraph' : (customType?.endsWith(':textfield') ? 'text' : field.type);
     } else {
       const { type, searcherKey } = FIELD_TYPES[field.type];
       const created = await call(ctx, 'POST', '/rest/api/3/field', { name: field.name, description: described(run, field.about), type, searcherKey }, `Adding ${field.name}`);
       record.id = created.id;
+      record.type = field.type;
     }
     await ctx.checkpoint(run);
   }
@@ -420,8 +331,7 @@ async function ensureField(run, ctx, field) {
 }
 
 async function stepFields(run, ctx) {
-  const tpl = templateFor(run.inputs?.nameTag);
-  for (const field of tpl.TEMPLATE_FIELDS) {
+  for (const field of TEMPLATE_FIELDS) {
     if (run.progress.fields.includes(field.key)) continue;
     if (!enough(ctx)) return false;
     await ensureField(run, ctx, field);
@@ -459,15 +369,14 @@ function categoryOf(status) {
 }
 
 async function stepStatuses(run, ctx) {
-  const tpl = templateFor(run.inputs?.nameTag);
   const global = (await allStatuses(ctx)).filter((status) => !status.scope || status.scope.type !== 'PROJECT');
-  for (const status of tpl.TEMPLATE_STATUSES) {
+  for (const status of TEMPLATE_STATUSES) {
     // Jira can hold several statuses with one name in different categories:
     // use only one in our category; otherwise make ours.
     const found = global.find((item) => sameName(item.name, status.name) && categoryOf(item) === status.category);
     if (found) run.ids.statuses[status.key] = String(found.id);
   }
-  const missing = tpl.TEMPLATE_STATUSES.filter((status) => !run.ids.statuses[status.key]);
+  const missing = TEMPLATE_STATUSES.filter((status) => !run.ids.statuses[status.key]);
   if (missing.length) {
     const created = await call(ctx, 'POST', '/rest/api/3/statuses', {
       scope: { type: 'GLOBAL' },
@@ -483,7 +392,7 @@ async function stepStatuses(run, ctx) {
   await ctx.checkpoint(run);
 
   const resolutions = listOf(await call(ctx, 'GET', '/rest/api/3/resolution', undefined, 'Reading resolutions'));
-  for (const resolution of tpl.TEMPLATE_RESOLUTIONS) {
+  for (const resolution of TEMPLATE_RESOLUTIONS) {
     if (run.ids.resolutions[resolution.key]) continue;
     const found = resolutions.find((item) => sameName(item.name, resolution.name));
     if (found) {
@@ -507,21 +416,12 @@ async function findByName(ctx, path, name, what) {
   return found.filter((item) => sameName(item.name, name));
 }
 
-/**
- * One screen with its tabs and fields. A screen can take dozens of one-field
- * writes (View visit: about 37, 13 s), so the time is checked before each
- * write, not once per screen: out of time it returns false and the next call
- * carries on, reading the tab's fields first so none is added twice. Checked
- * only per screen, the call ran into Forge's deadline and the page blamed
- * Jira (OW, 17 Dec). True when the screen is complete.
- */
 async function ensureScreen(run, ctx, screen) {
-  const name = `${run.inputs.key}: ${screen.name}`; // globalNames(key).screens
+  const name = `${run.inputs.key}: ${screen.name}`;
   const record = run.ids.screens[screen.key] || { tabs: {} };
   run.ids.screens[screen.key] = record;
 
   if (!record.id) {
-    if (!enough(ctx)) return false;
     const mine = (await findByName(ctx, '/rest/api/3/screens', name, `Looking for ${name}`)).find((item) => ours(run, item));
     record.id = String(mine ? mine.id : (await call(ctx, 'POST', '/rest/api/3/screens', { name, description: described(run, '') }, `Adding the ${screen.name} screen`)).id);
     await ctx.checkpoint(run);
@@ -531,7 +431,6 @@ async function ensureScreen(run, ctx, screen) {
   let tabs = listOf(await call(ctx, 'GET', tabsPath, undefined, `Reading ${name}'s tabs`));
   for (const [index, tab] of screen.tabs.entries()) {
     let tabId = record.tabs[tab.name] || tabs.find((item) => sameName(item.name, tab.name))?.id;
-    if (!tabId && !enough(ctx)) return false;
     if (!tabId && index === 0 && tabs.length === 1 && !Object.values(record.tabs).includes(String(tabs[0].id))) {
       // A new screen comes with one default tab: it becomes the first.
       await call(ctx, 'PUT', `${tabsPath}/${enc(tabs[0].id)}`, { name: tab.name }, `Naming ${name}'s first tab`);
@@ -547,19 +446,17 @@ async function ensureScreen(run, ctx, screen) {
     for (const key of tab.fields) {
       const fieldId = fieldIdFor(run, key);
       if (have.has(fieldId)) continue;
-      if (!enough(ctx)) return false;
       await call(ctx, 'POST', fieldsPath, { fieldId }, `Adding a field to the ${tab.name} tab`);
       have.add(fieldId);
     }
   }
-  return true;
 }
 
 async function stepScreens(run, ctx) {
   for (const screen of TEMPLATE_SCREENS) {
     if (run.progress.screens.includes(screen.key)) continue;
     if (!enough(ctx)) return false;
-    if (!(await ensureScreen(run, ctx, screen))) return false;
+    await ensureScreen(run, ctx, screen);
     run.progress.screens.push(screen.key);
     await ctx.checkpoint(run);
   }
@@ -568,7 +465,6 @@ async function stepScreens(run, ctx) {
   const screens = run.ids.screens;
 
   if (!run.ids.screenSchemeId) {
-    if (!enough(ctx)) return false;
     const name = `${key}: Visit screens`;
     const mine = (await findByName(ctx, '/rest/api/3/screenscheme', name, 'Looking for the screen scheme')).find((item) => ours(run, item));
     run.ids.screenSchemeId = String(mine ? mine.id : (await call(ctx, 'POST', '/rest/api/3/screenscheme', {
@@ -580,7 +476,6 @@ async function stepScreens(run, ctx) {
   }
 
   if (!run.ids.issueTypeScreenSchemeId) {
-    if (!enough(ctx)) return false;
     const name = `${key}: Visit screen scheme`;
     const mine = (await findByName(ctx, '/rest/api/3/issuetypescreenscheme', name, 'Looking for the work type screen scheme')).find((item) => ours(run, item));
     const id = mine
@@ -596,13 +491,11 @@ async function stepScreens(run, ctx) {
   }
 
   if (!run.progress.screensAssigned) {
-    if (!enough(ctx)) return false;
     await call(ctx, 'PUT', '/rest/api/3/issuetypescreenscheme/project', { issueTypeScreenSchemeId: run.ids.issueTypeScreenSchemeId, projectId: pid }, 'Giving the space its screens');
     run.progress.screensAssigned = true;
     await ctx.checkpoint(run);
   }
   if (!run.progress.fieldSchemeAssigned) {
-    if (!enough(ctx)) return false;
     await ensureFieldSchemeAssociations(run, ctx);
     run.progress.fieldSchemeAssigned = true;
     await ctx.checkpoint(run);
@@ -658,14 +551,13 @@ export async function ensureFieldSchemeAssociations(run, ctx) {
 
 /** The POST /rest/api/3/workflows/create body for this run. */
 export function workflowPayload(run, app) {
-  const tpl = templateFor(run.inputs?.nameTag);
   const { statuses, resolutions, screens } = run.ids;
   const name = `${run.inputs.key}: Field Visit Workflow`;
   const validatorKey = validatorRuleKey(app);
-  const names = Object.fromEntries(tpl.TEMPLATE_FIELDS.map((field) => [field.key, field.name]));
+  const names = Object.fromEntries(TEMPLATE_FIELDS.map((field) => [field.key, field.name]));
   return {
     scope: { type: 'GLOBAL' },
-    statuses: tpl.TEMPLATE_STATUSES.map((status) => ({
+    statuses: TEMPLATE_STATUSES.map((status) => ({
       id: statuses[status.key],
       name: status.name,
       statusCategory: status.category,
@@ -676,7 +568,7 @@ export function workflowPayload(run, app) {
         name,
         description: described(run, 'Field visits: assign, trip, on site, complete, feedback.'),
         startPointLayout: { x: -200, y: 0 },
-        statuses: tpl.TEMPLATE_STATUSES.map((status, index) => ({
+        statuses: TEMPLATE_STATUSES.map((status, index) => ({
           statusReference: status.key,
           properties: ASSIGNEE_LOCKED_STATUSES.includes(status.key) ? { [ASSIGN_LOCK_PROPERTY]: app.appAccountId } : {},
           layout: { x: index * 220, y: 0 }
@@ -692,7 +584,6 @@ export function workflowPayload(run, app) {
             const actions = [];
             if (transition.resolution) actions.push(RULES.resolution(resolutions[transition.resolution]));
             if (transition.stamp) actions.push(RULES.stampNow(fieldIdFor(run, transition.stamp)));
-            for (const key of transition.stampUser || []) actions.push(RULES.stampUser(fieldIdFor(run, key)));
             return {
               id: transition.id,
               name: transition.name,
@@ -788,62 +679,72 @@ export const formsRoute = (projectId) => `/forms/project/${enc(projectId)}/form`
 const FORMS_HEADERS = { 'X-ExperimentalApi': 'opt-in' };
 
 async function stepForm(run, ctx) {
-  const tpl = templateFor(run.inputs?.nameTag);
   const path = formsRoute(run.ids.projectId);
   const forms = listOf(await call(ctx, 'GET', path, undefined, 'Reading the space\'s forms', FORMS_HEADERS));
-  const found = forms.find((form) => sameName(form.name, tpl.CHECKLIST_FORM.name));
+  const found = forms.find((form) => sameName(form.name, CHECKLIST_FORM.name));
   if (found) {
     run.ids.formId = String(found.id);
     return true;
   }
-  const created = await call(ctx, 'POST', path, { design: tpl.CHECKLIST_FORM.design }, 'Adding the on-site checklist', FORMS_HEADERS);
+  const created = await call(ctx, 'POST', path, { design: CHECKLIST_FORM.design }, 'Adding the on-site checklist', FORMS_HEADERS);
   run.ids.formId = String(created.id || created.formTemplate?.id || '');
   await ctx.checkpoint(run);
   return true;
 }
 
 async function stepRequestType(run, ctx) {
-  const tpl = templateFor(run.inputs?.nameTag);
   const desk = run.ids.serviceDeskId;
   const path = `/rest/servicedeskapi/servicedesk/${enc(desk)}/requesttype`;
   const headers = { 'X-ExperimentalApi': 'opt-in' };
   if (!run.ids.requestTypeId) {
-    const listed = await ctx.jira('GET', `${path}?searchQuery=${enc(tpl.REQUEST_TYPE.name)}&includeHiddenRequestTypesInSearch=true&limit=50`, undefined, headers);
-    const found = listed.status < 400 ? listOf(listed.body).find((item) => sameName(item.name, tpl.REQUEST_TYPE.name)) : null;
+    const listed = await ctx.jira('GET', `${path}?searchQuery=${enc(REQUEST_TYPE.name)}&includeHiddenRequestTypesInSearch=true&limit=50`, undefined, headers);
+    const found = listed.status < 400 ? listOf(listed.body).find((item) => sameName(item.name, REQUEST_TYPE.name)) : null;
     if (found) {
       run.ids.requestTypeId = String(found.id);
     } else {
-      const created = await ctx.jira('POST', path, { issueTypeId: run.ids.issueTypeId, ...tpl.REQUEST_TYPE }, headers);
+      const created = await ctx.jira('POST', path, { issueTypeId: run.ids.issueTypeId, ...REQUEST_TYPE }, headers);
       if (created.status >= 400) {
         // The request type API is experimental: setup goes on, the admin adds it by hand.
-        run.warnings.push(`Add a "${tpl.REQUEST_TYPE.name}" request type (Jira said: ${jiraText(created.body) || created.status}).`);
+        run.warnings.push(`Add a "${REQUEST_TYPE.name}" request type (Jira said: ${jiraText(created.body) || created.status}).`);
         return true;
       }
       run.ids.requestTypeId = String(created.body.id);
     }
     await ctx.checkpoint(run);
   }
+  if (!run.warnings.includes(PORTAL_FORM_WARNING)) run.warnings.push(PORTAL_FORM_WARNING);
   return true;
 }
 
-async function stepPeople(run, ctx) {
+async function ensureRoleMembers(run, ctx, roleNames, accountIds, what) {
+  const users = [...new Set((accountIds || []).filter(Boolean))];
+  if (!users.length) return {};
   const pid = run.ids.projectId;
   const roles = await call(ctx, 'GET', `/rest/api/3/project/${enc(pid)}/role`, undefined, 'Reading the space\'s roles');
-  const url = Object.entries(roles || {}).find(([name]) => sameName(name, AGENT_ROLE))?.[1];
-  const roleId = url ? String(url).split('/').pop() : null;
-  if (!roleId) throw new StepError(`The space has no "${AGENT_ROLE}" role, so your people can't be made assignable.`);
-  const path = `/rest/api/3/project/${enc(pid)}/role/${enc(roleId)}`;
-  const role = await call(ctx, 'GET', path, undefined, 'Reading the team');
-  const have = new Set((role.actors || []).map((actor) => actor.actorUser?.accountId).filter(Boolean));
-  const missing = run.inputs.people.filter((accountId) => !have.has(accountId));
-  if (missing.length) await call(ctx, 'POST', path, { user: missing }, 'Adding your people to the team');
-  run.ids.agentRoleId = roleId;
+  const found = {};
+  for (const roleName of roleNames) {
+    const url = Object.entries(roles || {}).find(([name]) => sameName(name, roleName))?.[1];
+    const roleId = url ? String(url).split('/').pop() : null;
+    if (!roleId) continue;
+    const path = `/rest/api/3/project/${enc(pid)}/role/${enc(roleId)}`;
+    const role = await call(ctx, 'GET', path, undefined, 'Reading the team');
+    const have = new Set((role.actors || []).map((actor) => actor.actorUser?.accountId).filter(Boolean));
+    const missing = users.filter((accountId) => !have.has(accountId));
+    if (missing.length) await call(ctx, 'POST', path, { user: missing }, what);
+    found[roleName] = roleId;
+  }
+  return found;
+}
+
+async function stepPeople(run, ctx) {
+  const found = await ensureRoleMembers(run, ctx, [AGENT_ROLE], run.inputs.people, 'Adding your people to the team');
+  if (!found[AGENT_ROLE]) throw new StepError(`The space has no "${AGENT_ROLE}" role, so your people can't be made assignable.`);
+  run.ids.agentRoleId = found[AGENT_ROLE];
   return true;
 }
 
 /** This run's settings entry (src/spaces.js shape, plus country). */
-export function entryFromRun(run) {
-  const tpl = templateFor(run.inputs?.nameTag);
+export function entryFromRun(run, slaFields = []) {
   const { ids, inputs } = run;
   const field = (key) => ids.fields[key]?.id;
   const status = (key) => ids.statuses[key];
@@ -859,7 +760,7 @@ export function entryFromRun(run) {
     country: inputs.country,
     addressField: field('siteAddress'),
     urgencyField: null,
-    slaFields: [],
+    slaFields,
     visit: {
       stages: { [status('enRoute')]: 'start', [status('inProgress')]: 'end', [status('visitComplete')]: 'complete', [status('closed')]: 'close' },
       jobDoneStatuses: [status('visitComplete')],
@@ -871,7 +772,7 @@ export function entryFromRun(run) {
       fields: Object.fromEntries(visitFields.map((key) => [key, field(key)])),
       reachedOption: { id: ids.fields.feedbackCallOutcome?.options?.Reached, value: 'Reached' },
       auditFlagOptions: { lowEndAccuracy: 'Low GPS accuracy at End trip' },
-      checklistForm: tpl.CHECKLIST_FORM.name,
+      checklistForm: CHECKLIST_FORM.name,
       minSitePrecision: 'exact',
       regions: { field: field('visitRegion'), centres: [] },
       settings: {}
@@ -879,32 +780,39 @@ export function entryFromRun(run) {
   };
 }
 
+export async function discoverSlaFields(run, ctx) {
+  try {
+    const customSlaFields = await findSlaFields(ctx, run);
+    return TEMPLATE_SLAS.flatMap((sla) => {
+      const match = customSlaFields.find((field) => sameName(field.name, sla.name));
+      return match?.id ? [{ id: match.id, name: sla.name }] : [];
+    });
+  } catch (error) {
+    if (needsConsent(error) || error?.uncertain || error?.code === 'UPSTREAM_TIMEOUT') throw error;
+    return [];
+  }
+}
+
 async function stepSettings(run, ctx) {
   await ctx.saveSpace(entryFromRun(run), run.inputs.timeZone);
   return true;
 }
 
-// The space is ready only when every item reads back as working
-// (lib/setup-readiness.js). The list is kept on the run for the page.
+// The space is ready once every required item reads back as working
+// (lib/setup-readiness.js). Optional JSM UI items (portal, queues, SLAs)
+// are kept on the run for the Ready screen without blocking completion.
 async function stepReady(run, ctx) {
+  if (!run.progress?.fieldSchemeAssigned) {
+    await ensureFieldSchemeAssociations(run, ctx);
+    run.progress = { ...(run.progress || {}), fieldSchemeAssigned: true };
+  }
   run.readiness = await checkReadiness(run, ctx);
-  const failing = run.readiness.filter((item) => !item.ok);
+  const slaFields = await discoverSlaFields(run, ctx);
+  if (slaFields.length && typeof ctx.saveSpace === 'function') {
+    await ctx.saveSpace(entryFromRun(run, slaFields), run.inputs.timeZone);
+  }
+  const failing = run.readiness.filter((item) => !item.ok && !item.optional);
   if (failing.length) throw new StepError(`Not ready yet: ${failing.length} of ${run.readiness.length} checks need work.`);
-  return true;
-}
-
-// The two things Jira gives an app no way to do: the request type's portal
-// group and form, and the SLAs. The admin does them in Jira from the list on
-// the page; this step reads them back, and Check again repeats it.
-async function stepFinish(run, ctx) {
-  run.slaFields = null;
-  run.finish = await checkFinish(run, ctx);
-  // The SLA fields Jira has now go into the space's settings, so technicians,
-  // the manager page and Rovo see the SLAs. Null when a read failed: then
-  // what is saved stays as it is.
-  if (Array.isArray(run.slaFields)) await ctx.saveSlaFields(run.ids.projectId, run.slaFields);
-  const left = run.finish.filter((item) => !item.ok).length;
-  if (left) throw new StepError(`${left === 1 ? 'One thing is' : `${left} things are`} left to do in Jira.`);
   return true;
 }
 
@@ -919,26 +827,25 @@ const STEPS = {
   requestType: stepRequestType,
   people: stepPeople,
   settings: stepSettings,
-  ready: stepReady,
-  finish: stepFinish
+  ready: stepReady
 };
 
 /**
- * Run (part of) the next step. Returns the new run: the step added to
- * `done` when it finished, or `failed` with the reason. Never throws for a
- * Jira refusal or a lost answer; a consent request (NeedsAuthenticationError)
- * is passed on so Forge can ask for it.
+ * Run (part of) the next step (or re-run `ready` when `recheck` is true).
+ * Returns the new run: the step added to `done` when it finished, or `failed`
+ * with the reason. Never throws for a Jira refusal or a lost answer; a consent
+ * request (NeedsAuthenticationError) is passed on so Forge can ask for it.
  */
 /** @forge/api's NeedsAuthenticationError, recognised without importing Forge. */
 export const needsConsent = (error) => error?.name === 'NEEDS_AUTHENTICATION_ERR' || error?.name === 'NeedsAuthenticationError';
 
-export async function runSetupStep(run, ctx) {
-  const step = nextStep(run);
+export async function runSetupStep(run, ctx, { recheck = false } = {}) {
+  const step = recheck && isFinished(run) ? 'ready' : nextStep(run);
   if (!step) return run;
   const next = JSON.parse(JSON.stringify(run));
   next.failed = null;
   try {
-    if (await STEPS[step](next, ctx)) next.done.push(step);
+    if (await STEPS[step](next, ctx) && !next.done.includes(step)) next.done.push(step);
   } catch (error) {
     // Forge asks for the admin's consent ("Allow access"): the page must get
     // this error untouched. @forge/api names it NEEDS_AUTHENTICATION_ERR.
@@ -949,6 +856,7 @@ export async function runSetupStep(run, ctx) {
         ? 'Jira did not answer in time. Retry carries on and checks what was already made.'
         : `Something went wrong: ${error?.message || error}`;
     next.failed = { step, message };
+    if (recheck && step === 'ready') next.done = next.done.filter((item) => item !== 'ready');
   }
   return next;
 }

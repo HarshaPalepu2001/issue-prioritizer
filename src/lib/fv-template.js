@@ -26,7 +26,7 @@ export const FIELD_TYPES = {
 
 // Owned by people (they fill them in on the portal or a transition screen).
 const PEOPLE_FIELDS = [
-  { key: 'siteAddress', name: 'Site Address', type: 'paragraph', about: "The customer's address. Field Trip pins it on the map." },
+  { key: 'siteAddress', name: 'Site Address', type: 'paragraph', about: 'Full street address of the site the technician must visit, with landmark and PIN code.' },
   { key: 'visitType', name: 'Visit Type', type: 'select', options: ['Installation', 'Repair', 'Inspection', 'Preventive maintenance', 'Other'] },
   { key: 'visitRegion', name: 'Visit Region', type: 'select', options: ['All areas'] },
   { key: 'preferredVisitDate', name: 'Preferred Visit Date', type: 'date' },
@@ -270,8 +270,8 @@ export const WORK_TYPE = {
 
 export const REQUEST_TYPE = {
   name: 'Book a field visit',
-  description: 'Ask for a technician to visit a site.',
-  helpText: 'Give the full site address, with the building and PIN or postcode.'
+  description: 'Request a technician to visit your site.',
+  helpText: 'Give the full site address so the technician can navigate there.'
 };
 
 // ── Test names ───────────────────────────────────────────────────────────

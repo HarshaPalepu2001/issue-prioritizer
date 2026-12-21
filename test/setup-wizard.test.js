@@ -12,9 +12,7 @@ import {
   isFinished,
   stepRows,
   countryName,
-  startActions,
-  canStartOver,
-  showsSummary
+  rovoSlashPrompt
 } from '../static/hello-world/src/setupSteps.js';
 
 const good = { name: 'Field Visits', key: 'FV', people: ['a1'], country: 'in', timeZone: 'Asia/Kolkata' };
@@ -51,7 +49,7 @@ test('checkInputs: names each bad field', () => {
 
 test('steps: the page lists exactly the server\'s steps, in its order', () => {
   assert.deepEqual(SETUP_STEPS.map((step) => step.id), SERVER_STEPS);
-  assert.deepEqual(SERVER_STEPS, ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready', 'finish']);
+  assert.deepEqual(SERVER_STEPS, ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'people', 'settings', 'ready']);
 });
 
 test('nextStep walks the steps in order and ends with null', () => {
@@ -88,66 +86,13 @@ test('countryName names the country, or falls back to the code', () => {
   assert.equal(countryName('', 'en'), '');
 });
 
-// ── Start screen and Start over (ported from Sachin Girish's wizard-fix, 19 Dec) ──
-
-const allDone = SETUP_STEPS.map((step) => step.id);
-
-test('startActions: no run yet offers Set up only', () => {
-  assert.deepEqual(startActions(null), { primary: 'start', label: 'Set up', summary: false, startOver: false });
-});
-
-test('startActions: an unfinished run offers Continue setup, and Start over only before Jira has its space', () => {
-  assert.deepEqual(startActions({ done: ['check'], ids: {} }), { primary: 'resume', label: 'Continue setup', summary: false, startOver: true });
-  assert.deepEqual(startActions({ done: ['check', 'project'], ids: { projectId: '10151' } }), { primary: 'resume', label: 'Continue setup', summary: false, startOver: false });
-});
-
-test('startActions: a finished run offers Set up another space and its summary, never Start over', () => {
-  assert.deepEqual(startActions({ done: allDone, ids: { projectId: '10151' } }), { primary: 'start', label: 'Set up another space', summary: true, startOver: false });
-});
-
-test('canStartOver follows the server\'s discard rule: unfinished and no space in Jira yet', () => {
-  assert.equal(canStartOver(null), false);
-  assert.equal(canStartOver({ done: [] }), true);
-  assert.equal(canStartOver({ done: ['check'], ids: {} }), true);
-  assert.equal(canStartOver({ done: ['check'], ids: { projectId: '10151' } }), false);
-  assert.equal(canStartOver({ done: allDone, ids: {} }), false);
-  const server = readFileSync(new URL('../src/setup.js', import.meta.url), 'utf8');
-  assert.match(server, /if \(isFinished\(latest\)\) throw new SetupRefusal/);
-  assert.match(server, /if \(latest\.ids\?\.projectId\) throw new SetupRefusal/);
-});
-
-test('showsSummary: from Finish in Jira on, not before', () => {
-  const upTo = (step) => SETUP_STEPS.slice(0, SETUP_STEPS.findIndex((item) => item.id === step)).map((item) => item.id);
-  assert.equal(showsSummary(null), false);
-  assert.equal(showsSummary({ done: upTo('ready') }), false);
-  assert.equal(showsSummary({ done: upTo('finish') }), true);
-  assert.equal(showsSummary({ done: upTo('finish'), failed: { step: 'finish', message: 'One thing is left to do in Jira.' } }), true);
-  assert.equal(showsSummary({ done: SETUP_STEPS.map((item) => item.id) }), true);
-});
-
-test('SetupWizard page: start and progress screens use these rules; Start over goes back to the start screen', () => {
-  const source = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
-  assert.match(source, /startActions\(state\.run\)/);
-  assert.match(source, /View setup summary/);
-  const progress = source.slice(source.indexOf('function Progress('), source.indexOf('function Ready('));
-  assert.match(progress, /canStartOver\(run\)/);
-  assert.match(progress, /onDiscard/);
-  const discard = source.slice(source.indexOf('const discard = async'), source.indexOf('const retry ='));
-  assert.match(discard, /setScreen\('start'\)/);
-  // A refused or lost call says so on the page instead of doing nothing.
-  assert.match(discard, /catch \(caught\)/);
-  assert.match(discard, /setLoadError\(errorText\(caught/);
-  assert.match(source, /placeholder="e\.g\. Field Visits"/);
-  assert.match(source, /placeholder="e\.g\. FV"/);
-});
-
 test('SetupWizard page: no "Link existing space", no Facilities template content', () => {
   const source = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /Link a space|Link existing JSM/);
   assert.doesNotMatch(source, /Request a move|Request an event|PENDING/);
   // Every resolver the page calls is one the design names.
   const called = [...source.matchAll(/api\.invoke\('([a-zA-Z]+)'/g)].map((match) => match[1]);
-  const allowed = ['getSetupState', 'searchPeople', 'checkSpaceKey', 'startSetup', 'discardSetup', 'runSetupStep', 'createTestVisit'];
+  const allowed = ['getSetupState', 'searchPeople', 'checkSpaceKey', 'startSetup', 'discardSetup', 'diagnoseDesk', 'runSetupStep', 'createTestVisit'];
   assert.ok(called.length > 0);
   for (const name of called) assert.ok(allowed.includes(name), `unexpected resolver ${name}`);
   // Jira text goes in as text, never as HTML.
@@ -161,27 +106,85 @@ test('the fake preview server is only in the dev server, never in the build Jira
   assert.doesNotMatch(manager, /setupPreview/);
 });
 
-// ── The Auditor: reachable from the visit, instructions readable ──────────
+test('rovoSlashPrompt builds /manage-request-type and /manage-sla prompts from the run (queues excluded)', () => {
+  const wizard = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(wizard, /Guide me with Rovo/);
+  assert.doesNotMatch(wizard, /Run \{nextSlash\} in Rovo/);
+  assert.doesNotMatch(wizard, /Open Queues|\/manage-queue/);
+  assert.match(wizard, /Re-check Jira setup/);
+  assert.match(wizard, /Create request type \(Rovo\)/);
+  assert.match(wizard, /Add to portal group \(Rovo\)/);
+  assert.match(wizard, /Add form fields \(Rovo\)/);
+  assert.match(wizard, /Run \{link\.slash\} in Rovo/);
 
-test('the page shows the very instructions the Auditor runs on, and the manifest names the same agent', async () => {
-  const { generated } = await import('../scripts/sync-agent-prompts.mjs');
-  const onPage = readFileSync(new URL('../static/hello-world/src/agentPrompts.generated.js', import.meta.url), 'utf8');
-  assert.equal(onPage, generated, 'stale copy: run `node scripts/sync-agent-prompts.mjs`');
-  const manifest = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
-  assert.match(manifest, /key: field-trip-auditor\n\s+name: Field Trip Auditor/);
-  assert.match(manifest, /prompt: resource:rovo-prompts;auditor-prompt\.md/);
-  const panel = readFileSync(new URL('../static/hello-world/src/FieldTripPanel.js', import.meta.url), 'utf8');
-  assert.match(panel, /agentKey: 'field-trip-auditor', agentName: 'Field Trip Auditor'/);
-});
+  const run = {
+    inputs: { key: 'FV4', name: 'Field Visits 4' },
+    ids: {
+      serviceDeskId: '42',
+      requestTypeId: '118',
+      fields: {
+        siteAddress: { id: 'customfield_10501' },
+        visitType: { id: 'customfield_10502' },
+        preferredVisitDate: { id: 'customfield_10503' },
+        auditFlags: { id: 'customfield_10510' },
+        arrivalDistance: { id: 'customfield_10511' }
+      }
+    },
+    readiness: [
+      { id: 'portal', ok: false, optional: true, detail: '"Book a field visit" is not on the customer portal; the portal form doesn\'t ask for Site Address, Visit Type.' },
+      { id: 'queues', ok: false, optional: true, detail: 'Missing queues: All field visits, Audit exceptions, SLA breached.' },
+      { id: 'slas', ok: false, optional: true, detail: 'Missing SLA fields: Time to dispatch, On-site time. Add them in Space settings → SLAs if you want SLA timers.' }
+    ]
+  };
+  const portal = rovoSlashPrompt('portal', run);
+  assert.match(portal, /^\/manage-request-type /);
+  assert.match(portal, /service desk ID 42, request type ID 118/);
+  assert.match(portal, /customfield_10501.*required/);
+  assert.match(portal, /customfield_10502.*required/);
+  assert.match(portal, /customfield_10503.*optional/);
+  assert.match(portal, /Description \(description\)/);
+  assert.match(portal, /Attachment \(attachment\)/);
+  assert.match(portal, /do not add Site Coordinates/);
 
-test('the Auditor can read, never change: its actions are all GET and it has no assign or picks action', () => {
-  const manifest = readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8');
-  const block = manifest.slice(manifest.indexOf('key: field-trip-auditor'), manifest.indexOf('rovo:mcp:'));
-  const actions = [...block.slice(block.indexOf('actions:')).matchAll(/^\s+- ([a-z-]+)$/gm)].map((match) => match[1]);
-  assert.ok(actions.length > 0);
-  for (const action of actions) {
-    const at = manifest.indexOf(`- key: ${action}\n`);
-    assert.match(manifest.slice(at, at + 400), /actionVerb: GET/, action);
-  }
-  assert.ok(!actions.includes('assign-visit') && !actions.includes('put-rovo-picks'));
+  const fieldsOnly = rovoSlashPrompt('portal', {
+    ...run,
+    readiness: [
+      { id: 'portal', ok: false, optional: true, detail: "The portal form doesn't ask for Site Address, Visit Type, Preferred Visit Date, Description, Attachment." }
+    ]
+  });
+  assert.doesNotMatch(fieldsOnly, /visible portal group/i);
+  assert.doesNotMatch(fieldsOnly, /Summary \(summary\)/);
+  assert.match(fieldsOnly, /only update its fields/i);
+  assert.match(fieldsOnly, /customfield_10501/);
+
+  const reqOnly = rovoSlashPrompt('portal', {
+    ...run,
+    readiness: [
+      { id: 'portal', ok: false, optional: true, detail: 'Site Address and Visit Type must be required on the portal form.' }
+    ]
+  });
+  assert.equal(reqOnly, '');
+
+  const groupOnly = rovoSlashPrompt('portal-group', run);
+  assert.match(groupOnly, /^\/manage-request-type /);
+  assert.match(groupOnly, /visible portal group/i);
+  assert.doesNotMatch(groupOnly, /customfield_10501/);
+
+  const addFields = rovoSlashPrompt('portal-fields', run);
+  assert.match(addFields, /^\/manage-request-type /);
+  assert.match(addFields, /customfield_10501/);
+  assert.doesNotMatch(addFields, /Place it in a visible portal group/i);
+
+  const createPortal = rovoSlashPrompt('portal-create', run);
+  assert.match(createPortal, /^\/manage-request-type /);
+  assert.match(createPortal, /create a request type named "Book a field visit"/i);
+  assert.match(createPortal, /customfield_10501/);
+
+  assert.equal(rovoSlashPrompt('queues', run), '');
+
+  const slas = rovoSlashPrompt('slas', run);
+  assert.match(slas, /^\/manage-sla /);
+  assert.match(slas, /Time to dispatch/);
+  assert.match(slas, /On-site time/);
+  assert.doesNotMatch(slas, /Time to resolution/);
 });

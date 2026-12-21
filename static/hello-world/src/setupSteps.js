@@ -8,7 +8,7 @@
 
 export const SETUP_STEPS = [
   { id: 'check', label: 'Checking permissions and the key' },
-  { id: 'project', label: 'Creating the space and its Field Visit work type' },
+  { id: 'project', label: 'Creating the space' },
   { id: 'fields', label: 'Adding fields' },
   { id: 'statuses', label: 'Adding statuses' },
   { id: 'screens', label: 'Building screens' },
@@ -17,8 +17,7 @@ export const SETUP_STEPS = [
   { id: 'requestType', label: 'Adding the request type' },
   { id: 'people', label: 'Adding your people' },
   { id: 'settings', label: 'Saving Field Trip settings' },
-  { id: 'ready', label: 'Checking that everything works' },
-  { id: 'finish', label: 'Finishing in Jira' }
+  { id: 'ready', label: 'Checking that everything works' }
 ];
 
 export const KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/;
@@ -82,29 +81,6 @@ export function isFinished(run) {
 }
 
 /**
- * The summary screen (what was built, what is left to do in Jira, the test
- * visit) shows once every built part passed: at Finish in Jira, and after.
- */
-export function showsSummary(run) {
-  return isFinished(run) || nextStep(run) === 'finish';
-}
-
-/**
- * Start over drops a run. As the server's discardSetup: only an unfinished
- * run that Jira has no space for yet.
- */
-export function canStartOver(run) {
-  return Boolean(run) && !isFinished(run) && !run.ids?.projectId;
-}
-
-/** What the start screen offers for the site's latest run. */
-export function startActions(run) {
-  if (run && !isFinished(run)) return { primary: 'resume', label: 'Continue setup', summary: false, startOver: canStartOver(run) };
-  if (run) return { primary: 'start', label: 'Set up another space', summary: true, startOver: false };
-  return { primary: 'start', label: 'Set up', summary: false, startOver: false };
-}
-
-/**
  * One row per step for the progress screen: done, running (the step being
  * asked for now), failed (with Jira's text), or waiting.
  */
@@ -127,4 +103,89 @@ export function countryName(code, locale) {
   } catch {
     return code.toUpperCase();
   }
+}
+
+const sameName = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+
+const SLA_SPECS = [
+  { name: 'Time to dispatch', text: 'Start on Issue Created; Stop on statuses Assigned, Cancelled; Goal: 2h' },
+  { name: 'Time to start trip', text: 'Start on status Assigned; Stop on statuses En Route, Cancelled; Goal: 1h' },
+  { name: 'Time to arrive on site', text: 'Start on Issue Created; Stop on statuses In Progress, Cancelled; Goal: 8h' },
+  { name: 'Time to resolution', text: 'Start on Issue Created; Stop on statuses Visit Complete, Closed, Cancelled; Goal: 16h' },
+  { name: 'Time to collect feedback', text: 'Start on status Visit Complete; Stop on status Closed; Goal: 16h' },
+  { name: 'On-site time', text: 'Start on status In Progress; Stop on statuses Visit Complete, Cancelled; Goal: No target' }
+];
+
+function extractMissing(detail, prefix, suffix = '') {
+  if (!detail || !detail.startsWith(prefix)) return [];
+  const rest = suffix && detail.includes(suffix) ? detail.slice(prefix.length, detail.indexOf(suffix)) : detail.slice(prefix.length);
+  return rest.replace(/\.$/, '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Prompts for Jira's default Rovo Chat slash skills (/manage-request-type,
+ * /manage-sla) prefilled with this space's exact ids and SLA definitions.
+ */
+export function rovoSlashPrompt(id, run) {
+  const key = run?.inputs?.key || 'FV';
+  const name = run?.inputs?.name || 'Field Visits';
+  const fields = run?.ids?.fields || {};
+  const item = (run?.readiness || []).find((entry) => entry.id === id);
+
+  const target = run?.ids?.serviceDeskId && run?.ids?.requestTypeId
+    ? `service desk ID ${run.ids.serviceDeskId}, request type ID ${run.ids.requestTypeId} ("Book a field visit")`
+    : 'the existing request type "Book a field visit"';
+  const siteAddr = fields.siteAddress?.id || 'Site Address';
+  const visitType = fields.visitType?.id || 'Visit Type';
+  const prefDate = fields.preferredVisitDate?.id || 'Preferred Visit Date';
+  const groupStep = 'Place it in a visible portal group (such as General) so it appears on the customer portal.';
+  const fieldsStep = `Add ONLY these fields to its visible portal Request form (keep Summary; do not add Site Coordinates or Visit Region):
+- Site Address (${siteAddr}) — required
+- Visit Type (${visitType}) — required
+- Preferred Visit Date (${prefDate}) — optional
+- Description (description) — optional
+- Attachment (attachment) — optional`;
+
+  if (id === 'portal-create') {
+    const desk = run?.ids?.serviceDeskId;
+    const spacePart = desk ? `service desk ID ${desk} (project ${key}, ${name})` : `Jira Service Management project ${key} (${name})`;
+    return `/manage-request-type In ${spacePart}, create a request type named "Book a field visit" in a visible portal group (such as General), with description "Request a technician to visit your site.", and add ONLY these fields to its Request form (do not add Site Coordinates or Visit Region):
+- Site Address (${siteAddr}) — required
+- Visit Type (${visitType}) — required
+- Preferred Visit Date (${prefDate}) — optional
+- Description (description) — optional
+- Attachment (attachment) — optional`;
+  }
+
+  if (id === 'portal-group') {
+    return `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target}:\n${groupStep}`;
+  }
+
+  if (id === 'portal-fields') {
+    return `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target} (only update its Request form fields, do not change portal groups):\n${fieldsStep}`;
+  }
+
+  if (id === 'portal') {
+    const detail = item?.detail || '';
+    const needsGroup = !detail || /not on the customer portal/i.test(detail);
+    const needsFields = !detail || /portal form doesn't ask/i.test(detail);
+    if (!needsGroup && !needsFields) return '';
+    const parts = [];
+    if (needsGroup) parts.push(groupStep);
+    if (needsFields) parts.push(fieldsStep);
+    const header = needsGroup && needsFields
+      ? `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target} (emit both updates now without waiting):`
+      : needsGroup
+        ? `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target}:`
+        : `/manage-request-type In Jira Service Management project ${key} (${name}), update ${target} (it is already in a portal group — only update its fields):`;
+    return `${header}\n${parts.join('\n')}`;
+  }
+
+  if (id === 'slas') {
+    const missing = extractMissing(item?.detail, 'Missing SLA fields: ', '. Add them');
+    const list = missing.length ? SLA_SPECS.filter((s) => missing.some((m) => sameName(m, s.name))) : SLA_SPECS;
+    return `/manage-sla In Jira Service Management project ${key} (${name}), create these SLAs (no pause conditions):\n${list.map((s) => `- ${s.name}: ${s.text}`).join('\n')}`;
+  }
+
+  return '';
 }
