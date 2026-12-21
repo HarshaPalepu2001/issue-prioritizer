@@ -20,6 +20,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, rovo, router } from '@forge/bridge';
 import { Avatar } from './App';
+import QrCode from './QrCode';
 import { SETUP_STEPS, canStartOver, checkInputs, countryName, isFinished, keyFromName, nextStep, showsSummary, startActions, stepRows } from './setupSteps';
 import './SetupWizard.css';
 
@@ -801,18 +802,23 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
         <h3 id="sw-tech">Technician link</h3>
         <p className="sw-hint">Technicians open this on their phone and sign in with their Atlassian account.</p>
         {technicianUrl ? (
-          <div className="sw-url-row">
-            {/* A real link: tapping it opens the technician app in the browser (Harsha, 20 Dec). */}
-            <a
-              className="sw-url"
-              href={technicianUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(event) => { event.preventDefault(); nav.open(technicianUrl); }}
-            >
-              {technicianUrl}
-            </a>
-            <button type="button" className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+          <div className="sw-tech-wrap">
+            <div className="sw-tech-info">
+              <div className="sw-url-row">
+                {/* A real link: tapping it opens the technician app in the browser (Harsha, 20 Dec). */}
+                <a
+                  className="sw-url"
+                  href={technicianUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(event) => { event.preventDefault(); nav.open(technicianUrl); }}
+                >
+                  {technicianUrl}
+                </a>
+                <button type="button" className="btn" onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+              </div>
+            </div>
+            <QrCode url={technicianUrl} size={116} label="Scan QR code to open the technician link" />
           </div>
         ) : (
           <p className="sw-hint">Not available yet. Refresh this page in a moment.</p>
@@ -871,6 +877,9 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
   // Ask for one step at a time until the run is finished or a step fails.
   const drive = useCallback(async (start) => {
     let current = start;
+    // Making the space can outlast one call though Jira finished it: wait
+    // briefly and ask once more before showing Retry (Sachin Girish, 21 Dec).
+    let autoRetriedProject = false;
     setRunning(true);
     try {
       while (alive.current && nextStep(current) && !(current.failed && current.failed.step === nextStep(current))) {
@@ -880,10 +889,23 @@ export default function SetupWizard({ api = BRIDGE_API, nav = BRIDGE_NAV, onClos
           if (step === 'ready') payload.rovoEnabled = await rovoOn(api);
           const result = await api.invoke('runSetupStep', payload);
           if (!result || !result.runId) throw new Error(result?.message || 'Setup did not answer.');
+          if (result.failed?.step === 'project' && /did not answer in time/i.test(result.failed.message || '') && !autoRetriedProject) {
+            autoRetriedProject = true;
+            current = { ...result, failed: null };
+            if (alive.current) setRun(current);
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            continue;
+          }
           current = result;
           // Another tab is running this step: wait, then ask again.
           if (result.busy) await new Promise((resolve) => setTimeout(resolve, 3000));
         } catch (caught) {
+          if (step === 'project' && !autoRetriedProject) {
+            autoRetriedProject = true;
+            if (alive.current) setRun({ ...current, failed: null });
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            continue;
+          }
           // The step may have finished in Jira even though the answer was lost;
           // Retry asks the server, which records rather than repeats it.
           current = { ...current, failed: { step, message: errorText(caught, 'Setup did not answer.') } };

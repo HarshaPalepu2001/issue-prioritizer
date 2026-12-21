@@ -1604,3 +1604,34 @@ test('screens: a long screen stops cleanly when time runs low and the next call 
     }
   }
 });
+
+// Sachin Girish, 21 Dec (f356b86): making a service space can take 10–18 s.
+test('project step: the create gets a 20 s timeout, and a slow create carries on in the next call without failing', async () => {
+  const fake = fakeJira();
+  const policies = [];
+  let left = 20000;
+  const { ctx } = context(fake, { timeLeft: () => left });
+  const rawJira = ctx.jira;
+  ctx.jira = async (method, path, body, headers, policy) => {
+    if (method === 'POST' && path === '/rest/api/3/project') policies.push(policy);
+    const out = await rawJira(method, path, body, headers, policy);
+    if (method === 'POST' && path === '/rest/api/3/project') left = 2000;
+    return out;
+  };
+  let run = await runSetupStep(fresh(), ctx);
+  while (nextStep(run) !== 'project') run = await runSetupStep(run, ctx);
+  run = await runSetupStep(run, ctx); // makes the space, then stops: too little time left
+  assert.deepEqual(policies, [{ timeoutMs: 20000, totalTimeoutMs: 20000 }]);
+  assert.equal(run.failed, null);
+  assert.equal(nextStep(run), 'project');
+  assert.equal(run.ids.projectId, '10100');
+  assert.equal(run.ids.issueTypeId, undefined, 'nothing more in the slow call');
+  assert.equal(run.ids.serviceDeskId, undefined);
+
+  left = 20000;
+  run = await runSetupStep(run, ctx); // work type and service desk
+  assert.equal(run.failed, null);
+  assert.notEqual(nextStep(run), 'project');
+  assert.equal(run.ids.serviceDeskId, '7');
+  assert.equal(policies.length, 1, 'the space is made once');
+});

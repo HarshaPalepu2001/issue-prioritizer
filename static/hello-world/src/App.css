@@ -109,6 +109,12 @@
 .url { font-size: 13px; background: var(--surface-sunken); border: 1px solid var(--border); padding: 8px 10px; border-radius: 3px; overflow-wrap: anywhere; }
 .actions { display: flex; gap: 8px; margin: 12px 0; }
 .panel code { font-size: 12px; overflow-wrap: anywhere; }
+.tech-row { display: flex; align-items: flex-start; gap: 16px; }
+.tech-main { flex: 1; min-width: 0; }
+.qr-box { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); flex: none; }
+.qr-svg { display: block; }
+.qr-caption { font-size: 11px; line-height: 14px; color: var(--text-subtlest); }
+@media (max-width: 640px) { .tech-row { flex-direction: column; } }
 
 /* Loading */
 .skeleton { display: grid; gap: 12px; margin-top: 32px; }

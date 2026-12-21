@@ -95,6 +95,10 @@ select.sw-input { cursor: pointer; }
 .sw-url-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .sw-url { flex: 1; min-width: 0; padding: 7px 8px; border-radius: 3px; background: var(--surface-sunken); font-size: 12px;
           overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sw-tech-wrap { display: flex; align-items: flex-start; gap: 16px; margin-top: 8px; }
+.sw-tech-info { flex: 1; min-width: 0; }
+.sw-tech-info .sw-url-row { margin-top: 0; }
+@media (max-width: 560px) { .sw-tech-wrap { flex-direction: column; } }
 .sw-test label { display: block; }
 
 /* Settings file (Start screen): collapsed until opened. */

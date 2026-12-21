@@ -106,8 +106,8 @@ export function jiraText(body) {
   return parts.filter((part) => typeof part === 'string' && part.trim()).map((part) => part.trim()).join(' ');
 }
 
-async function call(ctx, method, path, body, what, headers) {
-  const response = await ctx.jira(method, path, body, headers);
+async function call(ctx, method, path, body, what, headers, policy) {
+  const response = await ctx.jira(method, path, body, headers, policy);
   if (response.status >= 400) {
     const reason = jiraText(response.body);
     throw new StepError(`${what}: ${reason || `Jira answered ${response.status}.`}`);
@@ -344,6 +344,9 @@ async function stepProject(run, ctx) {
       }
       run.ids.projectId = String(existing.body.id);
     } else if (existing.status === 404) {
+      // Jira Cloud often takes 10–18 s to make a service space; give this one
+      // POST most of the 22 s request budget instead of the 10 s default
+      // (Sachin Girish, 21 Dec, f356b86).
       const created = await call(ctx, 'POST', '/rest/api/3/project', {
         key,
         name,
@@ -352,7 +355,7 @@ async function stepProject(run, ctx) {
         projectTemplateKey: PROJECT_TEMPLATE,
         assigneeType: 'UNASSIGNED',
         description: described(run, 'Field visits run with Field Trip.')
-      }, 'Creating the space');
+      }, 'Creating the space', undefined, { timeoutMs: 20000, totalTimeoutMs: 20000 });
       run.ids.projectId = String(created.id);
     } else {
       throw new StepError(`Looking up the space: ${jiraText(existing.body) || `Jira answered ${existing.status}.`}`);
@@ -360,9 +363,14 @@ async function stepProject(run, ctx) {
     await ctx.checkpoint(run);
   }
 
-  if (!run.ids.issueTypeId) await ensureVisitWorkType(run, ctx);
+  // A slow create can use up the step: what is left carries on in the next call.
+  if (!run.ids.issueTypeId) {
+    if (!enough(ctx)) return false;
+    await ensureVisitWorkType(run, ctx);
+  }
 
   if (!run.ids.serviceDeskId) {
+    if (!enough(ctx)) return false;
     for (let start = 0; start < 5000; start += 50) {
       const page = await call(ctx, 'GET', `/rest/servicedeskapi/servicedesk?start=${start}&limit=50`, undefined, 'Finding the service space');
       const desk = listOf(page).find((item) => String(item.projectId) === run.ids.projectId);
