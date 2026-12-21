@@ -247,11 +247,11 @@ export const TEMPLATE_SLAS = [
 // put it in a portal group: Set up asks for these fields on a Jira form (the
 // portalForm step, below), and Finish has the admin (or Rovo) do the group.
 export const PORTAL_GROUP = 'General';
-// mustAdd: the Rovo message tells Rovo never to skip this field. Site Address
-// is where the customer's location comes from (Harsha, 20 Dec: "we should make
-// sure rovo will definitely put that field on the request type").
+// The Rovo message asks for every one of these on the form, none skipped
+// (Harsha, 21 Dec: "fields should be there at any cost"); Site Address above all,
+// as the customer's location comes from it (20 Dec).
 export const PORTAL_FORM = [
-  { key: 'siteAddress', name: 'Site Address', required: true, mustAdd: true },
+  { key: 'siteAddress', name: 'Site Address', required: true },
   { key: 'visitType', name: 'Visit Type', required: true },
   { key: 'preferredVisitDate', name: 'Preferred Visit Date', required: false },
   { id: 'description', name: 'Description', required: false },

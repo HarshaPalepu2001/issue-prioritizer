@@ -17,7 +17,8 @@
 // (the newest visit with its fields) or 2 (no visit yet: also the site's
 // field list): 6–7 reads; Re-check repeats them.
 //
-// The SLA check (Harsha, 20 Dec): Done when the space's six SLAs exist, read
+// The SLA check (Harsha, 20 Dec): Done when the space's six SLAs exist, named
+// with the space key in front (21 Dec), read
 // off a visit of the space, or, before there is one, off the site's field
 // list. Conditions and goals are not checked; the Rovo /manage-sla message
 // carries them.
@@ -204,10 +205,10 @@ const hours = (millis) => `${millis / 3600000} h`;
 const statusName = (key, tpl) => (key === 'created' ? 'Issue created' : tpl.TEMPLATE_STATUSES.find((status) => status.key === key)?.name || key);
 const joined = (keys, tpl) => keys.map((key) => statusName(key, tpl)).join(' or ');
 
-/** The SLA's line in the list the admin copies into Jira's SLA settings. */
-export function slaLine(sla, tpl = templateFor()) {
+/** The SLA's line in the list the admin copies into Jira's SLA settings, under its name in Jira. */
+export function slaLine(sla, tpl = templateFor(), name = sla.name) {
   const goal = sla.goalHours === null ? 'no goal' : `goal ${hours(sla.goalHours * 3600000)} on the ${SLA_CALENDAR}`;
-  return `${sla.name}: starts at ${joined(sla.start, tpl)}; stops at ${joined(sla.stop, tpl)}; never pauses; ${goal}.`;
+  return `${name}: starts at ${joined(sla.start, tpl)}; stops at ${joined(sla.stop, tpl)}; never pauses; ${goal}.`;
 }
 
 /**
@@ -217,7 +218,15 @@ export function slaLine(sla, tpl = templateFor()) {
  * template and this run's ids, never typed out a second time. The page opens Rovo chat
  * with it, or shows it to copy; the check above says whether Rovo got it right.
  */
-const rovoAsk = (skill, run, task) => ({ skill, prompt: `${skill} In the Jira Service Management space ${run.inputs.key} (${run.inputs.name}), ${task}` });
+// An SLA's name in Jira starts with the space key, "CT Time to dispatch" (Harsha,
+// 21 Dec: "Sla we are not creating with space key..? let's do it like that").
+// Space keys are unique on a site, so the site's field list (the check before
+// there is a visit) finds this space's six and no other space's; Jira's own
+// "Time to resolution" in a new space is not taken for ours. A test run's tag is
+// the key, and its names already carry it.
+const slaNameIn = (run, sla) => (run.inputs.nameTag === run.inputs.key ? sla.name : `${run.inputs.key} ${sla.name}`);
+
+const rovoAsk = (skill, run, task, where = '') => ({ skill, prompt: `${skill} In the Jira Service Management space ${run.inputs.key} (${run.inputs.name}${where}), ${task}` });
 
 // Rovo's skills change what they can and say what they could not, instead of
 // refusing the whole job when one part is beyond them (19 Dec: /manage-request-type
@@ -231,43 +240,67 @@ const ROVO_PARTIAL = 'If you cannot do part of this, do the rest and then tell m
 const portalFormPrompt = (run, fields) => fields.map((field) =>
   `${field.name} (field ID ${field.id || fieldIdFor(run, field.key)})`).join(', ');
 
-// The fields Rovo must never skip, by name and this space's field ID. "Required"
-// is not asked: Rovo cannot set it (Harsha, 20 Dec: "since it cannot bring up
-// that * mark we said let's trade off").
-const mustAddPrompt = (run, fields) => fields.filter((field) => field.mustAdd).map((field) =>
-  `${field.name} must be on the form; never skip it.`).join(' ');
+// Every listed field must reach the form; order and the * mark are traded off
+// (Harsha, 21 Dec: "all suggested fields are put in the request no matter the
+// order, the * mark but fields should be there at any cost").
+const EVERY_FIELD = 'Every field in this list must end up on the form, even if you cannot do anything else: ' +
+  'their order and the required mark (*) do not matter, but do not leave any field out. ' +
+  'Add each field by its name; the field ID picks the right one if more than one field has that name.';
+
+// All the missing SLAs in one request, one after another (Harsha, 21 Dec: "I want
+// rovo to create all 6 slas in one go with space key in the beginning").
+const allSlas = (key) => 'Create them one after another and do not stop after the first: when one is created, go straight on to the next until every SLA in the list exists. ' +
+  `Each name starts with the space key, ${key}, exactly as written. Each SLA has no pause conditions and uses the ${SLA_CALENDAR}. ` +
+  `If an SLA with the same name, or the same name without "${key} " in front, already exists, change it to match instead of adding another. ${ROVO_PARTIAL}`;
 
 const FINISH_GUIDES = {
-  // `found.unasked`: the PORTAL_FORM fields neither the request type nor a form
-  // on its portal asks for, as the check read them (Set up's booking form
-  // normally asks for all of them, 20 Dec); unset when the check could not read
-  // them. Only those go to Rovo, so nothing is asked twice on the portal.
+  // What the check found shapes the message (Harsha, 21 Dec): only the steps
+  // still needed, the service desk and portal group by their ids, and one step
+  // left said directly. `found.unasked`: the PORTAL_FORM fields neither the
+  // request type nor a form on its portal asks for (Set up's booking form
+  // normally asks for all of them, 20 Dec). `found.needsGroup` false: the request
+  // type is in the group already. Both unset when the check could not read them:
+  // then the step is asked for.
   portal: (run, found) => {
+    const tpl = tplOf(run);
+    const typeId = run.ids.requestTypeId;
+    const typeRef = `the request type "${tpl.REQUEST_TYPE.name}"${typeId ? ` (request type ID ${typeId})` : ''}`;
+    const group = `the "${PORTAL_GROUP}" portal group${found.groupId ? ` (portal group ID ${found.groupId})` : ''} so it appears on the customer portal.`;
     const unasked = found.unasked || [];
-    const steps = [`Add it to the "${PORTAL_GROUP}" portal group so it appears on the customer portal.`];
-    if (unasked.length) steps.push(`Add these fields to its portal request form, after Summary: ${portalFormPrompt(run, unasked)}. ${mustAddPrompt(run, unasked)}`.trim());
+    const fields = `${portalFormPrompt(run, unasked)}. ${EVERY_FIELD}`;
+    const steps = [];
+    if (found.needsGroup !== false) steps.push({ step: `Add it to ${group}`, alone: `add ${typeRef} to ${group}` });
+    if (unasked.length) steps.push({ step: `Add every one of these fields to its portal request form: ${fields}`, alone: `add every one of these fields to the portal request form of ${typeRef}: ${fields}` });
+    if (!steps.length) steps.push({ step: `Add it to ${group}`, alone: `add ${typeRef} to ${group}` });
+    // Numbered steps, as Sachin Girish's message (Harsha, 20 Dec: "we will
+    // make it 2 steps as sachin did"); editing names the request type's id, so
+    // Rovo changes this one even if another has the same name (Sachin's 17 Dec idea).
+    const numbered = (lead) => `${lead}:\n${steps.map(({ step }, index) => `${index + 1}. ${step}`).join('\n')}`;
+    const task = !typeId
+      ? numbered(`create the request type "${tpl.REQUEST_TYPE.name}" for the ${tpl.WORK_TYPE.name} work type`)
+      : steps.length === 1 ? steps[0].alone : numbered(`update ${typeRef}`);
+    const desk = run.ids.serviceDeskId ? `, service desk ID ${run.ids.serviceDeskId}` : '';
     return {
       link: { label: 'Open request types', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/request-types` },
-      // Numbered steps, as Sachin Girish's message (Harsha, 20 Dec: "we will
-      // make it 2 steps as sachin did"): 1. the portal group, 2. the fields
-      // still unasked. Editing names the request type's id too, so Rovo changes
-      // this one even if another request type has the same name (Sachin's 17 Dec idea).
-      rovo: rovoAsk('/manage-request-type', run,
-        `${run.ids.requestTypeId
-          ? `update the existing request type "${tplOf(run).REQUEST_TYPE.name}" (request type ID ${run.ids.requestTypeId})`
-          : `create the request type "${tplOf(run).REQUEST_TYPE.name}" for the ${tplOf(run).WORK_TYPE.name} work type`}:\n` +
-        (steps.length > 1 ? steps.map((step, index) => `${index + 1}. ${step}`) : steps).join('\n') + '\n' +
-        (unasked.length ? 'Add each field by its name; the field ID picks the right one if more than one field has that name. ' : '') +
-        `${ROVO_PARTIAL} Do not delete anything.`)
+      rovo: rovoAsk('/manage-request-type', run, `${task}\n${ROVO_PARTIAL} Do not delete anything.`, desk)
     };
   },
-  slas: (run) => ({
-    link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/sla` },
-    rovo: rovoAsk('/manage-sla', run,
-      `add one SLA for each line below, with no pause conditions and the ${SLA_CALENDAR}. ` +
-      `If one with the same name already exists, change it instead of adding another. ${ROVO_PARTIAL}\n` +
-      tplOf(run).TEMPLATE_SLAS.map((sla) => `- ${slaLine(sla, tplOf(run))}`).join('\n'))
-  })
+  // `found.missing`: the template SLAs this space does not have yet, as the
+  // check read them; unset when it could not read, then all of them. Only those
+  // go to Rovo, so each Re-check moves on to what is left. An SLA found twice is
+  // not Rovo's to create: with nothing to create there is no message.
+  slas: (run, found) => {
+    const tpl = tplOf(run);
+    const wanted = found.missing || tpl.TEMPLATE_SLAS;
+    const count = wanted.length === 1 ? 'the SLA listed below.' : `all ${wanted.length} SLAs listed below, in this one request.`;
+    return {
+      link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/sla` },
+      rovo: wanted.length
+        ? rovoAsk('/manage-sla', run, `create ${count} ${allSlas(run.inputs.key)}\n` +
+          wanted.map((sla) => `- ${slaLine(sla, tpl, slaNameIn(run, sla))}`).join('\n'))
+        : null
+    };
+  }
 };
 
 // The forms on the request type's portal read for the check; more is not a
@@ -297,7 +330,9 @@ const FINISH_CHECKS = {
     const problems = [];
     const inGroups = (requestType?.groupIds || []).map(String);
     const general = listOf(groups).find((group) => sameName(group.name, PORTAL_GROUP));
-    if (general ? !inGroups.includes(String(general.id)) : !inGroups.length) {
+    found.groupId = general?.id;
+    found.needsGroup = general ? !inGroups.includes(String(general.id)) : !inGroups.length;
+    if (found.needsGroup) {
       problems.push(general ? `isn't in the ${PORTAL_GROUP} portal group` : "isn't on the customer portal");
     }
     // Each field must be on the form, by this space's own field id. Order and
@@ -317,7 +352,7 @@ const FINISH_CHECKS = {
     if (problems.length) throw new NotReady(`"${requestType?.name || tplOf(run).REQUEST_TYPE.name}" ${problems.join(' and ')}.`);
   },
 
-  async slas(run, ctx) {
+  async slas(run, ctx, found) {
     // Done when this space's six SLAs exist (Harsha, 20 Dec: "every time you
     // click on retry then it should check whether sla is created or not, we
     // need to check whether 6 slas are there or not, if they mark that as
@@ -344,20 +379,21 @@ const FINISH_CHECKS = {
         .filter((field) => field?.schema?.custom === SLA_FIELD_TYPE)
         .map((field) => ({ fieldId: field.id, name: field.name }));
 
-    const missing = [];
+    found.missing = [];
     const twice = [];
-    const found = [];
+    const present = [];
     for (const sla of tpl.TEMPLATE_SLAS) {
-      const named = slas.filter((item) => sameName(item.name, sla.name));
-      if (!named.length) missing.push(sla.name);
-      else if (named.length > 1) twice.push(`${sla.name} (${named.length} SLAs ${visit?.key ? 'in the space' : 'on the site'} have this name)`);
-      else found.push({ sla, item: named[0] });
+      const name = slaNameIn(run, sla);
+      const named = slas.filter((item) => sameName(item.name, name));
+      if (!named.length) found.missing.push(sla);
+      else if (named.length > 1) twice.push(`${name} (${named.length} SLAs ${visit?.key ? 'in the space' : 'on the site'} have this name)`);
+      else present.push({ sla, item: named[0] });
     }
 
     // The ids the app shows technicians, the manager page and Rovo. As on
     // mgtechdemo's FV, only SLAs with a goal, in the template's order.
-    run.slaFields = found.filter(({ sla }) => sla.goalHours !== null).map(({ sla, item }) => ({ id: item.fieldId, name: sla.name }));
-    const problems = [...missing.map((name) => `${name} (missing)`), ...twice];
+    run.slaFields = present.filter(({ sla }) => sla.goalHours !== null).map(({ sla, item }) => ({ id: item.fieldId, name: sla.name }));
+    const problems = [...found.missing.map((sla) => `${slaNameIn(run, sla)} (missing)`), ...twice];
     if (!problems.length) return;
     const settle = twice.length && !visit?.key ? ' Create a test visit, then Re-check: the visit shows which are this space\'s.' : '';
     throw new NotReady(`SLAs not as Field Trip needs: ${problems.join(', ')}.${settle}`);
