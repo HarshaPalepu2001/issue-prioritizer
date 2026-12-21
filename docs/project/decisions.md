@@ -4,6 +4,24 @@ Everything Harsha (the product owner) has decided across the Claude Code session
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 21 December 2026 — Rovo messages: all missing SLAs in one go; every portal field at any cost
+
+- Harsha: "I want rovo to create all 6 slas in one go with space key in the beginning and also for the request type I want it to make sure all suggested fields are put in the request no matter the order, the * mark but fields should be there at any cost". Also asked: the SLA message lists only the missing SLAs, without "add one SLA", and tells Rovo to create every listed SLA one by one without stopping after the first; the request type message gives the service desk ID and the portal group ID, has the group step only when it is needed, and says the step directly when only one is left.
+- Rule, `/manage-sla`: "create all N SLAs listed below, in this one request. Create them one after another and do not stop after the first …". The list holds only the SLAs the check found missing (all six when it could not read). Names keep the space key. Re-check after a partial run asks only for what is left. SLAs that exist but whose name appears twice are not sent to Rovo; with nothing to create there is no Rovo button, only Open SLAs.
+- Rule, `/manage-request-type`: the space is named with its service desk ID; the group step names the General group's ID and appears only when the request type is not in it; the fields step appears only for fields still not asked anywhere on the portal and says: "Every field in this list must end up on the form, even if you cannot do anything else: their order and the required mark (*) do not matter, but do not leave any field out." One step left is one direct sentence; two steps stay numbered (Sachin's shape). "After Summary" and the Site-Address-only "never skip it" line are gone: every field now gets that rule (`mustAdd` removed from the template).
+
+## 21 December 2026 — Every SLA Set up asks for is named with the space key
+
+- Harsha, looking at CT's SLA page on kb5k (six SLAs named "Time to dispatch" … "On-site time", 0 goals each): "Sla we are not creating with space key..? let's do it like that only no like that there is nothing matching".
+- Why: with no visit yet, the SLA check reads the site's field list by name. On kb5k several spaces have the same six names, so the check could not tell which belonged to CT. A new space's own Jira "Time to resolution" was also taken for ours.
+- Rule: the Finish step's `/manage-sla` message and the check use "<KEY> <SLA name>" ("CT Time to dispatch"). Space keys are unique on a site, so a name now means one space. The message asks Rovo to change an existing SLA with the same name, or the same name without the key, instead of adding another (CT's old names, Jira's own Time to resolution). An SLA without the key no longer counts, on a visit or on the site list. A test run's tag is the key, so its names stay "NFV Time to dispatch" (no double key). What the app saves for technicians and the manager page keeps the template's name ("Time to dispatch").
+- Superseded the same day: all missing SLAs in one message (entry above); one SLA per message was not chosen.
+
+## 21 December 2026 — Cancelling a visit stays Jira's own, for anyone Jira allows
+
+- Harsha: "cancelling a trip can be done by anyone right, let's leave it like that". Cancel visit (TT transition 61) has no Field Trip check; Jira's permissions decide who may run it.
+- What it does to an open trip, checked in code: while the phone is sharing, the next location upload closes the trip ("issue-changed") and the technician is free. A trip whose sharing was interrupted is not closed: resume is refused and the page has no release, so Start trip stays refused. Left as is by this decision.
+
 ## 21 December 2026 — The pin is fixed from Start trip on, exact or approximate
 
 - Harsha, after TT-5's pin was changed mid-trip: "after start trip no more change even though the location is exact or approximate. We don't mind if its exact location that means no messaging - and the end trip rule applies. if the location is not exact (appropriate) then we don't apply end trip rule that's it".
