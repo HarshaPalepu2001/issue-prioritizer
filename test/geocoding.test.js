@@ -86,6 +86,24 @@ test('a match with no PIN code is used when nothing better is found', () => {
   assert.equal(chooseLocation(null, puducherry).source, 'geoapify');
 });
 
+test('nothing to check the town against: the match is used, but only as an approximate pin (Harsha, 21 Dec)', () => {
+  // TT-5 "Britannia": no PIN code, and both maps find a building of that
+  // name in the same place. Britannia has sites all over India, so nothing
+  // shows this is the customer's: never exact.
+  const britannia = { latitude: 12.958811, longitude: 77.650888, postcode: '560017', precision: 'exact', name: 'Britannia' };
+  const chosen = chooseLocation(null, britannia, [{ ...britannia, latitude: 12.95885 }]);
+  assert.equal(chosen.status, 'geocoded');
+  assert.equal(chosen.latitude, britannia.latitude, 'the point is kept, as the best guess');
+  assert.equal(chosen.precision, 'uncertain');
+  for (const precision of ['exact', 'street', 'area', undefined]) {
+    assert.equal(chooseLocation(null, { ...britannia, precision }).precision, 'uncertain', `no PIN code, map said ${precision}`);
+  }
+  // The address has a PIN code but the map's match has none: no check either.
+  assert.equal(chooseLocation('560008', { ...olaIndiranagar, postcode: null, precision: 'exact' }).precision, 'uncertain');
+  // A match confirmed in the PIN code keeps its own precision.
+  assert.equal(chooseLocation('560008', { ...olaIndiranagar, precision: 'exact' }).precision, 'exact');
+});
+
 test('no match anywhere is not found', () => {
   assert.deepEqual(chooseLocation('560008', null, []), { status: 'no_match' });
 });

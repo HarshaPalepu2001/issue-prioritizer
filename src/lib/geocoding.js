@@ -15,6 +15,7 @@
 //   exact   the building, venue or house address itself
 //   street  somewhere on the right street
 //   area    the locality, PIN code or city only
+// and 'uncertain' for a best guess nothing confirms (rules 0 and 2).
 // The chosen point is used for every distance, the dispatcher's map and the
 // technician's Navigate button, so the more exact the better.
 //
@@ -22,7 +23,10 @@
 //   1. Matches in the address's PIN code → the most precise one (Geoapify
 //      first when equally precise).
 //   2. Otherwise, a match that does not contradict the PIN code (the address
-//      has no PIN code, or the match has none) → Geoapify's first.
+//      has no PIN code, or the match has none) → Geoapify's first, as
+//      precision 'uncertain' whatever the map said: nothing shows it is in
+//      the right town, so it is an approximate pin at best (Harsha, 21 Dec;
+//      TT-5 "Britannia" was taken as an exact building).
 // Only one Ola result is considered: its highest-ranked one in the PIN code. A "building" match is only exact if
 // its house number is one the customer wrote (checkHouseNumber) and it is
 // not a landmark the customer is merely near (checkLandmark).
@@ -284,11 +288,14 @@ export function chooseLocation(pinCode, geoapify, olaMatches = []) {
   const confirmed = mostPrecise(candidates.filter((candidate) => pinStatus(pinCode, candidate) === 'match'));
   if (confirmed) return { status: 'geocoded', ...confirmed };
 
-  // Nothing proves these are in the right town, so precision does not
-  // reorder them: Geoapify first, as before.
+  // Nothing proves these are in the right town (no PIN code on the address
+  // or on the match), so precision does not reorder them: Geoapify first,
+  // as before. And the point is never more than a best guess: "Britannia"
+  // alone found a Britannia building, but there are many (Harsha, 21 Dec:
+  // no PIN code → an approximate pin at best).
   const notContradicted = candidates.find((candidate) => pinStatus(pinCode, candidate) === 'unknown');
   if (notContradicted) {
-    return { status: 'geocoded', ...notContradicted, precision: notContradicted.precision || 'area' };
+    return { status: 'geocoded', ...notContradicted, precision: 'uncertain' };
   }
 
   if (candidates.length > 0) {

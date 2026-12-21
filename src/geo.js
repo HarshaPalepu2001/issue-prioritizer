@@ -51,8 +51,10 @@ export const WAITING = 'Waiting for geocoding';
 // 8: when the two maps' buildings in the right PIN code disagree, the result
 // keeps Geoapify's as a best guess (guessLatitude/Longitude), used as an
 // approximate Site Coordinates pin (Harsha, 21 Dec). A match only in another
-// PIN code keeps no point.
-const GEOCODER_VERSION = 8;
+// PIN code keeps no point. 9: a match nothing checks against a PIN code
+// (none on the address or on the match) is precision 'uncertain', an
+// approximate pin, never exact (Harsha, 21 Dec).
+const GEOCODER_VERSION = 9;
 
 /** Ask Geoapify for an address. Returns its best match (parseGeoapifyResult) or null. */
 async function geocodeWithGeoapify(address) {
