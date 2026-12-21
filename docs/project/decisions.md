@@ -4,6 +4,262 @@ Everything Harsha (the product owner) has decided across the Claude Code session
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 21 December 2026 — The pin is fixed from Start trip on, exact or approximate
+
+- Harsha, after TT-5's pin was changed mid-trip: "after start trip no more change even though the location is exact or approximate. We don't mind if its exact location that means no messaging - and the end trip rule applies. if the location is not exact (appropriate) then we don't apply end trip rule that's it".
+- Rule: from Start trip on, Site Coordinates is put back to its value at Start trip if anyone changes it, as Site Address already is (one write, both fields together). Exact pin: no message, End trip within 50 m. Approximate pin: "Approximate pin" stays shown, End trip has no distance check. Before Start trip the pin can still be fixed by hand (the edit screen).
+- So Travel Distance needs no recalculation at End trip: the pin cannot change during a trip. Supersedes "From Start trip on, the app does not put a hand-typed pin back" in the entry below.
+
+## 21 December 2026 — Site Coordinates can be edited by hand on the visit
+
+- Found on TT-5: the fix hint ("type the exact \"lat, lng\" in Site Coordinates") could not be followed: the field was not on the TT edit screen. Harsha: "Add it and set pin". TT Site Coordinates was added to TT's edit screen, and TT-5's pin set to Google's point for "Britannia Garden, 31, HAL Old Airport Rd, Vimanapura, Bengaluru, Karnataka 560017" (Harsha's address).
+- A pin typed by hand counts as exact (50 m rule at End trip). ~~From Start trip on, the app does not put a hand-typed pin back (only the address).~~ Superseded the same day: the pin is put back too (entry above).
+
+## 21 December 2026 — An address with no PIN code gets an approximate pin at best
+
+- Found on TT-5 (Site Address "Britannia"): the pin was taken as an exact building, so End trip was refused "too far" 9 times and the new "Approximate pin" warning did not show. Britannia has sites all over India; with no PIN code nothing shows the match is the customer's.
+- Offered: (1) approximate at best — pin written, warned, End trip with no distance check; (2) invalid address — no pin, Start trip refused. Harsha, after (1) was recommended: "ok ok deploy and let's see how it behaves".
+- Rule: a match nothing can check against a PIN code (none on the address, or none on the match) is precision 'uncertain' whatever the map said: written as Site Coordinates, shown as "Approximate pin", End trip not held to 50 m. Lookups are India-only today (`GEOCODING_COUNTRY`), so this is the India rule; outside India (later, worldwide Geoapify) needs its own rule.
+- A visit whose trip has started keeps its pin and its label (address lock), so TT-5 itself stays "exact".
+- The three cases, in Harsha's words (21 Dec): "if its wrong address, we don't see any pin - no popupate. we are able to pin the location and that is not exact. - warn and populate. we are having exact pin in place - no warn only populate". Wrong address = no match anywhere, or a match only in another PIN code. Not exact = street, area, the two maps' buildings disagreeing, or no PIN code to check. Exact = the building, confirmed in the address's PIN code, or a pin a person typed.
+
+## 21 December 2026 — A sealed sign-in opens only in its exact spelling
+
+- After the commit's automatic security review found that a padded or altered copy of a valid seal still opened and dodged the used-once mark, Harsha: "Build and deploy". `openHandoff` refuses any seal whose parts do not re-encode to exactly the text given. Deployed to development 9.28.0 (`d30cb6e`).
+- The review's other point, no End trip distance check on approximate pins, stays as Harsha chose it on 21 Dec ("remove the check").
+
+## 21 December 2026 — An approximate location is used, and End trip is never refused because of it
+
+- Harsha: "if no pin then whatever is the approximate one let's use it". Today a visit with no exact building has no Site Coordinates, so Start trip is refused ("Customer location is not set").
+- Harsha, on End trip against an approximate pin: no GPS-accuracy condition ("this not required, now if these things pop up in judge demo things would fail"); the End trip reading does **not** replace Site Coordinates ("both are entirely different and we show how much apart, since the site co-ordinates are approximate the end trip recorded the difference greater than 50 m").
+- Harsha: "we will ask judges to give real, accurate and straight forward locations only but yes let's settle this, if they see in approximate site co-ordinates we have to give them a chance to give a more accurate alternative".
+- Rule (agreed): no exact building → Site Coordinates holds the best approximate point and the visit says it is approximate. End trip on an approximate pin is not held to the 50 m rule; Arrival Distance records how far apart the two points were, as a fact. Weak GPS stays as decided 11 Dec (flagged, never blocking).
+- Settled the same day. Harsha: "the attempt always is to find the accurate pin, right exact pin, if not receiving we highlight the same, seeing that if they update we re-check, until we get to the right point, if a trip began since the point is in-appropriate we allow end trip with no check, anyways technician has to complete the visit right so they have to reach to customer at any cost so we can take this trade off here and remove the check".
+- Rule: the lookup always aims for the exact building. Anything less (street, area, two maps disagreeing on the building) is still written as Site Coordinates, as the best point, **but only within the address's own PIN code** (see the next bullet), and highlighted everywhere the location shows, with how to fix it (a more exact Site Address, which is looked up again, or the exact "lat, lng" typed into Site Coordinates). A pin set by hand counts as exact. A trip that starts on a pin that is not exact ends with **no distance check**; Arrival Distance still records how far apart the End trip point and the pin were. Whether the pin was exact is decided when End trip is tapped (the pin cannot change from Start trip on) and kept in the trip record the validator reads.
+- Approximate means in the right PIN code. Shown the 30 Nov DIST case (Bengaluru addresses put in Puducherry and Arkansas, a job "14,500 km" away), Harsha: "right PIN code:, yes this way its better judges - we will also tell them to use a proper address so I believe this will not bite much". A match only in another PIN code is the wrong place: no pin, treated as an invalid address (next bullet).
+- SLA Finish check left as it is (Harsha, 21 Dec: "if we find inconsistency then we should only entirely take care of what's missing and everything - this will over complicate things so let's not think about this"). Known limit: before a space has a visit, the check finds the six SLAs by name on the site's field list. SLA names carry the space key only in development test runs (`FIELD_TRIP_TEST_NAMES`); a production Set up uses the plain names, so a second space on a site that already has them could show SLAs Done before its own exist.
+- No point at all (neither map finds the address): Harsha, 21 Dec: "if no pin found then invalid address, so no start trip that's fine". Site Coordinates stays empty, the visit shows "Address not found" with how to fix it, and Start trip is refused ("Customer location is not set; ask the dispatcher") until the address is corrected.
+
+## 21 December 2026 — Site Coordinates follow Site Address, no matter what
+
+- Found by running the rule (`siteCoordinatesUpdate`) on five cases: an address edit did not move a pin a person had set, and a new lookup of the same address (geocoder rules v7, the "two maps must agree" fix) did not move or clear the app's own pin, so TT-1 would keep its point 863 m off while saying "Location uncertain".
+- Harsha: "no no no restrictions, we see site address or the actual address field in issue getting changed then we also change the pin no matter what".
+- Rule, until Start trip: **every Site Address edit sets Site Coordinates to the lookup of the new address, a hand-set pin included** (address and pin edited together: the address wins). No exact building in the PIN code, or the lookup has not answered yet → the field is emptied, never left at the old address; it is filled when the lookup answers.
+- Same address: the app keeps its own pin equal to the current lookup (new lookup rules can move or clear it). A pin a person sets stays until the address is edited; that is how a dispatcher fixes an uncertain address. A lookup that failed (map service down) changes nothing.
+- From Start trip on: unchanged; the address is put back and the pin stays (20 Dec address lock).
+- Cost: no extra lookups or Jira reads; one Jira write only when the value changes; one storage write the first time the app sees a hand-set pin.
+- Supersedes "a pin someone set is kept" (8 Dec, and its repeat in the 14 Dec Site Coordinates entry).
+
+## 20 December 2026 — Set up makes the portal booking form itself (a native Jira form); Rovo keeps only the portal group
+
+- Why: Rovo `/manage-request-type` added the five portal fields only sometimes, so a judge's Set up could stop at "Not yet". Probe on mgtechdemo TT (Harsha: "Yes, test it"): a Jira form attached to a request type's portal, with questions linked to fields, filled Site Address, Visit Type and Preferred Visit Date at create (TT-2, TT-3), and Site Coordinates followed.
+- Harsha: "Build it".
+- Rule: a new Set up step **portalForm** (after the request type) makes one native Jira form named as the request type ("Book a field visit") through the Forms API, published on that request type's portal (`publish.portal.portalRequestTypeIds`, submit and validate on create). It asks only for the PORTAL_FORM fields the request type does not already ask for, so nothing is asked twice; each question is linked to the field (`jiraField`); the question type follows the field's real Jira type (multi-line `rt`, single-line `ts`, dropdown `cd` with the field's own options, date `da`); Description is linked; Attachment cannot be linked, so it is an attachment question whose files stay on the form. Site Address and Visit Type are required on the form.
+- The Finish portal check counts a field as asked when the request type asks for it or a form on its portal links it. The Rovo message now asks only for the portal group (Jira has no API for it), plus any field still unasked.
+- A refused form is a warning, not a stop (Finish then names the fields and Rovo is asked for them). A run that already finished stays finished; a run stopped at Finish takes the new step on its way there.
+
+## 20 December 2026 — India: two maps must agree on the building
+
+- Found on TT-1: "Malnad Towers, Byrasandra, C.V. Raman Nagar, Bengaluru 560093" geocoded by Geoapify as an exact, PIN-matched building 863 m from the real one; Ola was never asked, so End trip's 50 m rule would refuse a technician at the real site.
+- Harsha: "fix this problem we want to relay on real locations, whatever helps right" and, offered India now and a worldwide second geocoder later, "India fix now".
+- Rule: Ola Maps is asked for every new or changed address (no Geoapify-only shortcut). When Geoapify and Ola each give an exact building (not in another PIN code) more than 50 m apart, the location is **uncertain** ("Geoapify and Ola Maps place this address N m apart"): no Site Coordinates, the dispatcher fixes the address. Neither map is preferred. A street/area point or a missing Ola answer never counts as a disagreement.
+- Outside India: Geoapify alone, so a wrong building cannot be caught; Ola covers India only. A second worldwide geocoder (Google/HERE) is for after Codegeist (new key, egress, major version); until then the judge instructions should say to check Site Coordinates before dispatch outside India.
+
+## 20 December 2026 — Both agents' instructions: FV's Studio Auditor in code, and "Start work" from a work item
+
+- Seen on TT-1 (kb5k): Jira's **Start work** on a work item asks once per agent to "Enable agent for Jira work items?", then sends its own fixed prompt ("Complete the task described in the following Jira work item: Summary… Description…"). Our app cannot change that text. Our Field Trip Auditor answered the 8 questions, but said "checklist status not recorded" (it was submitted), "No mock-location flags" (a browser reading has no mock value) and gave a refused tap in UTC.
+- Harsha: "Add to both, go back to mgtechdemo and see what instructions we have there for both and use them in code as well".
+- Read 20 Dec on mgtechdemo: the only Studio agent is **Field Visit Auditor** (owned by Harsha); its instructions are readable on its profile. **Field Trip Dispatcher** there is our Forge agent; Jira hides a Forge agent's instructions ("These instructions are private"), so `rovo/dispatcher-prompt.md` is what runs.
+- Rule: `rovo/auditor-prompt.md` now follows the Studio Auditor: the visit flow, the 8 questions with the field that answers each, the definitions (dispatch, travel, on-site, proof and feedback delays), the exceptions to call out, a Stage/Time/Who/Evidence table for one visit, the period answer's order, "separate facts from interpretation; never accuse a technician". Left out of the Studio text because decisions overrule it: Expected Travel Time and the travel-time ratio exception (removed 7 Dec), "Start trip refused at the customer site" (Start trip from anywhere, 7 Dec), project FV and IST written into the text (nothing space-specific; times in the action's timeZone), JQL and changelog tools (our actions give the facts and the history fallback).
+- Rule: both agents treat Jira's "Complete the task described in…" message as the visit named by that work item. Auditor: the 8 questions. Dispatcher: Open/Assigned → recommend who should take it, assign nothing without the manager's yes; En Route/In Progress → locked, recommend nothing; Visit Complete/Closed/Cancelled → the audit trail.
+- Rule: a time in Proof Submitted At means the photos and the checklist were both submitted (it is written only then, 20 Dec stamp rule). A reading without a mock-location value is "not recorded". Every time, refused taps included, in the action's timeZone, never UTC.
+- Not yet in the audit trail, so the Auditor cannot report them though Studio's version does: Field Technician vs Assignee, Work Summary, Customer Sign-off Name, Customer Signed Off, Revisit Required, On-site Time, Visit Closed At, Feedback Logged By, Feedback Call Date. Set up's space entry (`setup-run.js` `visitFields`) does not carry their ids; adding them needs saved spaces to learn them too.
+
+## 20 December 2026 — Browser live sharing resumes by itself when the page comes back
+
+- Seen on TT-1 (kb5k): the phone browser went to the background after Start trip, sharing stopped ("interrupted"), and it only came back when "Resume sharing" was tapped, so 7:19–7:37 has no route points.
+- Harsha: "Because the browser is not active, it's in background but the moment it opens the live sharing should auto resume".
+- Rule: when the technician page is in front again (or reopened), a trip this browser paused resumes by itself with a fresh GPS reading; the server's checks are unchanged (visit still assigned and En Route, Start trip recorded, no End trip pending). Pausing while hidden stays: the gap is recorded as a fact, not hidden. If resuming fails (location denied, visit changed), the trip stays "Sharing stopped" and Resume sharing is still offered. Another tab or device never resumes it.
+- Open, asked 20 Dec: how the trip route reaches Jira. Harsha's idea: write each point to a field so its change history is the route. Proposed instead: write the whole route once at End trip (route file + point count + map link), to keep the visit's History readable and avoid one Jira write and issue event per point.
+
+## 20 December 2026 — Site Address: located on every edit, fixed from Start trip on
+
+- Harsha, after TT-1 (an address mixing areas of two PIN codes) could not start: "every time address gets updated let's send that address to forge and forge should figure out pin, if found update else same path, once someone starts a trip from that moment that address is fixed, no edits." And: "This configuration should happen accross upcoming setups as well".
+- Rule, before Start trip: unchanged and confirmed. Every Site Address edit is looked up again; Site Coordinates is written when the building is found in the address's PIN code, otherwise left empty with "Location uncertain"/"Approximate pin" (the 30 Nov and 8 Dec rules).
+- Rule, from Start trip on: the Site Address is the one the visit had when it first moved into its Start trip status (En Route), for good. Jira cannot lock one field by status (a status property locks the whole issue, which would also stop the checklist and photos), so, as with the assignee, the app puts the address back within seconds of an edit (Jira's history shows both), and Site Coordinates no longer follow the address at any status where the technician cannot be changed. Read from the visit's history, so visits started before this rule are covered too.
+- Every space: the lock uses only the space's settings (`addressField`, `visit.trips.start.toStatus`, `visit.assignableStatuses`), which Set up writes for every space it builds; no Jira configuration is added, so nothing new for Set up to check.
+
+## 20 December 2026 — Set up: SLAs are Done when the six exist; the request type form stays with Rovo
+
+- Harsha, after TT on mgtechdemo showed Not yet for SLAs although its six SLAs existed (the check read SLAs only off an Open visit, and TT had none): "EVERY TIME YOU CLICK ON RETRY THEN it should check whether sla is created or not, we need to check whether 6 slas are there are not, if they mark that as done".
+- Rule: the SLAs item is **Done when the space's six SLAs exist**, checked again on every Re-check. No test visit is needed. Read off the space's newest visit (any status) when it has one (only this space's SLAs are there); with no visit, off the site's field list by exact name (each SLA is a field of Jira's SLA type). A name found twice on the site (an SLA's field outlives its deleted space, e.g. "OV Time to dispatch") is not guessed between: Not yet, "Create a test visit, then Re-check". Start, stop, pause and goals are **no longer checked** (the Rovo `/manage-sla` message still asks for them); this supersedes the 19 Dec rule that the three running SLAs, no pause and FV's goals must be seen on an Open visit, and the production goal switch (`strictSlaGoals`) is gone.
+- The `/manage-request-type` message is **two numbered steps, as Sachin's** (Harsha, 20 Dec: "actually we will make it 2 steps as sachin did"): "update the existing request type "…" (request type ID …):" then "1. Add it to the "General" portal group so it appears on the customer portal." and "2. Add these fields to its portal request form, after Summary: …" with the five fields by name and ID and "Site Address must be on the form; never skip it.", then one closing line (pick by ID when names repeat; do the rest and say what you could not; do not delete anything). Kept from ours: all five fields (the Ready check still wants all five; Sachin's asked only Site Address and Visit Type), field IDs, no "required". Dropped: "keep this order if you can" and "skip a field you cannot tell".
+- Request type form: Harsha, on the Rovo `/manage-request-type` inconsistency (adds the fields on some spaces, not others): "for req type there is consistency problem, we are seeing this problem then we will try once again". So the form check and the Rovo flow stay as they are for now; the app attaching a linked Jira form (Forms API `publish.portal.portalRequestTypeIds`, questions with `jiraField`) is proposed, not decided (`state.md`, 20 Dec ~03:15). **Superseded 20 Dec evening** by "Set up makes the portal booking form itself" (above).
+
+## 20 December 2026 — One front-door technician link for every site (built; development 9.22.0 uses it, production 4.3.0 needs a deploy for `FRONT_DOOR_URL`)
+
+- Harsha, on Sachin's link `https://0f35827a-…/x1/1076DzJc7eJyBq_Rr8-_afvtprU`: "any installation should point to this site only, every sign in is scoped to a particular site right, so we should be fine. please begin work on this". Checked in code: a technician link signs in only to the site of its own installation (`src/atlassian-auth.js`, cloudId from the install context) and reads only that installation's settings (`loadSite()`), so one installation's link cannot serve other sites, and Sachin's app runs his older code.
+- Harsha, on the relay: "for every new site we have to do a manual add in jira oauth and that is why we did some relay_auth". The relay removes the manual OAuth callback per site; it does not make one link serve every site.
+- Rule: build **one front-door link** (Harsha: "we will go with option A only"). A technician opens one fixed link, signs in with Atlassian, picks their site if they have several, and is sent to that site's own technician link. Each site's link stays the one that does the work. Supersedes the 19 Dec "judges use the technician link of their own installation" for what judges are given; the per-site links stay.
+- The sign-in relay moves to our app, on the same installation (Harsha: "we will also do it our end, then problem solve"). The OAuth app's (Field Technician App, 771c2318) callback URLs now hold two lines, Sachin's relay and kb5k production's `…/x1/eUvSuQPsby7OjHOKx3-hVTW2AB8/auth/relay` (Harsha saved them 20 Dec, 02:03). `AUTH_RELAY_URL` = ours on both environments. Sachin's line is removed once ours is seen working. Needs `AUTH_RELAY_KEY` to hold the same value on both environments (Harsha set one key on both, 19 Dec).
+- **One sign-in only** (Harsha, 20 Dec, on "so judge also has to sign in twice...?": "we want only one sign in please"). Atlassian shows its consent screen on every sign-in, even without `prompt=consent` (tried 20 Dec with a dummy state), so the site's link cannot sign in silently after the door. Rule: the door hands its sign-in to the site's link (sealed with the relay key, one use, 2 minutes, same browser tab); the site's link runs the normal checks and starts the session. Many sites or spaces: the door asks every site the technician granted and reads every Field Trip space (no cap that drops a site).
+- Relay key: one fresh random `AUTH_RELAY_KEY` on both environments instead of trusting the 19 Dec values matched (Harsha, 20 Dec: "we should randomly only generate and set", chose the relay key). Generated by the agent (64 characters, `openssl rand`), set encrypted on development and production, never printed. Sachin's relay no longer shares our key, so his callback line can only be a dead fallback.
+- Where the door lives: asked which installation hosts it (its URL stops working if that installation is removed), Harsha chose **production on kb5k**. `FRONT_DOOR_URL` = kb5k production's technician link + `/go`. Set up and the queue page show that link to share; the visit panel keeps the site's own link (whoever is on the ticket is already on the site).
+
+## 20 December 2026 — Set up: Re-check says why; the technician link is a tappable link on Set up and on every visit
+
+- Harsha: "recheck button is not working". It was working: each click asked Jira, which still said Not yet (CV's form had only Summary; CV had no visits for the SLA check), but the page showed no reason, so nothing seemed to happen. Asked how Re-check should answer, Harsha chose "One line of reason": under each Not yet, the check's one-line `detail`. Partly supersedes the 20 Dec "no check text on the page" rule below; the written-out steps, SLA lines and notes stay gone.
+- Harsha, on the technician link: "we can give that as hyper link right, clicking it directly opens the browser so even tho some one access this ticket through their phone they can do it right". Asked where, he chose the Set up screen and each ticket: the Set up summary's Technician link is a real link (opens in a new browser tab; Copy stays), and the Field Trip panel on every visit shows "Open in technician app". It opens the app's job list, not the one visit (the page has no job link today).
+
+## 20 December 2026 — Set up: the request type Rovo message never skips Site Address, asks no "required", and says nothing "by hand"
+
+- Harsha, on the `/manage-request-type` message for CV: "not by hand, in the fields we are creating that address field right, we should make sure rovo will definitely put that field on the request type. since it cannot bring up that * mark we said let's trade off."
+- Rule: the message tells Rovo that Site Address must be on the form and never to skip it, and which field ID to use if several fields share its name (template flag `mustAdd` in `PORTAL_FORM`). Other fields may still be skipped if Rovo cannot tell which one is meant. Order is still asked "if you can".
+- Rule: the message no longer asks Rovo to make any field required (the `*` mark). Rovo cannot set it; the trade-off of 19 Dec stands and the check ignores "required". Supersedes the 19 Dec wording "make Site Address and Visit Type required if you can".
+- Rule: both Rovo messages (`/manage-request-type`, `/manage-sla`) end "If you cannot do part of this, do the rest and then tell me what you could not do." instead of "list what is left for me to do by hand".
+
+## 20 December 2026 — Set up: "Additional Jira configurations" with buttons
+
+- Harsha, on the Finish screen's "Done in Jira" section (red check text, numbered steps, six SLA lines, Copy/Show message): "We need to remove all these things, its workaround becasue with forge it becomes difficult. We should put like Additional JIRA configurations we need to put and give them the buttons to click."
+- Asked whether the space should be ready without them, Harsha chose "Still checked, calmer": the 16 Dec rule stands, Ready waits for the portal form and the SLAs, and Re-check stays.
+- Rule: the section is "Additional Jira configurations". Each item shows Done or Not yet (neutral, not red); until done it offers two buttons, "Set up with Rovo" (Jira's own /manage-request-type or /manage-sla with the server's message) and Jira's own page (Open request types, Open SLAs). No written-out steps, SLA lines or check text on the page (check text partly back: one line of reason under each Not yet, 20 Dec entry above). The Rovo message is shown to copy only when Rovo chat does not open. The server no longer sends `steps`, `list` or `note`; it still sends `detail` (what the check found).
+
+## 19 December 2026 (evening) — Technician page: Round trip hidden, project filter
+
+- Round trip is taken away for now. Harsha: "I want to revoke the round trip. Judge doesn't have to know about it. take it away for now, we will dive into that later." Built as one switch, `HIDDEN_JOB_ORDERS` in `src/lib/job-order.js`: the server no longer offers it, a saved or requested Round trip reads as Best trip, and the page hides the Best/Round toggle and Save location. The round-trip code stays; take `'round'` out of the set to bring it back.
+- The technician page shows the signed-in site's assigned jobs with a filter by project. Harsha: "from that site you give me all issues filtered by projects … adding project filter to see what are assigned tickets in each project". Design (not yet approved by Harsha): a row All · FV · OW with open-job counts under "Jobs", only when the day spans two or more projects; the day bar stays for the whole day; the job the technician is on stays in view under any filter. "All issues" is read as every Field Trip space Set up saved on that site (jobs need a Site Address), not every Jira project.
+- Each installation's link shows only its own site's jobs; the sign-in relay only lets sign-in finish on every installation (OW-2 question, 19 Dec). Harsha said the link shared with judges is `https://0f35827a-…/x1/1076DzJc7eJyBq_Rr8-_afvtprU`, which is Sachin's app `0f35827a`, not ours (`3216065c`). Asked which link judges get, Harsha: "Use our app's link". Rule: judges use our app (`3216065c`): they install it from the production installation link and use the technician link of their own installation. Sachin's `0f35827a` link is not given to judges; it stays only the sign-in relay. This confirms "Ours is the Codegeist app" below. These page changes reach judges only with a production deploy of our app.
+
+## 19 December 2026 — One app, Sachin's setup flow, SLAs matched by their conditions
+
+- Harsha, on kb5k's two Field Trip apps: "within kb5k site only we have 2 right dev and ours the difference should be just the app id". Rule: Sachin's app (`0f35827a`) and ours (`3216065c`) run the same tree; only `app.id` differs.
+- Harsha: "there sla setup ad request type setup is little reliable so that's the idea … the installation link should give us what setup sachin app is doing". Our app takes Sachin's Set up flow for the request type on the portal (his ready screen and its Rovo /manage-request-type and "Open Request types" links). Supersedes the 16 Dec "not adopted" line below for that flow.
+- SLAs stay mandatory, and an existing SLA counts only if it fits our transitions. Harsha: "there SLA is not proper, it consider if it finds anything, its not right, find the relevant once in between the transitions that we mentions then only we consider else we bring in our own setup". Checked on kb5k OFFT (19 Dec): Sachin's app shows SLAs done, but OFFT has only Jira's two default SLAs (Time to first response, Time to resolution). Jira's SLA settings endpoint `GET /rest/servicedesk/1/servicedesk/agent/{key}/sla/metrics` (internal, used by Jira's own SLA page) returns each SLA's start, pause and stop conditions with status ids, and its goals.
+- Not buildable as written (19 Dec probe on development 9.9.0/9.10.0): a Forge app cannot call that endpoint (as the app: 401 "scope does not match"; as the admin: no Forge scope covers the route). It works only in a signed-in browser. What the app can read instead is the public `GET /rest/servicedeskapi/request/{key}/sla` on a visit: it lists every SLA of that space (its own SLAs only, by id and name, started or not), which are running, and the goal of each running one. Harsha chose the replacement ("Yes, build it"): the SLA check reads the SLAs on an Open visit in the space (the test visit): all six of ours must be this space's own, the three that start at creation must be running and the other three not started, and each running one must have FV's goal (any goal in production). Stop statuses, the goals of the later three and the calendar cannot be read by the app; the Rovo /manage-sla message carries them. Until the space has an Open visit, the SLA item asks for the test visit. (Superseded 20 Dec: SLAs are Done when the six exist, no visit needed, conditions and goals not checked; see "Set up: SLAs are Done when the six exist" above.)
+- How missing or wrong SLAs are made: Harsha chose "Rovo /manage-sla" (Jira's own Rovo skill, our six SLAs in the message), not the app writing them through the internal endpoint (which a Forge app cannot reach anyway, see above).
+- Queues: skipped ("we can skip ques").
+- Proof Submitted At is written by the app (Harsha: "Build the stamp", after the Auditor answered "Proof submitted: not recorded" on FV-20, which has its photos and submitted checklist). Meaning: the moment the visit's on-site proof was complete, the later of the upload of the last photo the Complete visit rule needs and the checklist's submission (Forms API `updated` on the submitted form), both times Jira recorded. Written once, when the visit is at Visit Complete or Closed and the field is empty; never changed; nothing written when a part is missing or has no time.
+- Portal form: the five fields must be on the request form; their order and "required" no longer count for Ready. Harsha, after Rovo `/manage-request-type` on OW changed nothing because it "adds fields by name but cannot enforce your exact field IDs, order, or required settings": "I am ok for this trade off as long as I see the field I am good". The check still reads the form by this space's own field ids, so another space's field of the same name does not count.
+- Rovo messages name each field by its name and its field ID. Harsha: "for rovo prompts let's use field name and also the id as well". The ID is there so Rovo picks the right field when names repeat; order and required are asked "if you can" (required no longer asked: superseded 20 Dec, Site Address entry above). Both Finish messages (`/manage-request-type`, `/manage-sla`) end by asking Rovo to do what it can and list what is left, instead of refusing the whole job.
+- Harsha: "I need to make codegiest as main branch and also the literal main branch in git as well". Done 19 Dec: `fork/codegeist` and `fork/main` both at `f043daf` (fast-forward).
+
+## 17 December 2026 — A space made by Set up has its own Field Visit work type
+
+- Harsha compared two Create dialogs: FV offers the work type "Field Visit"; OV (made by Set up) offered only Task and General request, and its request type "Book a field visit" sat on Task. I proposed that Set up make the work type, as FV has it. Harsha: "Yes, add it."
+- What Set up now does (step Project): find the site's standard work type named "Field Visit" and share it, or make it (description as on FV); make the work type scheme "KEY: Field Visits Issue Type Scheme" holding only that work type (default), as FV's does; give the space that scheme; only then build the request type on it. Jira refusing any of this stops the run with Jira's words. It never falls back to Task. A tagged test run makes "TAG Field Visit" and shares nothing.
+- **Not decided:** whether the template's request-type wording should be copied from FV's (FV: "Request a technician to visit your site." / "Give the full site address so the technician can navigate there."; the template: "Ask for a technician to visit a site." / "Give the full site address, with the building and PIN or postcode."). Asked, no answer yet.
+
+## 17 December 2026 — Temporary test names for Set up runs on mgtechdemo
+
+- Harsha: "change the names of the all the fields, screens, and everything so that we can make sure that the actual creation, the wiring the setup everything is working absolutely fine, this is a temporary setup I am asking more likely for maybe 5-6 test runs in this site."
+- Rule: a switch for the **development** environment only (`FIELD_TRIP_TEST_NAMES=on`), never production, puts the space key in front of every site-wide name a run makes. It is temporary: remove the switch and the test objects when the 5-6 runs are done. A normal run (no switch) is unchanged, and the real FV space is never touched.
+
+## 16 December 2026 — Finish step: Jira's own Rovo chat skills make the portal form and SLAs
+
+- Harsha, on `/manage-sla`: "manage sla is only for sla and it works". Asked whether Jira has the same for the request type and portal; Atlassian's own page documents `/manage-request-type` (create or edit a request type, edit its fields, add, remove or move it between portal groups, change its work type; it cannot delete). Harsha: "yes, build it".
+- Rule: each Finish item (portal, SLAs) has **Ask Rovo (/manage-request-type | /manage-sla)**, **Copy message** and **Show message**. The message is written by the server from the template (`PORTAL_FORM`, `PORTAL_GROUP`, `REQUEST_TYPE`, `TEMPLATE_SLAS` and this space's field ids), never typed twice. It opens **Jira's own default Rovo chat** (`rovo.open({ type: 'default', prompt })`), not a Field Trip agent: a setup aid for the admin, so it does not widen "Rovo only on the manager screen". **Check again** stays the judge: a Rovo answer is not trusted until the Finish check passes.
+- (Partly superseded 19 Dec: our app now takes Sachin's request type flow; SLAs stay mandatory and queues stay out. See "One app, Sachin's setup flow" above.) Not adopted from Sachin Girish's `wizard-fix` branch (16 Dec): a third Rovo agent ("Setup Guide"), queue JQL (queues stay ignored), the "optional items" reading of Ready, and his hard-coded prompt that asked for only two portal form fields (FV's form has five).
+
+## 15 December 2026 — Set up: what the app cannot do is handed over, checked afterwards
+
+- Harsha pasted a table of what FV has, what Set up does today and a workaround for each row, and said: "please work around all these things please". It replaces the "Ready means everything is made by the app" stance for the four things Jira's API cannot do (supersedes "SLAs through Jira's API" and the queue/SLA parts of "Ready means the whole space works", 14 Dec).
+- Project, fields, statuses; screens (Create, Edit, View with 4 tabs, Complete); workflow and validator on 21/31/41/51: **keep as built**, compare with FV (ids differ per site, so compare names, types, options, tabs, transitions).
+- "On-site completion checklist" form: Set up makes the template in the space; Jira blocks attaching it on create, so **the technician attaches it on the phone ("Fill in")**, as FV does now.
+- Request type "Book a field visit" (in the General portal group, customer form: Site Address, Visit Type, Preferred Date, Description, Attachment): the app creates it but Jira's API cannot put it in a group or set its form. **A Finish setup step** tells the admin what to do in Jira and opens the page; **the app checks the result afterwards**.
+- SLAs (FV's six on "Sample 9-5"): same. Finish setup lists each SLA's start, stop and goal and opens the SLA page; the app checks afterwards.
+- SLA goal check by environment (Harsha, 15 Dec: "let that feature be in prod, here in dev be strict"): **production** accepts the goal an admin's existing SLA already has (reuse what is configured); **development, staging and any doubt** require FV's goals exactly. Set by `strictSlaGoals` in `src/setup.js` from the Forge environment type; the SLA must still exist and its name must be unambiguous in both.
+- Queues: **ignored.** Skip.
+- Field Visit Auditor: **built as a Rovo agent in the manifest** (Forge `rovo:agent` "Field Trip Auditor"), with FV's Studio Auditor as the reference. Still holds from 14 Dec: reachable from the visit, instructions readable.
+
+## 15 December 2026 — Judge run restart on prasadamlokesh
+
+- Harsha: "we will resent prasadam site, I want to re-check the real judge path", then chose "Full reset (Recommended)" for the test site only.
+- Harsha: "if it already exists then why it allowed me to go upfront, we should try to all JIRA elements and components. We don't want anything special, let's not try to re-invent the wheel. These all are small things, with submission really getting close we cannot do such mistakes". Set up's up-front checks must cover every Jira object it creates, including trashed or archived spaces, before anything is made. Use standard Jira elements.
+- Harsha chose to permanently delete SMW, KAN "Field Service" and FV "Field Visits" from prasadamlokesh's trash (irreversible; test site only). He asked for a "Fresh setup" with the default name and key.
+- Harsha: "Yes, deploy 2.14.0" (the whole codegeist worktree, including uncommitted edits from other agents that 2.13.0 had already shipped). Harsha: "Yes, delete them" for the leftover FV screens, then the FV scheme chain and workflow, all Field Trip's from the earlier run and used by no live project.
+
+## 15 December 2026 — Judge site: Forge first, then hand over
+
+- Harsha: "if you say that now prasadam site is as good as a new site, I will see client journey, first attempt let's see if we can achieve all those things with forge, else we will see what needs to be handed over to judge". The prasadamlokesh site is not to be called ready until everything Forge can do has been tried. Whatever Forge cannot do is listed as a hand-over for the judge.
+
+## 15 December 2026 — Field Visits template fidelity
+
+- Harsha: "mgtech site field visit space and whatever space we create using the template should be exactly same, like exact carbon copy". Use mgtechdemo's Field Visits as the reference for the created space's configuration and behavior, accounting for site-specific identifiers and the existing product decisions in this log. Do not claim equivalence without checking it.
+
+## 15 December 2026 — Set up on a site that already has FV's statuses
+
+- A deleted space leaves its statuses on the site (statuses are site-wide). Set up reads every status (`GET /rest/api/3/statuses/search`), not only those in active workflows, and uses what is there.
+- Statuses match on name and category. Harsha: "Jira can have multiple status entries with the same display name but different status categories - so let's do it". Rule: Set up uses an existing site-wide status only when its name and its category both match FV's; a same-named status in another category is left alone, and Set up makes FV's own in the right category. If Jira refuses, Set up stops with Jira's words.
+- A space deleted in Jira drops out of Field Trip's settings and ends its unfinished Set up run (any other Jira answer keeps it).
+
+## 14 December 2026 — The judge's path after Set up (prasadamlokesh run)
+
+- Ready screen: drop the "Needs a quick look" box. Harsha: "instead we can say please click raise a request to raise a request as a customer. Please fill the address form more accurately for better results … we are guiding the judge here so his journey is very important."
+- Technician link: it opened Atlassian's "callback URL is invalid" page (`unauthorized_client`, redirect_uri not registered). Harsha: "that should lead me to the technician app".
+- Portal: the new space showed "General" and "Need approval" groups of IT request types. Harsha: "we don't need actually. Just simply put raise field visit and that's enough".
+- Address. Harsha: "the customer address must always be fetched from the FV issue. What customer gave as address for their field visit that is the address we need to send technician, please don't relay on any other addresses".
+
+## 14 December 2026 — "Ready" means the whole space works
+
+- Harsha: "so no field visit auditor and dispatcher agent...? then how is the setup ready..?" and "all audit related field are there..? … the api right only field, the tabs that all those things.. the side panels, etc you know all those need to happen then only we can say space is ready. Else space is not ready." Rule: Set up says ready only after it has checked, on the site, everything FV needs to run: fields (app-written ones read-only), screens and tabs, workflow, form, request type on the portal, SLAs, queues, the app's panels working on the space, and the Rovo agents.
+- Two Rovo agents on every site. Harsha: "This also we want but app should do as a user, so we have two agents in display one that truly runs in JIRA and other run by forge in JIRA. … you can bring that into code I don't mind, but the thing is we want it behave like a agent made in studio". So: Field Visit Auditor is made by Set up, as the admin, as a Rovo Studio agent (instructions, FV as knowledge, Rovo's own read-only Jira tools), the same as one built by hand in Studio; the Dispatcher stays the app's Forge agent.
+- Field Visit Auditor (later the same day): Harsha chose "B, a second agent built into the app", on one condition: "I want to know if I can see it when I open the issue … we had hard time finding out agents that are built by Forge apps, now that's a friction that atlassian journey has, so we have to correct it. We need to make it visible and wide open I also see instructions are private no let's not do it. we will make it visible". Rule: the app's agents must be reachable from the FV issue itself, and their instructions readable by anyone using them.
+- Site Coordinates is the customer's location. Harsha: "customer address is stored in site coordinates, its a fixed thing - as a location because it doesn't change unless until someone explictly changes". Keeps the 8 Dec rule (a pin someone set is kept; **superseded 21 Dec**: an address edit replaces it) and the 1 Dec one-pin rule: map, distances and End trip all use Site Coordinates.
+- Navigate, Start trip, End trip. Harsha: "navigate - takes you with current location and customer pin or customer addresss that they provided, start location should take my exact location and send back and end location should be accepted only if they are 50 m less than customer location."
+- SLAs through Jira's API. Harsha pasted Rovo's answer (a POST to `/rest/servicedesk/1/servicedesk/{projectKey}/sla` with start/pause/stop conditions and goals) and said: "rovo says we can do it, put slas using apis so yes if the information is clear then let's do all those things please". This relaxes the 14 Dec "documented API" rule for SLAs (and, by the same reasoning, queues), on the condition that the call is verified, not guessed.
+
+## 14 December 2026 — Set up is universal and simple, not tuned per site or judge
+
+- Harsha, during the prasadamlokesh judge run: "I feel like you are not making things universal. You are trying to make a judge experience better. we can't keep optimizing for each and every site, each and every judge. Every time we hit a new site install it should just work, so what I say is we will keep it simple. As simple as it gets as scalable it becomes and it also becomes most efficient."
+- Harsha, on the checklist form: "everything about the space will look as it is created by an Admin right. let's say he does the exact setup manually, so how would he do it, like that only I want the app to create as well". Rule: Set up makes only native Jira things (space, fields, screens, workflow, Jira form, request type), the same ones an admin would make by hand in Jira's own settings, so the result is indistinguishable from a hand-built space and the admin can edit all of it there afterwards.
+- Rule: every Jira call in Set up follows Atlassian's documented API (method, path, body, answer shape) so it works on any site; no fixes shaped around one site's quirks. Before a Set up deploy, check the calls against the docs, not only against the last site that failed.
+
+## 14 December 2026 — New sites install from the installation link
+
+- Harsha: "I cannot be admin everywhere right so let's use an installation link" (after `forge install` on prasadamlokesh.atlassian.net was refused: the Forge account is not an admin there). A new site's own admin installs Field Trip from the developer console's sharing link, the same way a judge will. Links exist only for the production environment.
+
+## 14 December 2026 — Set up scopes added
+
+- Harsha: "Yes, add scopes". Added to the manifest in the codegeist worktree, not deployed: `manage:jira-project`, `read:servicedesk-request`, `read:requesttype:jira-service-management`, `write:requesttype:jira-service-management`, for Set up (screens, the checklist form, the request type). One batch, so one major version at the next deploy.
+
+## 14 December 2026 — Set up page is a wizard; no "Link existing space"
+
+- Harsha shared a wizard mockup ("Field Management Service — Setup Wizard": start card → template preview → name / key / people → progress → "Your space is ready") and asked for it "in forge global screen" (Apps → Field Trip). It is the look of the any-site design's Set up page.
+- Asked whether to keep the mockup's "Link existing JSM space" path (which overwrites a space's request types, fields and workflow): Harsha: "Yes, drop it". Setup only ever creates a new space; mgtechdemo's FV is brought in by Import settings.
+- Proposed with it and not objected to (treat as proposals until Harsha confirms): the template is FV's real structure, not the Facilities template the mockup lists (Field Trip cannot run on To Do → In Progress → Pending → Done); a **People** input (first person = space lead, the rest become assignable technicians); country and time zone prefilled from the admin's Jira profile, editable on one line; the name stays "Field Trip".
+
+## 14 December 2026 — Judge journey first
+
+- Harsha: "we need to build the entire judge journey first" (after the 14 Dec personal-data check). The whole path a judge takes (install from the sharing link → Set up → test visit → phone trip → close → Rovo) is built before anything else for Codegeist.
+- Deferred until after it, not dropped: Atlassian personal-data reporting (account ids are stored; nothing reports them), expiry for the three stores that never expire (`oauth:<accountId>` tokens, `locations:<accountId>`, the job list cache), and a one-page privacy notice.
+- Harsha is preparing a new free Jira site for the fresh-site acceptance run. Asked whether uninstalling and reinstalling on mgtechdemo would do instead: no, because FV's config stays behind and sign-in from another site is not exercised; development stays installed on mgtechdemo.
+
+## 12 December 2026 — Field Trip enters Codegeist 2026
+
+- Harsha: "Yes, enter" (asked whether to enter, after the readiness check that found the app installs only on mgtechdemo).
+- Deadline Tue 22 Dec 2026 12:00 PT (01:30 IST 23 Dec). First piece of work: make the app install and run on any site (a judge's), then a production deploy, then the video and Devpost write-up. Category and bonus prize not chosen yet.
+- **Maps outside India (12 Dec):** Harsha chose "Option 1: worldwide Geoapify for sites outside India". India keeps the agreed stack (Geoapify filtered to India + PIN code check, Ola Maps second opinion and road distances). Outside India: Geoapify geocoding and Geoapify routing, set per space (country). Reason: Ola Maps covers India only, and a judge's site will likely be elsewhere. This extends, not replaces, the 30 Nov location decision.
+
+## 12 December 2026 — Quantified design for 1,000 active trips
+
+- Harsha: “Then work out the actual API and storage costs and give me a proper design for 1,000 active trips. It has to be fast without compromising accuracy or freshness.”
+- Scope is cost investigation and a design. No product implementation, deployment, commit, push, support request or other external message is authorized by this request.
+- Proposal and evidence: `docs/superpowers/specs/2026-12-12-thousand-active-trips-design.md`, `docs/acceptance/2026-12-12-forge-capacity-references.md`, and `docs/acceptance/capacity-2026-12-12/`. Conditional entity transactions, exact range acknowledgments, higher allowances and numerical targets are engineering proposals awaiting review, not product decisions already approved by Harsha.
+
+## 11 December 2026 — Performance implementation approved; website/Android releases stay paired
+
+- Harsha: "Yes, implement it. Make the app and website fast without compromising accuracy or audit checks. Test uploads, forms and transitions properly. Don't deploy yet."
+- Harsha: "if website is strong then app also should be strong, every time there is a update for app you should push an update for the app as well".
+- The 11 December performance design is approved for implementation and local verification. This supersedes its earlier awaiting-approval status. Keep fresh Jira authority, native validators and user attribution. No deployment is authorized by this approval.
+- Standing release requirement: verify/build both website and Android artifacts together and make the matching APK available with a website update. Reuse the shared page, offer safe reloads, and increment the native version when the wrapper changes. Distribution/phone installation and Forge deployment remain separate release actions; this task does neither.
+- Scope distinction: this approves the responsive-action implementation in `docs/superpowers/specs/2026-12-11-performance-and-capacity-design.md`. The separately researched 1,000-trip storage/capacity migration above remains a proposal; local simulated clients do not establish hosted capacity.
+
+## 11 December 2026 — App/website speed and capacity requirement
+
+- Harsha: “the app is really slow, the website too … it has to be instant”; specifically named “the attachment upload, the form update … push transitions” and asked how it can support “active 1000 users making trips any given time of the day”.
+- Requested work: investigate actual latency and design the system for responsive actions and simultaneous-trip capacity. Existing accuracy, freshness, user attribution and audit rules remain requirements. No relaxed checks, changed image quality/retention, external backend, deployment, commit or push was requested.
+- Design: `docs/superpowers/specs/2026-12-11-performance-and-capacity-design.md`; baseline: `docs/acceptance/2026-12-11-performance-baseline.md`. Initially proposed here; implementation subsequently approved above. Numerical latency targets require hosted measurements. Default platform budgets do not support the modeled 1,000-at-once, 15-second trip stream; capacity remains an explicit acceptance gate.
+
 ## 11 December 2026 — Weak GPS never blocks End trip; it is flagged
 
 - **Context.** During the first real-phone test (Nothing A015, indoors), End trip on FV-22 was refused three times for `weak-gps`. The phone had no satellite fix, only a ±100 m Wi-Fi/network position, and End trip required ±50 m. Harsha: "if a technician's got a cheap phone, please don't blame him to end the trip".
@@ -50,7 +306,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 - **Visibility of on-site work** (11 Dec): "the apps main aim to bring visibility of the work that is done offline, on-site, so yes this helps for orgs who have technicians that work offline". Here "offline" means work done away from the office, on site. Separate from that, the phone app still needs a mobile connection for Start trip, End trip and Complete visit. Only GPS points queue without signal (`android-app.md` §7).
 - **Scheduling is deliberately simple** (11 Dec): distance order plus Let Rovo decide, with no scheduling or capacity engine. "this is a deliberate to portray how simple rovo makes manager life in JSM." Don't propose a Gantt or optimiser without asking.
 - **Billing: not built** (11 Dec): "today we don't have billing. but we can definitely bring that up thanks to the site that's hosted by atlassian". Not scoped yet. Parts, inventory, crews, skills and contracts aren't scoped either.
-- **Codegeist 2026** is being considered, not decided (8 Dec). Deadline 22 Dec 2026 12:00 PT (01:30 IST 23 Dec). The app must install on a judge's site, so hard-wired site ids in `src/spaces.js` are the biggest gap. Bonus categories that fit: Best Agents (rovo:agent / actions), rovo:mcp.
+- **Codegeist 2026**: entering (decided 12 Dec, see above; considered since 8 Dec). Deadline 22 Dec 2026 12:00 PT (01:30 IST 23 Dec). The app must install on a judge's site, so hard-wired site ids in `src/spaces.js` are the biggest gap. Bonus categories that fit: Best Agents (rovo:agent / actions), rovo:mcp.
 
 ## 2. Hard rules (never break without asking Harsha)
 
@@ -91,7 +347,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 - **Travel Distance** (7 Dec): Ola road distance, Trip Start Coordinates → Site Coordinates, km only ("having visits very near is very rare"). Accurate and as cheap as possible. Proof (request id, time, pin used) kept in `fieldtrip.capture.start`.
 - **Assignee lock** (7 Dec): from Start trip on only the app may assign (status property `jira.permission.assign.user`); a cleared assignee is restored from history by the event trigger.
 - **A visit leaves the technician's list at Visit Complete** (7 Dec).
-- **Site Coordinates** are geocoded for any open visit, assigned or not (8 Dec, 6.25.0). Written only from an 'exact' geocode; a human-set pin is never overwritten.
+- **Site Coordinates** are geocoded for any open visit, assigned or not (8 Dec, 6.25.0). Written only from an 'exact' geocode; a human-set pin is never overwritten (**superseded 21 Dec**: kept only until Site Address is edited).
 
 ## 5. Location
 
@@ -135,4 +391,40 @@ When Harsha decides something new, add it here in the same change as the code, w
 - Where technician availability lives (Assets object, or app data via a Rovo action).
 - Home for the Let Rovo decide widget (the FV Summary page does not offer Forge gadgets; works on a dashboard).
 - HR/legal sign-off on the location notice and retention (24 months proposed).
-- Codegeist entry, and making the app installable on any site.
+- How the app installs on any site (Codegeist entry decided 12 Dec).
+
+## 10. Codegeist judge site (15 Dec 2026)
+
+- **Judge setup must be nearly zero-friction; the app is the story, not the setup** (15 Dec): "the judge does setup the Space with ease and focus on how this app works and what value it brings we don't want to test anyone patience and tolerance so we need a customer onboarding to happen with very very less friction and that part begins with making the space creation automatic."
+- **Portal and the Field Visit request type are required** (15 Dec): "if no portal or no field visit request type then there is no point in preparing the demo, the journey starts with a customer with a problem." The portal form must carry Site Address and Visit Type.
+- **Queues: ignored for now** (15 Dec): "let's ignore."
+- **SLAs must reach the judge site** (15 Dec): "SLA is not getting reflected into judge site."
+- **Auditor: wanted** (15 Dec): "maybe bring in that too code and let's see if we can implement the rovo agent." Build it as a second Rovo agent (see Auditor decision in section 7 and `fv-handoff.md`).
+- **Technician journey must match FV exactly** (15 Dec): "this is where we should be very careful ... we want exact behavior ... positioning and completing the work becomes our top priority." Reference trip: FV-31 on mgtechdemo, 15 Dec 2026. Sequence from its changelog: Created (Open) → Sentiment set by Atlassian Assist → Site Coordinates set by app → Assigned by manager (Visit Region, Dispatched By, Technician Assigned At) → Field Technician + Trip Started At (Assigned → En Route) → Trip Ended At + arrival distance 23 m (En Route → In Progress) → two photos → Visit Complete (Completed At/By, Customer Signed Off, Revisit Required, sign-off name, Work Summary).
+- **Workarounds must use Forge itself** (15 Dec): "If there are forge limitations and things might just break or become unreliable then we need to have a work around but that too using forge itself."
+- **Site setup is very important** (15 Dec). Judge-site setup is part of the acceptance, not an afterthought.
+- **Deploy and commit still need Harsha's explicit go** (AGENTS.md).
+- **Judge site is prasadamlokesh.atlassian.net** (15 Dec): "prasadam site is the judge site."
+- **Auditor only; Dispatcher later if time** (15 Dec): "the agent that should work is auditor ... in both agents we want the auditor agent only." The Auditor "can be used to draw the entire picture of how the visit took place and be able to answer any question that an auditor might ask."
+- **Portal and request type must be created automatically through Forge** (15 Dec): "this we have to crack now fundamentally ... as good as create new issue type ... the request type as well it has a screen and a couple of fields ... customer address ... handled automatic and through forge." "absolutely no way around, then we should craft the journey carefully."
+- **SLA through Forge too; if Forge cannot, a button opens the Jira page to set it up once** (15 Dec): "if forge has a limitation maybe a button click will open me the endpoint where I can setup these and once I set them up, job done."
+- **Goal: judges and customers do not struggle with JSM setup** (15 Dec): "enhance the onboarding user journey only."
+- **No special builds for judges or customers** (15 Dec): "my worry is if I give you access there then you would do changes in such a way that things work there, I want that to run just like that ... I don't want anything to be built specifically on a purpose." Any Jira admin gets the same install link, installs the app, runs the in-app setup, and sees the product working. The judge site (prasadamlokesh) is just another install. No judge-only build or hand-made fixes there. Acceptance is the product's own install and readiness path, run on a fresh site.
+- **Codegeist ships the Auditor agent only; Dispatcher is switched off** (15 Dec): "let's skip dispatcher agent for codegeist and only involve the auditor." The Auditor is built as `field-trip-auditor` in the manifest, read-only, prompt `rovo/auditor-prompt.md`, using the FV Auditor's eight questions.
+- **Both agents ship: Dispatcher and Auditor** (15 Dec, supersedes the line above): "hmm.. we will put both I am sorry." The manifest keeps `field-trip-dispatcher` and adds `field-trip-auditor`.
+- **The Auditor falls back to ticket history and says so** (15 Dec): "The FV Auditor reference in fv-handoff.md falls back to the changelog and labels those values 'from ticket history'. ... that's the whole point of audit - what and how and why things are exercised." When a visit field is empty, the Auditor reads the change history and labels the value "from ticket history". It never presents such a value as a stored field.
+
+## Sign-in relay (19 Dec 2026)
+
+- Harsha: "I know the owner" of the relay app `0f35827a` that the Field Technician App's callback points at. Field Trip uses that relay for every installation: `AUTH_RELAY_URL` = its `/auth/relay` address on production and development, and a shared `AUTH_RELAY_KEY` that Harsha made and set himself and gives to the owner. The 12 Dec design's own-installation relay home is not used.
+
+
+## One Field Trip app; Sachin's branch (19 Dec 2026)
+
+- The Codegeist app is ours (`3216065c`, the installation link, branch `codegeist`). Sachin's `0f35827a` ("Field Trip Dev") stays installed only as the sign-in relay.
+- Harsha, asked whether portal and SLAs should block "ready" (ours) or be checked but never block (Sachin's): "no no then we keep 16 Dec decisions bring only what's new regarding setup". The 16 Dec rulings stand: Ready waits for the portal and SLAs (queues ignored); no optional readiness items, Queues check, Setup Guide agent or auto re-check on focus. Only setup pieces of Sachin's that are new and not declined are ported, by hand, into our tree.
+
+## Unassign and the hidden assignee (19 Dec 2026)
+
+- **"Unassigned to open" is wanted behaviour, not a foreign change** (19 Dec): "the unassigned to open flow is the one we recently brought." Clearing the technician on an Assigned visit sends it back to Open. Hard rule 1 still holds, so the app must do it (the issue-event trigger), not a Jira automation; the FV automation and the global Open transition are to be replaced once the app does it (gap check proposal C, `fv-guide-gap-check-2026-12-18.md`).
+- **Assignee hidden while Open; assigning only through the transition screen** (19 Dec): "we want to hide assignee field when the ticket is open because we want to make sure that people will stick to transition screens to assign the technician, unassigning will again make it hidden and has to go through the transition screen." How to hide it and how to enforce it is not decided yet (proposal in the 19 Dec answer: hiding is cosmetic, so the event trigger also clears an assignee set in Open outside the Assign transition).
