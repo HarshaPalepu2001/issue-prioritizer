@@ -52,6 +52,9 @@ export function openHandoff(seal, { key, link, now = Date.now() } = {}) {
     const iv = Buffer.from(ivText, 'base64url');
     const sealed = Buffer.from(sealedText, 'base64url');
     if (iv.length !== 12 || sealed.length < 17) return null;
+    // One spelling per seal: the decoder ignores padding and stray characters,
+    // so a variant would open too but hash to a new used-once mark.
+    if (iv.toString('base64url') !== ivText || sealed.toString('base64url') !== sealedText) return null;
     const decipher = createDecipheriv('aes-256-gcm', keyFrom(key), iv);
     decipher.setAAD(Buffer.from(VERSION));
     decipher.setAuthTag(sealed.subarray(sealed.length - 16));

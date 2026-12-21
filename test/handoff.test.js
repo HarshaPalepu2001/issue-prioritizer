@@ -39,3 +39,22 @@ test('no seal without a key, tokens or links', () => {
   assert.equal(sealHandoff({ tokens: {}, links: [A], key: KEY }), null);
   assert.equal(sealHandoff({ tokens: TOKENS, links: [], key: KEY }), null);
 });
+
+test('a seal opens only in its one exact spelling, so a variant cannot dodge the used-once mark', () => {
+  const seal = sealHandoff({ tokens: TOKENS, links: [A], key: KEY, now: NOW });
+  const [version, iv, sealed] = seal.split('.');
+  // Node's base64url decoder ignores padding and stray characters and takes
+  // the standard alphabet too: each variant decodes to the same bytes.
+  const variants = [
+    `${version}.${iv}=.${sealed}`,
+    `${version}.${iv}.${sealed}=`,
+    `${version}.${iv.slice(0, 4)}!${iv.slice(4)}.${sealed}`,
+    `${version}.${iv}.${sealed.slice(0, 8)} ${sealed.slice(8)}`,
+    `${version}.${iv}.${sealed.replace(/-/g, '+').replace(/_/g, '/')}${/[-_]/.test(sealed) ? '' : '='}`
+  ];
+  for (const variant of variants) {
+    assert.notEqual(variant, seal);
+    assert.equal(openHandoff(variant, { key: KEY, link: A, now: NOW }), null, variant.slice(0, 40));
+  }
+  assert.deepEqual(openHandoff(seal, { key: KEY, link: A, now: NOW }), TOKENS);
+});
