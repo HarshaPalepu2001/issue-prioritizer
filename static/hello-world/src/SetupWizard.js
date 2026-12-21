@@ -532,16 +532,18 @@ function Readiness({ items }) {
   );
 }
 
-// One Finish item's Rovo chat message (`rovo`: { skill, prompt }, written out by the
-// server from the template). Jira's own skill makes the change; Re-check says
-// whether it got it right. The message stays out of sight unless Rovo chat
-// cannot take it: then it is shown to copy.
-function RovoAsk({ api, rovo: ask, children }) {
+// A Finish item's Rovo chat messages (`asks`: [{ label, prompt }], written out by
+// the server from the template), one button each. Jira's own skill makes the
+// change; Re-check says whether it got it right. A message stays out of sight
+// unless Rovo chat cannot take it: then the last one asked for is shown to copy.
+function RovoAsk({ api, asks, children }) {
   const [state, setState] = useState('');
-  const open = async () => {
+  const [ask, setAsk] = useState(asks[0]);
+  const open = async (chosen) => {
+    setAsk(chosen);
     try {
       if (!api.openRovo) throw new Error('Rovo chat cannot be opened from here.');
-      await api.openRovo(ask.prompt);
+      await api.openRovo(chosen.prompt);
       setState('open');
     } catch {
       setState('closed');
@@ -559,7 +561,9 @@ function RovoAsk({ api, rovo: ask, children }) {
   return (
     <div className="sw-rovo">
       <div className="sw-rovo-actions">
-        <button type="button" className="btn" onClick={open}>Set up with Rovo</button>
+        {asks.map((entry) => (
+          <button key={entry.label} type="button" className="btn" onClick={() => open(entry)}>{entry.label}</button>
+        ))}
         {children}
       </div>
       <div role="status">
@@ -578,6 +582,13 @@ function RovoAsk({ api, rovo: ask, children }) {
 // buttons: Rovo with the server's message, or Jira's own page. Harsha, 20 Dec:
 // the written-out steps and SLA lines were a workaround; "give them the
 // buttons to click". The check behind Done stays (16 Dec).
+// The request type gets one Rovo button per job left (`rovoSteps`: Create request
+// type, Add to portal group, Add form fields), as on final-trip (Harsha, 21 Dec:
+// "we should add all those buttons"); the SLAs keep one.
+const rovoAsks = (item) => (item.rovoSteps?.length
+  ? item.rovoSteps
+  : item.rovo ? [{ label: 'Set up with Rovo', ...item.rovo }] : []);
+
 function JiraItems({ items, nav, api }) {
   return (
     <ul className="sw-box sw-checks" aria-label="Additional Jira configurations">
@@ -591,12 +602,12 @@ function JiraItems({ items, nav, api }) {
             </div>
             {/* One line of why, so Re-check visibly answers (Harsha, 20 Dec). */}
             {!item.ok && item.detail && <div className="sw-hint sw-check-why">{item.detail}</div>}
-            {!item.ok && item.rovo && (
-              <RovoAsk api={api} rovo={item.rovo}>
+            {!item.ok && rovoAsks(item).length > 0 && (
+              <RovoAsk key={rovoAsks(item).map((ask) => ask.label).join()} api={api} asks={rovoAsks(item)}>
                 {item.link && <button type="button" className="btn" onClick={() => nav.open(item.link.path)}>{item.link.label}</button>}
               </RovoAsk>
             )}
-            {!item.ok && !item.rovo && item.link && (
+            {!item.ok && !rovoAsks(item).length && item.link && (
               <div className="sw-rovo-actions sw-rovo">
                 <button type="button" className="btn" onClick={() => nav.open(item.link.path)}>{item.link.label}</button>
               </div>
@@ -728,7 +739,7 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
       <dl className="sw-box sw-summary">
         <div><dt>Space</dt><dd>{name}</dd></div>
         <div><dt>Key</dt><dd className="num">{key}</dd></div>
-        <div><dt>Request types</dt><dd>{run.ids?.requestTypeId ? 'Book a field visit' : 'Needs a look'}</dd></div>
+        <div><dt>Request types</dt><dd>{run.ids?.requestTypeId ? (run.inputs?.nameTag ? `${run.inputs.nameTag} Book a field visit` : 'Book a field visit') : 'Needs a look'}</dd></div>
         <div><dt>People added</dt><dd className="num">{people}</dd></div>
       </dl>
 

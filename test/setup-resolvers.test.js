@@ -333,16 +333,8 @@ test('Start over is for admins only', async () => {
   await refusal(h.discardSetup({ runId: 'old' }, {}), new RegExp(NOT_ADMIN));
 });
 
-test('a test-names switch puts the space key on the run as its name tag; without it the run has none', async () => {
-  const on = handlers({ testNameTag: (key) => key });
-  await on.h.startSetup(INPUTS, { accountId: 'lead-1' });
-  assert.equal((await on.store.get('setup:run:run-1')).inputs.nameTag, 'NFV');
-
-  const off = handlers({ testNameTag: () => null });
-  await off.h.startSetup(INPUTS, { accountId: 'lead-1' });
-  assert.ok(!('nameTag' in (await off.store.get('setup:run:run-1')).inputs));
-
-  const none = handlers();
-  await none.h.startSetup(INPUTS, { accountId: 'lead-1' });
-  assert.ok(!('nameTag' in (await none.store.get('setup:run:run-1')).inputs));
+test('startSetup always puts the space key on the run as its name tag', async () => {
+  const { h, store } = handlers();
+  await h.startSetup(INPUTS, { accountId: 'lead-1' });
+  assert.equal((await store.get('setup:run:run-1')).inputs.nameTag, 'NFV');
 });

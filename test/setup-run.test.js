@@ -670,6 +670,21 @@ test('the workflow keeps FV\'s transition ids, Jira checks, the visit check and 
   assert.ok(body.statuses.every((s) => /^\d+$/.test(s.id)));
 });
 
+test('a keyed run names every transition with the space key and keeps its id (Harsha, 21 Dec)', async () => {
+  const fake = fakeJira();
+  const { run } = await runToEnd(fresh({ ...INPUTS, nameTag: INPUTS.key }), context(fake).ctx);
+  const [workflow] = workflowPayload(run, APP).workflows;
+  const key = run.inputs.key;
+  assert.deepEqual(workflow.transitions.map((t) => [t.id, t.name]), [
+    ['1', `${key} Create`], ['11', `${key} Assign technician`], ['71', `${key} Reassign technician`], ['21', `${key} Start trip`],
+    ['31', `${key} End trip`], ['41', `${key} Complete visit`], ['51', `${key} Log feedback and close`], ['61', `${key} Cancel visit`]
+  ]);
+  assert.equal(workflow.name, `${key}: Field Visit Workflow`);
+  // An untagged (older) run keeps the plain names.
+  const plain = workflowPayload((await runToEnd(fresh(), context(fakeJira()).ctx)).run, APP).workflows[0];
+  assert.equal(plain.transitions.find((t) => t.id === '21').name, 'Start trip');
+});
+
 test("the workflow's Jira-filled stamps are exactly FV's (read from mgtechdemo's workflow v14): who and when, with Jira's own tokens", async () => {
   const fake = fakeJira();
   const { run } = await runToEnd(fresh(), context(fake).ctx);
@@ -900,10 +915,9 @@ const WITH_A_GOAL = TEMPLATE_SLAS.filter((sla) => sla.goalHours !== null).map((s
 // The words that make Rovo put every listed field on the form (Harsha, 21 Dec:
 // "fields should be there at any cost") and make every SLA in one go.
 const EVERY_FIELD = 'Every field in this list must end up on the form, even if you cannot do anything else: their order and the required mark (*) do not matter, but do not leave any field out. Add each field by its name; the field ID picks the right one if more than one field has that name.';
-const ALL_SLAS = (key) => 'Create them one after another and do not stop after the first: when one is created, go straight on to the next until every SLA in the list exists. ' +
-  `Each name starts with the space key, ${key}, exactly as written. Each SLA has no pause conditions and uses the Sample 9-5 Calendar. ` +
-  `If an SLA with the same name, or the same name without "${key} " in front, already exists, change it to match instead of adding another. ` +
-  'If you cannot do part of this, do the rest and then tell me what you could not do.';
+const ALL_SLAS = (key, count) => `Each SLA name must start with the space key, ${key}, exactly as written. ` +
+  `For any SLA whose name (or the same name without "${key} " in front) already exists, update its settings to match instead of adding a duplicate. ` +
+  `${count > 1 ? `Issue all ${count} SLA tool calls in parallel in this same response without waiting; ` : ''}if any item fails, apply the rest and report what could not be set.`;
 
 /** A built space whose readiness passed, then the finish step. */
 async function finishChecked(prepare = () => {}, extra = {}) {
@@ -964,7 +978,8 @@ test('finish: a fresh space is not finished; each item says what the check found
   assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: NFV Time to dispatch (missing), NFV Time to start trip (missing), NFV Time to arrive on site (missing), NFV Time to resolution (missing), NFV Time to collect feedback (missing), NFV On-site time (missing).');
   assert.deepEqual(items.slas.link, { label: 'Open SLAs', path: '/jira/servicedesk/projects/NFV/settings/sla' });
   // Only the buttons' payload goes to the page: no written-out steps (Harsha, 20 Dec).
-  for (const item of Object.values(items)) assert.deepEqual(Object.keys(item).sort(), ['detail', 'id', 'label', 'link', 'ok', 'rovo']);
+  assert.deepEqual(Object.keys(items.portal).sort(), ['detail', 'id', 'label', 'link', 'ok', 'rovo', 'rovoSteps']);
+  assert.deepEqual(Object.keys(items.slas).sort(), ['detail', 'id', 'label', 'link', 'ok', 'rovo']);
   assert.ok(madeNothing, 'the check only reads');
   assert.ok(reads <= 12, `${reads} Jira reads`);
 });
@@ -987,6 +1002,65 @@ test('finish: with the group done and fields missing, the Rovo message asks dire
   assert.equal(head, `/manage-request-type In the Jira Service Management space NFV (Field Visits, service desk ID 7), add every one of these fields to the portal request form of the request type "${REQUEST_TYPE.name}" (request type ID ${run.ids.requestTypeId}): Site Address (field ID ${field('siteAddress')}), Visit Type (field ID ${field('visitType')}), Preferred Visit Date (field ID ${field('preferredVisitDate')}), Description (field ID description), Attachment (field ID attachment). ${EVERY_FIELD}`);
   assert.equal(rest.length, 1);
   assert.ok(!/portal group/.test(items.portal.rovo.prompt), 'the group is done: not asked again');
+});
+
+// One Rovo button per request type job, as on final-trip (Harsha, 21 Dec: "we
+// should add all those buttons"): Create request type, Add to portal group,
+// Add form fields, each shown only while its job is left.
+const stepIds = (item) => item.rovoSteps.map((step) => step.id);
+const PARTIAL_LINE = 'If you cannot do part of this, do the rest and then tell me what you could not do. Do not delete anything.';
+
+test('finish buttons: the group missing and every field on the form gives only Add to portal group, with the same message', async () => {
+  const { items } = await finishChecked();
+  assert.deepEqual(items.portal.rovoSteps.map(({ id, label }) => ({ id, label })), [{ id: 'group', label: 'Add to portal group' }]);
+  assert.equal(items.portal.rovoSteps[0].prompt, items.portal.rovo.prompt);
+});
+
+test('finish buttons: the group missing and the fields missing gives Add to portal group and Add form fields, each its own job', async () => {
+  const { run, items } = await finishChecked((fake) => detachBookingForm(fake));
+  const field = (key) => run.ids.fields[key].id;
+  assert.deepEqual(items.portal.rovoSteps.map(({ id, label }) => ({ id, label })), [
+    { id: 'group', label: 'Add to portal group' },
+    { id: 'fields', label: 'Add form fields' }
+  ]);
+  const [group, fields] = items.portal.rovoSteps;
+  const head = `/manage-request-type In the Jira Service Management space NFV (Field Visits, service desk ID 7), `;
+  const typeRef = `the request type "${REQUEST_TYPE.name}" (request type ID ${run.ids.requestTypeId})`;
+  assert.equal(group.prompt, `${head}add ${typeRef} to the "${PORTAL_GROUP}" portal group (portal group ID 1) so it appears on the customer portal.\n${PARTIAL_LINE}`);
+  assert.equal(fields.prompt, `${head}add every one of these fields to the portal request form of ${typeRef}: Site Address (field ID ${field('siteAddress')}), Visit Type (field ID ${field('visitType')}), Preferred Visit Date (field ID ${field('preferredVisitDate')}), Description (field ID description), Attachment (field ID attachment). ${EVERY_FIELD}\n${PARTIAL_LINE}`);
+  assert.ok(!/portal group/.test(fields.prompt), 'the fields button does not touch the group');
+  // The combined message stays for anything else that reads it.
+  assert.ok(items.portal.rovo.prompt.includes('\n1. Add it to the') && items.portal.rovo.prompt.includes('\n2. Add every one'));
+});
+
+test('finish buttons: in the group with fields missing gives only Add form fields, naming only the missing ones', async () => {
+  const { run, items } = await finishChecked((fake, ready) => {
+    fake.state.portalGroups[ready.ids.requestTypeId] = ['1'];
+    detachBookingForm(fake);
+    fake.state.portalFields[ready.ids.requestTypeId] = ['summary', ready.ids.fields.siteAddress.id, 'description'];
+  });
+  assert.deepEqual(stepIds(items.portal), ['fields']);
+  const prompt = items.portal.rovoSteps[0].prompt;
+  assert.ok(!prompt.includes(run.ids.fields.siteAddress.id), 'already on the form: not asked twice');
+  assert.ok(!prompt.includes('Description (field ID description)'));
+  assert.ok(prompt.includes(`Visit Type (field ID ${run.ids.fields.visitType.id})`));
+  assert.ok(prompt.includes('Attachment (field ID attachment)'));
+});
+
+test('finish buttons: with no request type, only Create request type, whose message also puts it in the group with every field', async () => {
+  const { run, items } = await finishChecked((fake, ready) => { delete ready.ids.requestTypeId; });
+  assert.deepEqual(items.portal.rovoSteps.map(({ id, label }) => ({ id, label })), [{ id: 'create', label: 'Create request type' }]);
+  const prompt = items.portal.rovoSteps[0].prompt;
+  assert.equal(prompt, items.portal.rovo.prompt);
+  assert.ok(prompt.includes(`create the request type "${REQUEST_TYPE.name}"`));
+  assert.ok(prompt.includes('\n1. Add it to the'));
+  for (const item of PORTAL_FORM) assert.ok(prompt.includes(`${item.name} (field ID ${item.id || run.ids.fields[item.key].id})`), item.name);
+});
+
+test('finish buttons: once the portal item is done, no step is left to ask for', async () => {
+  const { items } = await finishChecked((fake, ready) => doTheHandWork(fake, ready));
+  assert.equal(items.portal.ok, true);
+  assert.deepEqual(items.portal.rovoSteps, []);
 });
 
 test('finish: each item carries a Rovo chat message built from the template and this space\'s ids', async () => {
@@ -1017,10 +1091,10 @@ test('finish: each item carries a Rovo chat message built from the template and 
   assert.ok(slas.prompt.startsWith('/manage-sla '));
   assert.match(slas.prompt, /space NFV \(Field Visits\)/);
   for (const sla of TEMPLATE_SLAS) assert.ok(slas.prompt.includes(`- ${slaLine(sla, undefined, keyed(sla.name))}`), `${sla.name} is in the message with the space key, exactly as in the list`);
-  assert.ok(slas.prompt.includes('\n- NFV Time to dispatch: starts at Issue created; stops at Assigned or Cancelled;'));
-  // All six in one go, one after another (Harsha, 21 Dec: "create all 6 slas in one go").
-  assert.equal(slas.prompt.split('\n')[0], `/manage-sla In the Jira Service Management space NFV (Field Visits), create all 6 SLAs listed below, in this one request. ${ALL_SLAS('NFV')}`);
-  assert.ok(!/add one SLA/.test(slas.prompt));
+  assert.ok(slas.prompt.includes('\n- NFV Time to dispatch — Start: Issue created | Pause: none | Stop: any of Assigned, Cancelled | Goal: 2 h | Calendar: Sample 9-5 Calendar'));
+  // All six in parallel in one turn so all Confirm buttons show together (Harsha, 21 Dec).
+  assert.equal(slas.prompt.split('\n')[0], `/manage-sla In the Jira Service Management space NFV (Field Visits), build all 6 of these SLAs in parallel right now (emit all 6 Confirm actions together in this single response, do not wait between them): ${ALL_SLAS('NFV', 6)}`);
+  assert.ok(!/\bone\b|\bfirst\b/i.test(slas.prompt), 'never mention "one" or "first" so Rovo does not stop after creating a single SLA');
   assert.equal(slas.prompt.split('\n').length, TEMPLATE_SLAS.length + 1, 'one line per SLA after the instruction');
 });
 
@@ -1031,16 +1105,16 @@ test('finish: the SLA message lists only the SLAs still missing, so each Re-chec
     dropSla(fake, 'On-site time');
   });
   const lines = items.slas.rovo.prompt.split('\n');
-  assert.equal(lines[0], `/manage-sla In the Jira Service Management space NFV (Field Visits), create all 2 SLAs listed below, in this one request. ${ALL_SLAS('NFV')}`);
-  assert.deepEqual(lines.slice(1).map((line) => line.split(':')[0]), ['- NFV Time to start trip', '- NFV On-site time']);
+  assert.equal(lines[0], `/manage-sla In the Jira Service Management space NFV (Field Visits), build all 2 of these SLAs in parallel right now (emit all 2 Confirm actions together in this single response, do not wait between them): ${ALL_SLAS('NFV', 2)}`);
+  assert.deepEqual(lines.slice(1).map((line) => line.split(' — ')[0]), ['- NFV Time to start trip', '- NFV On-site time']);
 });
 
 test('finish: one SLA missing is asked for alone', async () => {
   const { items } = await finishChecked((fake, ready) => { doTheHandWork(fake, ready); dropSla(fake, 'Time to dispatch'); });
   const lines = items.slas.rovo.prompt.split('\n');
-  assert.ok(lines[0].includes('create the SLA listed below.'), lines[0]);
+  assert.ok(lines[0].includes('build this SLA in this space using these exact settings:'), lines[0]);
   assert.equal(lines.length, 2);
-  assert.ok(lines[1].startsWith('- NFV Time to dispatch: '));
+  assert.ok(lines[1].startsWith('- NFV Time to dispatch — '));
 });
 
 test('finish: SLAs that exist only twice are not asked of Rovo; when the check cannot read, all six are', async () => {
@@ -1426,7 +1500,7 @@ test('test names: ready, finish and the Rovo messages use the tagged names, and 
   assert.ok(items.portal.rovo.prompt.includes('NFV Site Address (field ID customfield_'));
   assert.ok(items.portal.rovo.prompt.includes(`NFV Site Address (field ID ${first.ids.fields.siteAddress.id})`));
   assert.ok(items.portal.rovo.prompt.includes(EVERY_FIELD));
-  assert.ok(items.slas.rovo.prompt.includes('- NFV Time to dispatch: starts at Issue created; stops at NFV Assigned or NFV Cancelled;'));
+  assert.ok(items.slas.rovo.prompt.includes('- NFV Time to dispatch — Start: Issue created | Pause: none | Stop: any of NFV Assigned, NFV Cancelled |'));
 
   // The admin (or Rovo) makes the group, the form and the six tagged SLAs.
   const field = (key) => first.ids.fields[key].id;

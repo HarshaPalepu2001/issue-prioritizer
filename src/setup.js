@@ -78,11 +78,9 @@ function forgeDeps() {
     // carrying this installation's link so the door can find it.
     shareUrl,
     publishLink: publishTechnicianLink,
-    // Test runs (temporary): in the development environment only, and only while the
-    // Forge variable FIELD_TRIP_TEST_NAMES is "on", a run's fields, statuses,
-    // resolutions, SLAs, request type and form are named "<KEY> <name>", so a run
-    // can never find or reuse an object that is not its own. See fv-template.js.
-    testNameTag: (key) => (getAppContext().environmentType === 'DEVELOPMENT' && process.env.FIELD_TRIP_TEST_NAMES === 'on' ? key : null),
+    // Every run prefixes its site-wide Jira objects (fields, statuses,
+    // resolutions, SLAs, work type, request type, forms) with the space key
+    // so spaces and sites never collide (Harsha, 21 Dec). See fv-template.js.
     saveSettings,
     now: () => Date.now(),
     newId: () => globalThis.crypto.randomUUID(),
@@ -258,8 +256,7 @@ export function createSetupHandlers(overrides = {}) {
       if (await openRun(latest, goneChecker())) {
         throw new SetupRefusal(`Setup of "${latest.inputs?.name}" isn't finished. Continue it from the start screen first.`, 409);
       }
-      const nameTag = deps.testNameTag ? deps.testNameTag(checked.inputs.key) : null;
-      const inputs = nameTag ? { ...checked.inputs, nameTag } : checked.inputs;
+      const inputs = { ...checked.inputs, nameTag: checked.inputs.key };
       const run = newRun({ runId: deps.newId(), inputs, adminAccountId: context.accountId || null, now: deps.now() });
       await writeRun(run);
       await store.set(LATEST_KEY, run.runId);

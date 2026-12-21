@@ -27,7 +27,7 @@
 
 import {
   ASSIGNEE_LOCKED_STATUSES, PORTAL_GROUP, SLA_CALENDAR, SLA_FIELD_TYPE,
-  TEMPLATE_SCREENS, TEMPLATE_TRANSITIONS, templateFor
+  TEMPLATE_SCREENS, templateFor
 } from './fv-template.js';
 import { ASSIGN_LOCK_PROPERTY, formsRoute, jiraText, validatorRuleKey } from './setup-run.js';
 import { checkSettings } from './settings-check.js';
@@ -128,7 +128,7 @@ const CHECKS = {
 
     const problems = [];
     const validatorKey = validatorRuleKey(ctx.app);
-    for (const transition of TEMPLATE_TRANSITIONS) {
+    for (const transition of tplOf(run).TEMPLATE_TRANSITIONS) {
       const live = (workflow.transitions || []).find((item) => String(item.id) === transition.id);
       if (!live) {
         problems.push(`the "${transition.name}" transition`);
@@ -203,12 +203,13 @@ export async function checkReadiness(run, ctx) {
 
 const hours = (millis) => `${millis / 3600000} h`;
 const statusName = (key, tpl) => (key === 'created' ? 'Issue created' : tpl.TEMPLATE_STATUSES.find((status) => status.key === key)?.name || key);
-const joined = (keys, tpl) => keys.map((key) => statusName(key, tpl)).join(' or ');
+const joined = (keys, tpl) => keys.map((key) => statusName(key, tpl)).join(', ');
 
-/** The SLA's line in the list the admin copies into Jira's SLA settings, under its name in Jira. */
+/** The SLA's line in the list the admin or Rovo puts into Jira's SLA settings, under its name in Jira. */
 export function slaLine(sla, tpl = templateFor(), name = sla.name) {
-  const goal = sla.goalHours === null ? 'no goal' : `goal ${hours(sla.goalHours * 3600000)} on the ${SLA_CALENDAR}`;
-  return `${name}: starts at ${joined(sla.start, tpl)}; stops at ${joined(sla.stop, tpl)}; never pauses; ${goal}.`;
+  const goal = sla.goalHours === null ? 'No target' : `${hours(sla.goalHours * 3600000)}`;
+  const stop = sla.stop.length > 1 ? `any of ${joined(sla.stop, tpl)}` : joined(sla.stop, tpl);
+  return `${name} — Start: ${joined(sla.start, tpl)} | Pause: none | Stop: ${stop} | Goal: ${goal} | Calendar: ${SLA_CALENDAR}`;
 }
 
 /**
@@ -247,11 +248,11 @@ const EVERY_FIELD = 'Every field in this list must end up on the form, even if y
   'their order and the required mark (*) do not matter, but do not leave any field out. ' +
   'Add each field by its name; the field ID picks the right one if more than one field has that name.';
 
-// All the missing SLAs in one request, one after another (Harsha, 21 Dec: "I want
-// rovo to create all 6 slas in one go with space key in the beginning").
-const allSlas = (key) => 'Create them one after another and do not stop after the first: when one is created, go straight on to the next until every SLA in the list exists. ' +
-  `Each name starts with the space key, ${key}, exactly as written. Each SLA has no pause conditions and uses the ${SLA_CALENDAR}. ` +
-  `If an SLA with the same name, or the same name without "${key} " in front, already exists, change it to match instead of adding another. ${ROVO_PARTIAL}`;
+// Every missing SLA requested in parallel in a single turn so all Confirm
+// buttons appear together — never mention "one" or "first" (Harsha, 21 Dec).
+const allSlas = (key, count) => `Each SLA name must start with the space key, ${key}, exactly as written. ` +
+  `For any SLA whose name (or the same name without "${key} " in front) already exists, update its settings to match instead of adding a duplicate. ` +
+  `${count > 1 ? `Issue all ${count} SLA tool calls in parallel in this same response without waiting; ` : ''}if any item fails, apply the rest and report what could not be set.`;
 
 const FINISH_GUIDES = {
   // What the check found shapes the message (Harsha, 21 Dec): only the steps
@@ -268,10 +269,14 @@ const FINISH_GUIDES = {
     const group = `the "${PORTAL_GROUP}" portal group${found.groupId ? ` (portal group ID ${found.groupId})` : ''} so it appears on the customer portal.`;
     const unasked = found.unasked || [];
     const fields = `${portalFormPrompt(run, unasked)}. ${EVERY_FIELD}`;
+    const groupStep = { id: 'group', label: 'Add to portal group', step: `Add it to ${group}`, alone: `add ${typeRef} to ${group}` };
     const steps = [];
-    if (found.needsGroup !== false) steps.push({ step: `Add it to ${group}`, alone: `add ${typeRef} to ${group}` });
-    if (unasked.length) steps.push({ step: `Add every one of these fields to its portal request form: ${fields}`, alone: `add every one of these fields to the portal request form of ${typeRef}: ${fields}` });
-    if (!steps.length) steps.push({ step: `Add it to ${group}`, alone: `add ${typeRef} to ${group}` });
+    if (found.needsGroup !== false) steps.push(groupStep);
+    if (unasked.length) steps.push({ id: 'fields', label: 'Add form fields', step: `Add every one of these fields to its portal request form: ${fields}`, alone: `add every one of these fields to the portal request form of ${typeRef}: ${fields}` });
+    // One button per job still left, as on final-trip (Harsha, 21 Dec: "we
+    // should add all those buttons"); none once the check passed.
+    const left = [...steps];
+    if (!steps.length) steps.push(groupStep);
     // Numbered steps, as Sachin Girish's message (Harsha, 20 Dec: "we will
     // make it 2 steps as sachin did"); editing names the request type's id, so
     // Rovo changes this one even if another has the same name (Sachin's 17 Dec idea).
@@ -280,9 +285,18 @@ const FINISH_GUIDES = {
       ? numbered(`create the request type "${tpl.REQUEST_TYPE.name}" for the ${tpl.WORK_TYPE.name} work type`)
       : steps.length === 1 ? steps[0].alone : numbered(`update ${typeRef}`);
     const desk = run.ids.serviceDeskId ? `, service desk ID ${run.ids.serviceDeskId}` : '';
+    const ask = (job) => rovoAsk('/manage-request-type', run, `${job}\n${ROVO_PARTIAL} Do not delete anything.`, desk);
+    const rovo = ask(task);
+    // `rovoSteps`: [{ id, label, skill, prompt }], one Rovo button each. With no
+    // request type yet, one Create button whose message also brings the group
+    // and every field; otherwise group and fields each on their own.
+    const rovoSteps = !typeId
+      ? [{ id: 'create', label: 'Create request type', ...rovo }]
+      : left.map(({ id, label, alone }) => ({ id, label, ...ask(alone) }));
     return {
       link: { label: 'Open request types', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/request-types` },
-      rovo: rovoAsk('/manage-request-type', run, `${task}\n${ROVO_PARTIAL} Do not delete anything.`, desk)
+      rovo,
+      rovoSteps
     };
   },
   // `found.missing`: the template SLAs this space does not have yet, as the
@@ -292,11 +306,13 @@ const FINISH_GUIDES = {
   slas: (run, found) => {
     const tpl = tplOf(run);
     const wanted = found.missing || tpl.TEMPLATE_SLAS;
-    const count = wanted.length === 1 ? 'the SLA listed below.' : `all ${wanted.length} SLAs listed below, in this one request.`;
+    const lead = wanted.length === 1
+      ? 'build this SLA in this space using these exact settings:'
+      : `build all ${wanted.length} of these SLAs in parallel right now (emit all ${wanted.length} Confirm actions together in this single response, do not wait between them):`;
     return {
       link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${run.inputs.key}/settings/sla` },
       rovo: wanted.length
-        ? rovoAsk('/manage-sla', run, `create ${count} ${allSlas(run.inputs.key)}\n` +
+        ? rovoAsk('/manage-sla', run, `${lead} ${allSlas(run.inputs.key, wanted.length)}\n` +
           wanted.map((sla) => `- ${slaLine(sla, tpl, slaNameIn(run, sla))}`).join('\n'))
         : null
     };

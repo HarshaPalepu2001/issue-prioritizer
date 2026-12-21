@@ -35,7 +35,6 @@ import {
   TEMPLATE_RESOLUTIONS,
   TEMPLATE_SCREENS,
   TEMPLATE_STATUSES,
-  TEMPLATE_TRANSITIONS,
   templateFor
 } from './fv-template.js';
 import { checkFinish, checkReadiness } from './setup-readiness.js';
@@ -698,8 +697,8 @@ export function workflowPayload(run, app) {
           layout: { x: index * 220, y: 0 }
         })),
         transitions: [
-          { id: '1', name: 'Create', type: 'INITIAL', toStatusReference: 'open', links: [] },
-          ...TEMPLATE_TRANSITIONS.map((transition) => {
+          { id: '1', name: tpl.CREATE_TRANSITION, type: 'INITIAL', toStatusReference: 'open', links: [] },
+          ...tpl.TEMPLATE_TRANSITIONS.map((transition) => {
             const required = transition.required.map((key) => fieldIdFor(run, key));
             const message = transition.message || `Fill in ${transition.required.map((key) => names[key] || key).join(', ')} first.`;
             const validators = [RULES.fieldRequired(required, message)];

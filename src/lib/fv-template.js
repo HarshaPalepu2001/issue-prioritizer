@@ -151,6 +151,9 @@ export const TEMPLATE_SCREENS = [
 //   resolution set on the way in
 //   stamp      a date field set to the transition's time by Jira
 //   stampUser  user fields set to whoever ran the transition, by Jira
+// Jira's own first transition into Open.
+export const CREATE_TRANSITION = 'Create';
+
 export const TEMPLATE_TRANSITIONS = [
   { id: '11', name: 'Assign technician', from: ['open'], to: 'assigned', screen: 'assign', required: ['assignee', 'visitRegion'], stampUser: ['dispatchedBy'] },
   { id: '71', name: 'Reassign technician', from: ['assigned'], to: 'assigned', screen: 'assign', required: ['assignee', 'visitRegion'], stampUser: ['dispatchedBy'] },
@@ -292,16 +295,18 @@ export const REQUEST_TYPE = {
   helpText: 'Give the full site address, with the building and PIN or postcode.'
 };
 
-// ── Test names ───────────────────────────────────────────────────────────
-// For test runs on a site that already has a real Field Visits space: with a
-// tag, every name Jira keeps site-wide (fields, statuses, resolutions, SLAs, the work type)
-// and the request type and form get the tag in front, so nothing in the run
-// can find, reuse or clash with an object that is not its own. Screens,
-// schemes and the workflow already start with the space key. With no tag
-// this is the template as written above, so a normal run is unchanged.
-// A run's tag is `run.inputs.nameTag`, fixed when the run starts.
+// ── Space-keyed names ────────────────────────────────────────────────────
+// Every Set up run sets `run.inputs.nameTag` to its space key (`KEY`), so
+// every Jira object it creates (fields, statuses, resolutions, SLAs, work type,
+// request type, forms, workflow transitions) carries the space key in front,
+// alongside screens, schemes and workflows (`KEY: ...`). Transitions keep their
+// ids (the app and its validator know them by id), only the names change. That keeps each space isolated on a
+// shared or reused site. `BASE` stays only for older untagged runs.
 
-const BASE = { TEMPLATE_FIELDS, TEMPLATE_STATUSES, TEMPLATE_RESOLUTIONS, TEMPLATE_SLAS, PORTAL_FORM, REQUEST_TYPE, WORK_TYPE, CHECKLIST_FORM };
+const BASE = {
+  TEMPLATE_FIELDS, TEMPLATE_STATUSES, TEMPLATE_RESOLUTIONS, TEMPLATE_SLAS, TEMPLATE_TRANSITIONS, CREATE_TRANSITION,
+  PORTAL_FORM, REQUEST_TYPE, WORK_TYPE, CHECKLIST_FORM
+};
 const tagged = new Map();
 
 export function templateFor(tag) {
@@ -314,6 +319,8 @@ export function templateFor(tag) {
     TEMPLATE_STATUSES: TEMPLATE_STATUSES.map(withName),
     TEMPLATE_RESOLUTIONS: TEMPLATE_RESOLUTIONS.map(withName),
     TEMPLATE_SLAS: TEMPLATE_SLAS.map(withName),
+    TEMPLATE_TRANSITIONS: TEMPLATE_TRANSITIONS.map(withName),
+    CREATE_TRANSITION: name(CREATE_TRANSITION),
     // A template field is renamed; a Jira system field (Description, Attachment) is not.
     PORTAL_FORM: PORTAL_FORM.map((field) => (field.key ? withName(field) : field)),
     REQUEST_TYPE: withName(REQUEST_TYPE),

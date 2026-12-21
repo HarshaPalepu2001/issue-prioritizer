@@ -4,6 +4,27 @@ Everything Harsha (the product owner) has decided across the Claude Code session
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 21 December 2026 — SLA Rovo prompt: structured specs for all missing SLAs in parallel, no "one" or "first" wording
+
+- Harsha: "let's not say start with one in sla, we will simply say you need to build all these slas in this space and this is how each and everything needs to be popupated with so that it will maintain properly, if we say start with one once one is complete the response is ending"; then after 4.12.0 still started with a single SLA: "still starting with one only, I want to see 6 confirm buttons so let's ask it to build parallely".
+- Rule: `/manage-sla` explicitly asks Rovo to build all N missing SLAs in parallel in a single response (emitting all N Confirm actions together without waiting between them) using structured `Start | Pause | Stop | Goal | Calendar` fields, and avoids "one" / "first" wording.
+
+## 21 December 2026 — Workflow transitions carry the space key as well
+
+- Harsha: "I also want the Space key name in front of everything we create the screens, the fields, the workflows, the transitions all those so that we have to definetly create and wire them accordingly so yes this also I want to see in prod."
+- Rule: a Set up run names its workflow transitions "<KEY> <name>" ("FT Start trip", "FT Create"), with the ids FV uses (11, 71, 21, 31, 41, 51, 61). Screen tab names stay plain (they belong to one screen). Production 4.11.0.
+
+## 21 December 2026 — Every Set up object uses the space key in both dev and prod
+
+- Harsha: "It should take the space key that we are using to create right now, all fields, workflows,screens everything that we need to create we need to create using the space key that the judge set for himself, work on this properly and deploy to prod, in the meanwhile I will uninstall the app in the background, we will start fresh you got me..?"
+- Rule: `startSetup` (`src/setup.js`) always sets `run.inputs.nameTag = checked.inputs.key` (in both production and development, no `FIELD_TRIP_TEST_NAMES` gate). So every created field, status, resolution, SLA, work type, request type, and form (`On-site completion checklist`, `Book a field visit`) carries `<KEY> ` in front, alongside `<KEY>: ` screens, schemes, and workflows. `SetupWizard.js` summary shows `<KEY> Book a field visit`. Supersedes "Temporary test names for Set up runs on mgtechdemo" (17 Dec) for keeping test-only prefixes gated to dev.
+
+## 21 December 2026 — Finish: the request type gets final-trip's three Rovo buttons
+
+- Asked for "the step where request types are added to portal, in the wizard with all required fields from final trip". Told that main's booking form step already puts all five fields on the portal, Harsha: "this is not happening, I don't see all 5 fields forget marking required for now, we should add all those buttons".
+- Rule: the Finish portal item shows one Rovo button per job left, as on `final-trip`: **Create request type** (only when the space has none; its message also puts it in the General group with every field), **Add to portal group** (only when it is not in General), **Add form fields** (only for fields the check finds unasked on the portal). Each opens Jira's own `/manage-request-type` with just that job. "Open request types" stays. SLAs keep their one button. Partly supersedes the 21 Dec merge rule below ("Not taken: the final-trip portal and Rovo flow"): the buttons are taken; final-trip's message wording ("— required", "add ONLY these fields") and optional Ready are still not.
+- The required mark stays out of the messages (the 21 Dec "at any cost" rule stands).
+
 ## 21 December 2026 — fork/main merged into codegeist; our Set up kept
 
 - Sachin Girish pushed his `final-trip` Set up wizard onto `fork/main` (`9a7b7c7`, 16:04 IST), then a QR code (`667f751`) and a space-create timeout fix (`f356b86`). A trial merge gave 11 conflicting files, nearly all in Set up.
