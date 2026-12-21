@@ -30,7 +30,7 @@ import { shareUrl } from './front-door.js';
 import { spaceByKey } from './spaces.js';
 import { loadSite, loadSpaces } from './settings.js';
 import { handleIssueEvent } from './jobs.js';
-import { lockSiteAddress, stampAssignment, stampProof } from './visit-jira.js';
+import { lockSite, readSitePrecision, stampAssignment, stampProof } from './visit-jira.js';
 import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
 import { handleTechnicianRequest } from './technician-app.js';
 import { forDispatcher } from './lib/technician-status.js';
@@ -240,6 +240,7 @@ managerResolver.define('assignVisit', (req) =>
 //   getVisitDispatch  who could take this visit ({ mode: 'none' } when the
 //                     viewer may not assign it or it can't be assigned now)
 //   getLiveTrip       the technician's trip location (src/live-trip.js)
+//   getSitePin        how exact the visit's Site Coordinates pin is
 const panelIssueKey = (req) => req.context?.extension?.issue?.key || null;
 
 managerResolver.define('getVisitDispatch', (req) =>
@@ -250,6 +251,18 @@ managerResolver.define('getVisitDispatch', (req) =>
       return { success: true, ...(await loadVisitDispatch(issueKey, await loadSite())) };
     } catch (error) {
       return pageError(error, 'Loading who could take this visit');
+    }
+  })
+);
+
+managerResolver.define('getSitePin', (req) =>
+  withRequestBudget(async () => {
+    try {
+      const issueKey = panelIssueKey(req);
+      if (!issueKey) return { success: true, precision: null, locked: false };
+      return { success: true, ...(await readSitePrecision(issueKey, await loadSpaces())) };
+    } catch (error) {
+      return pageError(error, 'Loading the site pin');
     }
   })
 );
@@ -338,8 +351,8 @@ export const technicianApp = handleTechnicianRequest;
 export async function issueEvents(event) {
   return withRequestBudget(async () => {
     const spaces = await loadSpaces();
-    // First, so the job list never caches an address that is about to go back.
-    await lockSiteAddress(event, spaces);
+    // First, so the job list never caches an address or pin about to go back.
+    await lockSite(event, spaces);
     await handleIssueEvent(event, spaces);
     await stampAssignment(event, spaces);
     await stampProof(event, spaces);

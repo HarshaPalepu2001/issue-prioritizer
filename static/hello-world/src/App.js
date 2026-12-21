@@ -61,14 +61,16 @@ function openIssue(key) {
 }
 
 // How close a customer's pin is to the door (see src/lib/geocoding.js).
-const PRECISION_TEXT = {
+// Worded as in the technician app (src/technician-page.js PRECISION_TEXT).
+export const PRECISION_TEXT = {
   exact: 'exact address',
   street: 'street only, not the building',
-  area: 'area only, not the building'
+  area: 'area only, not the building',
+  uncertain: 'approximate, the maps could not confirm it'
 };
 
 // How to get an exact pin, shown under any location that is not exact.
-const EXACT_PIN_HINT = 'For an exact pin, add the building or house number to Site Address, or type the exact "lat, lng" in Site Coordinates.';
+export const EXACT_PIN_HINT = 'For an exact pin, add the building or house number to Site Address, or type the exact "lat, lng" in Site Coordinates.';
 
 /** Distance and drive time, worded exactly as in the technician app. */
 function travelText(travel) {

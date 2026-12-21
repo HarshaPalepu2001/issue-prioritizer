@@ -30,6 +30,7 @@ import { STAGE_RULES, weakEndFlag } from './visit-rules.js';
 import { formatCoordinates, parseCoordinates } from './coordinates.js';
 import { haversineKm, isValidCoordinate } from './distance.js';
 import { precisionAtLeast } from '../spaces.js';
+import { siteLocked } from './address-lock.js';
 
 export const TRIP_LABELS = { start: 'Start trip', end: 'End trip' };
 
@@ -297,6 +298,35 @@ export function sitePrecision({ current, marker }) {
   if (!current) return null;
   if (!marker || marker.coordinates !== current || marker.byHand) return 'exact';
   return marker.precision || 'exact';
+}
+
+/**
+ * How exact a visit's pin is, for the Field Trip panel on the issue
+ * (Harsha, 21 Dec: an approximate pin is shown wherever the location
+ * shows). `fields` are the issue's fields with `project`; `visitSpaces` as
+ * field-visit-config.js visitSpacesFrom; `marker` the app's pin record.
+ * null when the issue is in no field visit space or has no pin.
+ */
+export function panelSitePrecision({ fields, visitSpaces, marker }) {
+  const space = visitSpaces?.[String(fields?.project?.id)];
+  const fieldId = space?.fields?.siteCoordinates;
+  if (!fieldId) return null;
+  return sitePrecision({ current: fields[fieldId] || null, marker: marker ?? null });
+}
+
+/**
+ * True once the visit's pin is fixed (Start trip and after,
+ * lib/address-lock.js siteLocked): the panel then says End trip has no
+ * distance check instead of how to fix the pin.
+ */
+export function panelSiteLocked({ fields, visitSpaces }) {
+  const space = visitSpaces?.[String(fields?.project?.id)];
+  return Boolean(space) && siteLocked(fields?.status?.id ?? null, space);
+}
+
+/** Every visit space's Site Coordinates field id, for one issue read that covers any space. */
+export function siteCoordinateFieldIds(visitSpaces) {
+  return [...new Set(Object.values(visitSpaces || {}).map((space) => space.fields?.siteCoordinates).filter(Boolean))];
 }
 
 // ---------------------------------------------------------------------------

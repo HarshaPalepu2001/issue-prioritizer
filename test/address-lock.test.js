@@ -1,7 +1,7 @@
 // Site Address is fixed from Start trip on (Harsha, 20 Dec): lib/address-lock.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addressToRestore, siteLocked } from '../src/lib/address-lock.js';
+import { addressToRestore, fieldToRestore, siteLocked } from '../src/lib/address-lock.js';
 
 const FIELD = 'customfield_13636';
 const OPEN = '1';
@@ -74,4 +74,29 @@ test('Site Coordinates stay put from Start trip on, follow the address before it
   assert.equal(siteLocked(Number(EN_ROUTE), SPACE), true, 'ids compared as text');
   assert.equal(siteLocked(null, SPACE), false);
   assert.equal(siteLocked(EN_ROUTE, {}), false, 'a space without assignable statuses keeps the old behaviour');
+});
+
+// Harsha, 21 Dec: "after start trip no more change even though the location
+// is exact or approximate". Site Coordinates is put back like the address.
+const PIN = 'customfield_13936';
+const pin = (minute, fromString, toString) => ({ id: String(++id), created: at(minute), items: [{ field: 'Site Coordinates', fieldId: PIN, fromString, toString }] });
+const restorePin = (histories) => fieldToRestore({ histories, fieldId: PIN, startStatusId: EN_ROUTE });
+
+test('Site Coordinates: free to change before Start trip, put back after it', () => {
+  assert.equal(restorePin([pin(1, null, '12.958811, 77.650888'), status(2, OPEN, ASSIGNED), pin(3, '12.958811, 77.650888', '12.959483, 77.650903')]), undefined);
+  // TT-5: typed by hand at 14:24, after Start trip at 13:23.
+  assert.deepEqual(
+    restorePin([pin(1, null, '12.958811, 77.650888'), status(2, ASSIGNED, EN_ROUTE), pin(3, '12.958811, 77.650888', '12.959483, 77.650903')]),
+    { value: '12.958811, 77.650888' }
+  );
+});
+
+test('Site Coordinates: cleared after Start trip is put back; put back asks for nothing more', () => {
+  assert.deepEqual(restorePin([status(2, ASSIGNED, EN_ROUTE), pin(3, '1, 2', null)]), { value: '1, 2' });
+  assert.equal(restorePin([status(2, ASSIGNED, EN_ROUTE), pin(3, '1, 2', '3, 4'), pin(4, '3, 4', '1, 2')]), undefined);
+});
+
+test('Site Coordinates: an address edit does not count as a pin edit, and the other way round', () => {
+  assert.equal(restorePin([status(2, ASSIGNED, EN_ROUTE), address(3, 'B', 'C')]), undefined);
+  assert.equal(restore([status(2, ASSIGNED, EN_ROUTE), pin(3, '1, 2', '3, 4')]), undefined);
 });

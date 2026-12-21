@@ -8,6 +8,10 @@
 .rb .btn.subtle:hover { background: var(--neutral-hover); }
 .rb :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
 
+/* Field Trip panel: the approximate-pin warning above the rest. */
+.rb-pin { padding-bottom: 0; }
+.rb-pin .flag { margin: 0; }
+
 .rb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 10px; border-bottom: 2px solid var(--border); }
 .rb-actions { display: inline-flex; gap: 8px; margin-left: auto; }
 .rb-empty { padding: 24px 0; color: var(--text-subtle); }

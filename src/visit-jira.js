@@ -21,9 +21,17 @@ import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { kvs } from '@forge/kvs';
 import { captureKey, visitFieldsToRead, visitSettingsKey, visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
-import { appendRefusal, createTripCapture, siteCoordinatesUpdate, sitePrecision } from './lib/trip-capture.js';
+import {
+  appendRefusal,
+  createTripCapture,
+  panelSiteLocked,
+  panelSitePrecision,
+  siteCoordinateFieldIds,
+  siteCoordinatesUpdate,
+  sitePrecision
+} from './lib/trip-capture.js';
 import { assigneeToRestore, assignmentFields, currentAssignment } from './lib/assignment.js';
-import { addressToRestore, siteLocked } from './lib/address-lock.js';
+import { fieldToRestore, siteLocked } from './lib/address-lock.js';
 import { proofStamp, stampsProofAt } from './lib/proof-stamp.js';
 import { effectiveSettings } from './lib/workflow-validator.js';
 import { isInServiceArea } from './lib/ola-maps.js';
@@ -264,42 +272,47 @@ export async function stampAssignment(event, spaces) {
 }
 
 /**
- * Site Address is fixed from Start trip on (lib/address-lock.js): when an
- * event says the address of a started visit changed, put back the address it
- * started with. Cost: nothing unless the event's changelog has the space's
- * address field; then one history read, and one write only when it differs.
- * Never throws: a failure is logged and the next address event repairs it.
+ * Site Address and Site Coordinates are fixed from Start trip on
+ * (lib/address-lock.js): when an event says either changed on a started
+ * visit, put back the value it had at Start trip. Both in one write when
+ * both changed. Cost: nothing unless the event's changelog has one of the
+ * two fields; then one history read, and one write only when one differs.
+ * Never throws: a failure is logged and the next such event repairs it.
  */
-export async function lockSiteAddress(event, spaces) {
+export async function lockSite(event, spaces) {
   const issueKey = event?.issue?.key;
   const items = event?.changelog?.items;
   if (!issueKey || event.eventType !== 'avi:jira:updated:issue' || !Array.isArray(items)) return;
   const projectId = event.issue.fields?.project?.id;
+  const lockedFields = (space) => [space.addressField, space.visit?.fields?.siteCoordinates].filter(Boolean);
   const candidates = Object.values(spaces || {}).filter((space) =>
-    space?.visit?.trips?.start?.toStatus && space.addressField &&
+    space?.visit?.trips?.start?.toStatus &&
     (!projectId || String(space.id) === String(projectId)) &&
-    items.some((item) => item.fieldId === space.addressField));
+    items.some((item) => lockedFields(space).includes(item.fieldId)));
   // Without the project in the event, a field shared by two spaces cannot say which.
   if (candidates.length !== 1) return;
   const [space] = candidates;
+  const changed = lockedFields(space).filter((fieldId) => items.some((item) => item.fieldId === fieldId));
 
   try {
-    const restore = addressToRestore({
-      histories: await getHistories(issueKey),
-      addressFieldId: space.addressField,
-      startStatusId: space.visit.trips.start.toStatus
-    });
-    if (!restore) return;
+    const histories = await getHistories(issueKey);
+    const fields = {};
+    for (const fieldId of changed) {
+      const restore = fieldToRestore({ histories, fieldId, startStatusId: space.visit.trips.start.toStatus });
+      if (restore) fields[fieldId] = restore.value;
+    }
+    if (!Object.keys(fields).length) return;
     // REST v2 takes plain text for both single- and multi-line text fields.
     const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/2/issue/${issueKey}?overrideScreenSecurity=true`, {
       method: 'PUT',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fields: { [space.addressField]: restore.value } })
+      body: JSON.stringify({ fields })
     });
-    await ensureOk(response, `Putting the Site Address back on ${issueKey}`);
-    console.warn('Site Address changed after Start trip; the address the trip started with was put back', { issueKey });
+    await ensureOk(response, `Putting the site back on ${issueKey}`);
+    const which = Object.keys(fields).map((fieldId) => (fieldId === space.addressField ? 'Site Address' : 'Site Coordinates'));
+    console.warn('Site changed after Start trip; the value the trip started with was put back', { issueKey, fields: which });
   } catch (error) {
-    console.error(`Keeping the Site Address of ${issueKey} failed:`, error?.message || error, error?.details || '');
+    console.error(`Keeping the site of ${issueKey} failed:`, error?.message || error, error?.details || '');
   }
 }
 
@@ -384,6 +397,35 @@ export const captureTrip = createTripCapture({
   now: () => Date.now(),
   log: console
 });
+
+/**
+ * How exact a visit's Site Coordinates pin is, for the Field Trip panel on
+ * the issue: { precision, locked }. precision: 'exact', 'street', 'area',
+ * 'uncertain', or null (no pin, or not a field visit); locked: the pin is
+ * fixed since Start trip. Read as the viewer, so only someone who can see the
+ * visit learns it; Jira's 404 for an issue they cannot see is null.
+ *
+ * Cost: one Jira read (project + the Site Coordinates fields) and one
+ * storage read per panel open. Nothing is written.
+ */
+export async function readSitePrecision(issueKey, spaces) {
+  const visitSpaces = visitSpacesFrom(spaces);
+  const fieldIds = siteCoordinateFieldIds(visitSpaces);
+  if (fieldIds.length === 0) return { precision: null, locked: false };
+  const [response, marker] = await Promise.all([
+    requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}?fields=${['project', 'status', ...fieldIds].join(',')}`, {
+      headers: { Accept: 'application/json' }
+    }),
+    kvs.get(siteKey(issueKey))
+  ]);
+  if (response.status === 404) return { precision: null, locked: false };
+  await ensureOk(response, `Loading ${issueKey}`);
+  const issue = await response.json();
+  return {
+    precision: panelSitePrecision({ fields: issue.fields, visitSpaces, marker }),
+    locked: panelSiteLocked({ fields: issue.fields, visitSpaces })
+  };
+}
 
 /**
  * "Site located": keep Site Coordinates in step with each visit's geocoded

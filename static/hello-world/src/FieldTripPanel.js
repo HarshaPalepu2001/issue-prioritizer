@@ -6,6 +6,8 @@
 //     free technician; Let Rovo decide for this one visit (Rovo's ranked
 //     picks arrive here live); Assign on any name.
 //   - Otherwise: the technician's trip location (LiveTrip).
+//   - Either way, above it: a warning when Site Coordinates is an
+//     approximate pin, with how to make it exact (Harsha, 21 Dec).
 // Every number is Field Trip's (src/dispatch.js loadVisitDispatch). Assign
 // re-checks that the visit and the technician have not changed meanwhile.
 // It loads when opened, when the tab comes back into view, on Refresh and
@@ -13,7 +15,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { invoke, rovo, router, view } from '@forge/bridge';
-import { Avatar } from './App';
+import { Avatar, EXACT_PIN_HINT, PRECISION_TEXT } from './App';
 import { ageText, AssignBar, slaAtRisk, StateIcon } from './Manager';
 import LiveTrip from './LiveTrip';
 import { RovoPicks, openText } from './RovoBoard';
@@ -259,6 +261,46 @@ export function TechnicianAppLink() {
   );
 }
 
+/**
+ * "Approximate pin" on the visit, when Site Coordinates is not an exact
+ * building, with how to make it exact (before Start trip) or that End trip
+ * has no distance check (after it: the pin is then fixed). One resolver call when the panel
+ * opens and when the tab comes back into view (after editing the address
+ * elsewhere); nothing shown for an exact pin, no pin, or a failed read.
+ */
+function SitePinNote() {
+  const [pin, setPin] = useState(null);
+
+  useEffect(() => {
+    let live = true;
+    const load = () =>
+      invoke('getSitePin')
+        .then((result) => live && result?.success && setPin({ precision: result.precision, locked: result.locked === true }))
+        .catch(() => {});
+    const onShow = () => {
+      if (document.visibilityState === 'visible') load();
+    };
+    load();
+    document.addEventListener('visibilitychange', onShow);
+    return () => {
+      live = false;
+      document.removeEventListener('visibilitychange', onShow);
+    };
+  }, []);
+
+  if (!pin?.precision || pin.precision === 'exact') return null;
+  return (
+    <div className="rb rb-pin">
+      <div className="flag warn">
+        <strong>Approximate pin</strong>
+        Site Coordinates: {PRECISION_TEXT[pin.precision] || PRECISION_TEXT.area}.{' '}
+        {/* From Start trip on the pin is fixed (Harsha, 21 Dec): nothing to fix, no 50 m rule. */}
+        {pin.locked ? 'Fixed since Start trip; End trip has no distance check.' : EXACT_PIN_HINT}
+      </div>
+    </div>
+  );
+}
+
 export default function FieldTripPanel() {
   const [answer, setAnswer] = useState(null);
   const [error, setError] = useState(null);
@@ -284,6 +326,7 @@ export default function FieldTripPanel() {
   if (!answer) return <div className="rb">Loading…</div>;
   return (
     <>
+      <SitePinNote />
       {answer.mode !== 'dispatch' ? <LiveTrip /> : <VisitDispatch answer={answer} reload={load} />}
       <TechnicianAppLink />
       <AuditorBar />

@@ -14,7 +14,10 @@ import {
   jiraDateTime,
   mapUrl,
   MAX_REFUSALS,
+  panelSiteLocked,
+  panelSitePrecision,
   previousValues,
+  siteCoordinateFieldIds,
   siteCoordinatesUpdate,
   sitePrecision,
   tripFields,
@@ -712,6 +715,36 @@ test('Site Coordinates: how exact the pin in the field is', () => {
   assert.equal(is(HAND_PIN, appPin('A', SITE, 'area')), 'exact', 'changed by hand since: a person set it');
   assert.equal(is(own, null), 'exact', 'no record: a person set it');
   assert.equal(is(own, { address: 'A', coordinates: own }), 'exact', 'written before precision was recorded: only exact pins were');
+});
+
+test('Field Trip panel: how exact the visit\'s pin is, for any space, or null', () => {
+  const visitSpaces = { [FV.id]: FV };
+  const own = formatCoordinates(SITE);
+  const panel = (fields, marker) => panelSitePrecision({ fields: { project: FV_PROJECT, ...fields }, visitSpaces, marker });
+  assert.equal(panel({ [F.siteCoordinates]: own }, appPin('A', SITE, 'area')), 'area', 'approximate pin: shown');
+  assert.equal(panel({ [F.siteCoordinates]: own }, appPin('A', SITE, 'uncertain')), 'uncertain');
+  assert.equal(panel({ [F.siteCoordinates]: own }, appPin('A', SITE)), 'exact');
+  assert.equal(panel({ [F.siteCoordinates]: HAND_PIN }, appPin('A', SITE, 'area')), 'exact', 'set by hand since');
+  assert.equal(panel({ [F.siteCoordinates]: null }, appPin('A', SITE, 'area')), null, 'no pin');
+  assert.equal(panel({}, undefined), null, 'field not returned, no record');
+  assert.equal(
+    panelSitePrecision({ fields: { project: { id: '99999' }, [F.siteCoordinates]: own }, visitSpaces, marker: appPin('A', SITE, 'area') }),
+    null,
+    'not a field visit space'
+  );
+  assert.equal(panelSitePrecision({ fields: { project: FV_PROJECT }, visitSpaces: {}, marker: null }), null, 'unconfigured site');
+  assert.equal(panelSitePrecision({ fields: undefined, visitSpaces, marker: null }), null, 'no issue fields');
+  assert.deepEqual(siteCoordinateFieldIds({ a: FV, b: FV, c: { fields: {} } }), [F.siteCoordinates], 'one id per field, spaces without one skipped');
+  assert.deepEqual(siteCoordinateFieldIds(undefined), []);
+});
+
+test('Field Trip panel: the pin is fixed from Start trip on', () => {
+  const visitSpaces = { [FV.id]: FV };
+  const locked = (statusId) => panelSiteLocked({ fields: { project: FV_PROJECT, status: { id: statusId } }, visitSpaces });
+  assert.equal(locked(STATUS.ASSIGNED), false, 'before Start trip: the hint says how to fix it');
+  assert.equal(locked(STATUS.EN_ROUTE), true, 'from Start trip on');
+  assert.equal(panelSiteLocked({ fields: { project: FV_PROJECT }, visitSpaces }), false, 'status not read');
+  assert.equal(panelSiteLocked({ fields: { project: { id: '99999' }, status: { id: STATUS.EN_ROUTE } }, visitSpaces }), false, 'not a visit');
 });
 
 test('load: 1,000 visits through the flow stay fast and leave no storage behind', async () => {
