@@ -11,6 +11,7 @@
 // No Forge imports: unit tested with plain Node.
 
 import { adfToText } from './adf.js';
+import { clockTime } from './clock-time.js';
 import { REPORT_FIELDS } from './settings-check.js';
 import { summarizeSla } from './sla.js';
 import { localDate } from './technician-status.js';
@@ -18,6 +19,7 @@ import { jqlField } from './tickets.js';
 import { isSameMoment, isTripOf, tripDestination } from './trip-snapshot.js';
 import { attachmentFacts, changeFacts, commentFacts, formFacts, otherFields, slaClockFacts } from './visit-evidence.js';
 import { visitExceptions } from './visit-exceptions.js';
+import { isTime, reachedFields } from './visit-stages.js';
 import { navigationTarget } from './visit-destination.js';
 import { metresBetween, timeOf } from './visit-rules.js';
 import { PIN_ARRIVAL_RADIUS_M } from '../field-visit-config.js';
@@ -146,6 +148,22 @@ export function withoutPlaces(value) {
   );
 }
 
+const DATE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)$/;
+
+/**
+ * `value` with every date-time in it, at any depth, as the clock time in
+ * `timeZone` ("21 Dec 2026, 22:06"): told to convert them itself, Rovo gave
+ * one in UTC (BV-1, 24 Dec 2026). A text that only mentions one is left
+ * alone, and all are without a time zone.
+ */
+export function withClockTimes(value, timeZone) {
+  if (!timeZone) return value;
+  if (typeof value === 'string') return DATE_TIME.test(value) && timeOf(value) !== null ? clockTime(value, timeZone) : value;
+  if (Array.isArray(value)) return value.map((entry) => withClockTimes(entry, timeZone));
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withClockTimes(entry, timeZone)]));
+}
+
 /** A Jira field value as plain text or number: a user's name, an option. */
 function plain(value) {
   if (value === undefined || value === null) return null;
@@ -156,6 +174,14 @@ function plain(value) {
 
 const round = (value) => (Number.isFinite(value) ? Math.round(value) : null);
 
+/** How far the phone's clock was off the server's at a trip reading. */
+function phoneClockText({ capturedAt, deviceTime }) {
+  const [server, phone] = [capturedAt, deviceTime].map(timeOf);
+  if (server === null || phone === null) return null;
+  const seconds = Math.round((phone - server) / 1000);
+  return seconds === 0 ? 'the same as the server' : `${Math.abs(seconds)} s ${seconds < 0 ? 'behind' : 'ahead of'} the server`;
+}
+
 /** One trip reading (issue property fieldtrip.capture.start|end), no place. */
 function captureFacts(record) {
   if (!record || typeof record !== 'object') return null;
@@ -163,7 +189,7 @@ function captureFacts(record) {
     source: record.source || null,
     capturedAt: record.capturedAt || null,
     gpsAccuracyM: round(record.accuracy),
-    phoneClock: record.deviceTime || null,
+    phoneClock: phoneClockText(record),
     mockLocation: typeof record.mock === 'boolean' ? record.mock : null,
     route: record.route ? withoutPlaces(record.route) : null
   };
@@ -250,14 +276,19 @@ function arrivalPin(end, endedAt) {
  *   frozen     { trip } or { error }: the frozen trip of a visit under the
  *              two-map check, for `arrivalCheck`; null on every other visit,
  *              whose trail has no such key but `trip.arrivalPin`
+ *   slas       { values } Jira's SLA list of the ticket, which has clocks
+ *              the ticket itself leaves out, or { error }: then the
+ *              ticket's own are used, and `exceptions` says so
  * A stamp that is empty on the ticket but has a value in its history is
  * given from history and named in `fromTicketHistory`. A report field this
  * space has no id for (src/settings.js loadReportFields) is named in
  * `fieldsNotSetUp`: it was not read, which is not the same as empty.
+ * Any other empty answer says why: "not there yet", "not recorded", or
+ * "cancelled before this" (src/lib/visit-stages.js).
  * `exceptions` is the finished list for Rovo to repeat, its times in
  * `timeZone` (src/lib/visit-exceptions.js).
  */
-export function trailAnswer({ issue, space, capture = {}, refusals = null, history = null, frozen = null, histories = null, forms = {}, timeZone = null }) {
+export function trailAnswer({ issue, space, capture = {}, refusals = null, history = null, frozen = null, histories = null, forms = {}, slas = {}, timeZone = null }) {
   const fields = issue?.fields || {};
   const ids = trailFieldIds(space);
   const fromTicketHistory = [];
@@ -347,22 +378,34 @@ export function trailAnswer({ issue, space, capture = {}, refusals = null, histo
     ...(forms.error ? { formsError: forms.error } : {}),
     comments: commentFacts(fields.comment),
     changes: changeFacts(histories),
-    slaClocks: slaClockFacts(fields)
+    slaClocks: slaClockFacts(slas.values ?? fields)
   };
   // Filled in as the answer above was built.
   answer.fromTicketHistory = fromTicketHistory;
   // Named, since Rovo filled an empty one from the evidence (FV-10, 24 Dec).
-  answer.emptyTimes = Object.keys(answer.timeline).filter((name) => /(At|Date)$/.test(name) && isEmpty(answer.timeline[name]));
+  answer.emptyTimes = Object.keys(answer.timeline).filter((name) => isTime(name) && isEmpty(answer.timeline[name]));
   answer.fieldsNotSetUp = REPORT_FIELDS.filter((name) => !ids[name]);
   const { stages, trips, reachedOption } = space?.visit || {};
   const statusId = fields.status?.id;
   const outcome = ids.feedbackCallOutcome ? fields[ids.feedbackCallOutcome] : null;
+  const stage = stages?.[statusId] ?? (statusId && statusId === trips?.start?.fromStatus ? 'assigned' : null);
+  const isSetUp = (name) => name === 'closedAt' || Boolean(ids[name]);
   answer.exceptions = visitExceptions(answer, {
-    stage: stages?.[statusId] ?? (statusId && statusId === trips?.start?.fromStatus ? 'assigned' : null),
-    isSetUp: (name) => name === 'closedAt' || Boolean(ids[name]),
+    stage,
+    isSetUp,
     customerReached: Boolean(reachedOption) && ((outcome?.id && outcome.id === reachedOption.id) || answer.timeline.feedbackCallOutcome === reachedOption.value),
-    timeZone
+    timeZone,
+    slaError: slas.error
   });
+  // Last, since all of the above reads an empty field as empty.
+  const reached = reachedFields(answer.timeline, stage);
+  // A finished status that is no stage of the visit: it was cancelled.
+  const notReached = !stage && fields.status?.statusCategory?.key === 'done' ? 'cancelled before this' : 'not there yet';
+  for (const part of [answer.timeline, answer.completion]) {
+    for (const name of Object.keys(part)) {
+      if (isEmpty(part[name]) && isSetUp(name)) part[name] = reached.includes(name) ? 'not recorded' : notReached;
+    }
+  }
   return answer;
 }
 

@@ -271,7 +271,7 @@ test('the Auditor asks Jira as the person, and storage only for what Jira does n
   w.costs();
   await w.trail();
   const { storage, maps, jira } = w.costs();
-  assert.deepEqual([storage, maps, jira], [{ 'get pin': 1, 'get pintrip': 1 }, 0, 7]);
+  assert.deepEqual([storage, maps, jira], [{ 'get pin': 1, 'get pintrip': 1 }, 0, 8], 'its SLA list is the eighth');
   w.visit.isHidden = true;
   w.costs();
   const hidden = await w.trail();

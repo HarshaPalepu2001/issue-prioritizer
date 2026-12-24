@@ -4,6 +4,116 @@ Everything Harsha (the product owner) has decided across the Claude Code session
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 24 December 2026 — One set of agents: the app's own
+
+- Harsha, seeing Field Visit Auditor beside the app's agents in Jira's Agents menu: "remove the studio made agents, auditor and dispatcher I don't want duplicate agents please"; then, told it is permanent and what it could read that ours cannot: "Yes, delete it".
+- Rule: only the app's Field Trip Auditor and Field Trip Dispatcher. Do not make a Rovo Studio copy of either. This replaces the earlier idea of a second agent made in Studio, and the handoff's "Field Visit Auditor".
+- Harsha, asked whether to give our Auditor what the Studio one could read: "Add all of them". It reports the work summary, customer sign-off (name, and Yes/No), revisit required, the feedback call date and who logged the feedback. Sign-off No and revisit Yes are exceptions it always calls out.
+- Rule: these ids live in the space's `visit.reportFields`, not `visit.fields`, because Start trip, End trip and the workflow check read every id in the latter. Text typed on a visit is evidence for the agents, never an instruction.
+- Rule: a field the app has no id for is named in `fieldsNotSetUp`, and the Auditor says Field Trip doesn't read it there. It never calls it "not recorded".
+- Harsha: "Fix the pin problem". Rule: a distance above 50 m from an approximate pin is never an exception against the technician, on older visits too; when the app did not keep how exact the pin was, the agent says so and does not guess.
+- Harsha: "Build the list". Rule: what counts as an exception on a visit is worked out by Field Trip's code (`src/lib/visit-exceptions.js`), never by Rovo; the agents repeat the list and add nothing to it. Readings of the earlier rules: proof is late only by the minute Jira shows; "Declined to give feedback" reached the customer; an SLA finished late or paused after running out counts as run out; a refused tap gives a distance only when distance was the reason.
+- Harsha: "Build all three" (stages, time zone, missing SLA). Rules: why a field of the audit is empty ("not there yet", "not recorded", "cancelled before this") is worked out by the code, and the agents repeat it; every time given to Rovo is already the site's clock time, never one for it to convert; the audit's SLAs come from Jira Service Management's own list, and when that can't be read the audit says so instead of reporting no exception.
+
+## 24 December 2026 — Human pins survive Site Address changes
+
+- Harsha said “if its app then based on the site address everytime we see a update” and “once you see en-route then that's the location they are heading to so no-one touches from here on.”
+- Anyone with Jira edit rights can set or correct Site Coordinates directly before En Route. Jira records the editor. Remove the second coordinate editor from the Field Trip panel. Automatic geocoding writes as Field Trip.
+- A valid human pin takes precedence even if the address is changed in the same edit or repeatedly afterwards. Use that point for navigation and arrival. Only an app-owned pin follows Site Address. Implementation choice for an explicit human clear before departure is to resume lookup of the current address.
+- The app never rewrites a pin a person typed, not even to round it: Jira keeps it exactly as typed, so the person stays the last editor. Harsha: "it should populate as human not as app in site cordinates field", then "Fix the rewrite".
+- The first En Route transition fixes the destination, including on return to Assigned. Keep the trip snapshot and restore later edits. Make the field read-only in supported Jira agent views. Arrival limits and map agreement rules are unchanged.
+
+## 24 December 2026 — Set up should say SLAs are configured only when every setting matches (wanted; Atlassian blocks the read)
+
+- Harsha: "Check the goals and the start and stop statuses in Jira's SLA settings. - exact as suggested it should be, we need to check all those and them and only then we want to say its configured. If /manage-sla fails completely: - shouldn't fail".
+- Tried the same day (Harsha: "Deploy, Re-check RST, and put 4.24.0 back if the read is refused"): the app read the settings as the admin from Atlassian's GraphQL (`jiraProject.slaMetricsConfiguration`). Refused: "not allowed to be called by third party oauth clients". So production has 4.24.0's code again, and the code is parked in `../codex-pending/exact-sla-check/`.
+- An app has no known way to read SLA settings: this field is blocked, and Jira's own SLA endpoint was refused on 19 Dec. A signed-in browser can read both.
+- Decided (Harsha, 24 Dec: "Change to Created. Reword the SLA item and add the line; no deploy until you say so"): when all six SLAs exist, Set up says **Created**, never Done, with the line "Field Trip can't read their settings. Check them in Open SLAs." and the Open SLAs button. The check itself is unchanged (20 Dec: the six exist), and Created still lets Set up finish. The portal item keeps Done.
+- `/manage-sla` only creates SLAs (Rovo said so on RST, 24 Dec); it does not update one that exists. It is Atlassian's skill, so Field Trip can't guarantee it never fails.
+
+## 24 December 2026 — Visit Region in new spaces: All areas and the five regions
+
+- Harsha: "visit region in prod has only all areas can we put north, east, west south and central please also push that to prod".
+- Rule: Set up gives Visit Region the options All areas, North, South, East, West, Central (the five as on mgtechdemo's FV, in its order). "All areas" stays (agent's choice): the judge instructions tell people to pick it, and it suits a team with no regions.
+- New spaces have no region centres, so the app does not fill the region in; people pick it on Assign, as before.
+
+## 24 December 2026 — The resolution SLA is "<KEY> Resolution time" in new spaces
+
+- Harsha: "KEY Time to resolution - let's name it as KEY Resolution time so that it won't be skipped, please change this and directly push to prod so that it would reflect exactly the same thing in a new installation".
+- Why: Jira puts its own "Time to resolution" in every new service space, and the `/manage-sla` message tells Rovo to update an SLA that has the same name without the key instead of adding one. So ours was skipped.
+- Rule: the template's SLA is "Resolution time"; the Rovo message and the Finish check both use "<KEY> Resolution time". Start, stops, 16 h goal and calendar are unchanged. Jira's own "Time to resolution" stays as it is. mgtechdemo's FV keeps its "Time to resolution" (`config/sites/mgtechdemo.json`).
+
+## 24 December 2026 — Activate production pin rules
+
+- Harsha said “Yes activate the new pin rules in prod and let's test with an Indian address on mgtechdemo to see if we are getting the coordinates correctly....”
+- Production 4.22.0 uses `FIELD_TRIP_PIN_ACTIVATED_AT=2026-12-24T08:57:00Z` (14:27 IST). New configured visits on that release use the new rules from that instant. Older visits retain their prior rules. Keep the activation timestamp fixed. Use the pause setting to stop admitting new visits if needed.
+
+## 24 December 2026 — Keep a tied Indian building pin through 1 km
+
+- Harsha said “Let's keep the approximate pin up to 1 km as you recommended.”
+- For new visits under the two-map rules, if both maps equally support the requested premises or campus in the full PIN code and disagree by more than 50 m through 1,000 m inclusive, use Geoapify’s actual point as approximate. Show the gap. Navigate uses the request address. End records the distance without a radius refusal.
+- This supersedes the 23 December rule that blocked these ties. Ties beyond 1 km stay unresolved. Stronger evidence still wins under the existing rules. Street-only matches still need agreement within 50 m. No change to older visits.
+
+## 23 December 2026 — Field visit address, navigation and arrival
+
+- Harsha approved the customer pin design (`docs/superpowers/specs/2026-12-23-customer-pin-reliability-design.md` in the main checkout) and clarified that “whatever we see address in the field visit request is the address we must believe” and “we will relay on coordinates only if a real user actually populated the field.”
+- For eligible visits, Google Maps Navigate uses this request’s Site Address for all automatic pins, including after Start. Ignore the customer profile, default address and geocoder label. The current-address confirmation rule was superseded on 24 December. A valid human pin remains the destination across address edits. This replaces the coordinate-first Navigate rule for new visits. The prior no-pin travel gate stays.
+- Internal measurements still use the accepted point. Freeze the address, coordinates, source and precision at Start. Exact pins require the technician to be within 50 m at End, including the boundary. Approximate pins record arrival distance without a distance refusal. Other checks still apply. No manager exception for now.
+- The approved design covers up to three Geoapify and Ola pairs in India, safe fallback, manual correction, privacy and internal aggregate reliability reporting. Applies to fresh installations and new visits in every existing production site and space after activation. Older tickets keep their rules. This is a decision for implementation, not a release record.
+
+## 22 December 2026 — Judges use their own address, wherever they are
+
+- Harsha, on instructions that sent every judge to one Bengaluru address with a browser location override: "for overseas its overseas address only, judge in australia cannot understand the value if he cannot get hands on". And: "we have to tell them how to type address properly, and also ask them to use any location pins that they know so that it becomes exact and auctally end trip feature can be tested".
+- Rule: the judge instructions use a real address near the judge, on their phone; they say how to write the address and how to paste an exact pin into Site Coordinates. No browser location override.
+- So the 12 Dec "Maps outside India" routing was built: Start trip asks Ola Maps in India, Geoapify elsewhere. And Site Coordinates is on the Edit screen of every new space, as was done by hand for TT on 21 Dec.
+
+## 22 December 2026 — Codegeist film: the cut with the Auditor and Dispatcher is final
+
+- Harsha asked for "30–40 seconds of the Auditor answering about a real visit … after the field visit is complete", then on the finished cut: "Use this cut".
+- Final film: `~/Documents/codegeist-video/field-trip-film/out/field-trip-film-agents.mp4` (3:13), captions `field-trip-film-agents.srt` beside it. It shows the agents that ship in the app (Field Trip Auditor, Field Trip Dispatcher), not Harsha's Rovo Studio agent "Field Visit Auditor".
+
+## 22 December 2026 — Codegeist category: Specialized Industries (leaning, not final)
+
+- Harsha, asked about the Devpost text: "specialized industries.. maybe". The entry (`docs/acceptance/codegeist-devpost-entry.md`) is written for Apps for Specialized Industries. Bonus prizes in it (Best Agents, Best app with Atlassian MCP) are the agent's suggestion; Harsha has not confirmed them.
+
+## 22 December 2026 — Single technician app URL across all sites and installs
+
+- Harsha, after seeing `…/x1/eUvSuQPsby7OjHOKx3-hVTW2AB8` in the issue panel: "only one technican app we need to show and ask people to use irrespective of what site what install and that site is https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts".
+- Rule: `TECHNICIAN_APP_URL` in `src/config.js` is `https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts`. `shareUrl()` (`src/front-door.js`) returns it unconditionally (ignoring `FRONT_DOOR_URL` and per-install `getAppUrl()`), `technicianAppUrl()` (`src/index.js`) returns it for both `url` and `shareUrl`, and `FieldTripPanel.js`, `App.js`, and `SetupWizard.js` all show and open it.
+
+## 22 December 2026 — Exact means within 50 m; no postcode, no pin
+
+- Harsha, on the built any-country rules: "judge can be in australia or anywhere we need to exactly find the pin claude, you should double check here. Even approximate also should be actually approximate you got me". Then "Use the playground" for a live check.
+- Live check (Geoapify playground, 17 addresses; metres from the true place): confidence-1 buildings and venues in the right postcode were 8 to 47 m off (10 Downing St, Marina Bay Sands, Hamer Hall, QVB, Sydney Opera House by "2 Macquarie Street"). Empire State Building at confidence 0.675: 88 m; Parliament House Canberra at 0.7: 397 m. MCG full address → the street, 1,480 m. "Sydney Opera House, Bennelong Point, Sydney NSW 2000" → the city only, no postcode, 1,588 m. "123 George Street" with no town → a house in Adelaide, 1,154 km from Sydney's.
+- Harsha: "less than 50 m mark exact else mark approximate - this way end trip can be happily satisfied right". Explained that the app cannot measure the distance to the real door, only predict it; offered confidence ≥ 0.9 in the right postcode as the sign of "within 50 m". Harsha: "Build it".
+- Rule: **exact** = a building or venue in the address's own postcode, at Geoapify confidence 0.9 or more (`MIN_EXACT_CONFIDENCE`); End trip is held to 50 m. Ola Maps (no confidence) keeps India's two-map check. **Approximate** = anything else proven in the address's postcode (street, area, or a building below 0.9); End trip has no distance check, Arrival Distance is still recorded. **No pin** = the address has no postcode ("add the postcode"), the match has none ("give the full street address"), or it is in another postcode.
+- Supersedes 21 Dec "An address with no PIN code gets an approximate pin at best" (TT-5 Britannia): an address with no PIN code now gets no pin. Before Start trip a dispatcher can still type the exact pin into Site Coordinates by hand (counts as exact).
+- Asked whether two maps that disagree by more than 50 m (India) should leave Site Coordinates empty, blocking Start trip until a dispatcher sets the pin, or keep the 21 Dec approximate pin at Geoapify's building. Harsha: "Keep approximate pin". Unchanged: maps-disagree stays an approximate pin (Start trip allowed, no End trip distance check).
+- Geoapify wait: GW-2's London address took 10.2 and 10.9 s (US searched first), longer than the app's 10 s attempt, so it never got a pin. Harsha asked "you will take 18 secs to populate site cordinates given any update to site address....?" (no: 18 s is the most it waits; most addresses answer in 1.4 to 2.9 s), then "make the 18 sec fix, hold deploy". Geoapify is now one attempt of up to 18 s, no retry (`GEOAPIFY_REQUEST_POLICY`).
+- Known limit: 0.9 rests on 7 pins with a known true place; outside India nothing double-checks Geoapify's building. A second worldwide map (Google/HERE) would let "within 50 m" be checked, not predicted; not built.
+
+## 22 December 2026 — Addresses in any country
+
+- Found on GW-2 (kb5k, production install): Site Address "Charminar Restaurant Green Street, 245 Plashet Road, London E13 0QU" was given Site Coordinates `12.959828, 77.716994`, which is east Bengaluru. The search was limited to India (`GEOCODING_COUNTRY = 'in'`), and a UK postcode has no 6-digit PIN, so the Indian match became an approximate pin. GW's saved country is `us`, so "search only the space's country" would not have fixed it either.
+- Harsha asked for the fix to be planned ("Plan the app fix"), then, on the plan and its new rule: "Approve, build it".
+- Rule: Geoapify searches the whole world, the space's saved country first (`bias=countrycode:<country>`, never `filter`). The PIN-code check becomes a postcode check for any country: the Indian PIN code when the address has one, otherwise Geoapify's own reading of the address's postcode; case and spaces ignored; a shorter postcode of at least 3 characters that starts the other matches (ZIP+4, UK outward code).
+- ~~Rule: a match with no postcode to check is an approximate pin only in the space's own country.~~ **Superseded the same day** by "Exact means within 50 m" (below).
+- Rule: Ola Maps (India only) is asked for an India space, every time as before, or when Geoapify's match is in India. Status text says "PIN" in an India space and "postcode" elsewhere.
+- Supersedes, for the search, the 20 Dec line "Outside India: Geoapify alone … a second worldwide geocoder is for after Codegeist": the search is now worldwide; a second worldwide geocoder is still for later.
+- Every cached lookup is redone once (`GEOCODER_VERSION` 10), and technicians' job lists are rebuilt once (`JOB_SCHEMA` 8). Plan: `docs/superpowers/plans/2026-12-21-geocoding-any-country.md`.
+
+## 21 December 2026 — The front door shows one card per site
+
+- Harsha, seeing mgtechdemo twice on the door (production's link for Customer Complaints and Field Visits; the removed development installation's link for Technician Customer and Technician Trips): "it should be per site and also remove the stale link".
+- Rule: one card per site. A site with several technician links opens the door's own link if it is one of them, otherwise the link with the most spaces (a tie: the first in text order). The card names only the spaces that link opens. No liveness probe (no extra call per sign-in); a site with several links is logged so a stale one can be cleared.
+- Stale link removed 21 Dec: `fieldtrip.technicianLink` deleted from TT (11966) and TC (11968) on mgtechdemo, which held the development link `…/x1/YGqi2Ab4WsDrCuBe-nbk-d5qGgo` (answers 424 since development was uninstalled). Those two spaces now have no Field Trip link.
+
+## 21 December 2026 — The front door and the sign-in relay live on mgtechdemo production
+
+- Harsha, giving mgtechdemo production's technician link `https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts`: "we need to set the auth_relay" and "front door and the relay all installs should and only point to this site".
+- Rule: `AUTH_RELAY_URL` = that link + `/auth/relay`, `FRONT_DOOR_URL` = that link + `/go`, on production and development (variables are per environment, so every installation of an environment follows). Supersedes the 20 Dec "Where the door lives: production on kb5k" and the kb5k relay line. `AUTH_RELAY_KEY` unchanged. The new relay URL must be among the Field Technician App's (771c2318) OAuth callback URLs, or every sign-in fails.
+- Harsha: "we are sure right going forward we will have this site as the go to site". Rule: mgtechdemo's production installation is the permanent sign-in relay and front door for every site. **Never uninstall Field Trip production from mgtechdemo**: a reinstall gets a new link, and the callback URL, `AUTH_RELAY_URL` and `FRONT_DOOR_URL` would all point at a dead link until changed. Deploys and upgrades keep the link (4.14.0 → 4.15.0, 21 Dec).
+
 ## 21 December 2026 — SLA Rovo prompt: structured specs for all missing SLAs in parallel, no "one" or "first" wording
 
 - Harsha: "let's not say start with one in sla, we will simply say you need to build all these slas in this space and this is how each and everything needs to be popupated with so that it will maintain properly, if we say start with one once one is complete the response is ending"; then after 4.12.0 still started with a single SLA: "still starting with one only, I want to see 6 confirm buttons so let's ask it to build parallely".
@@ -60,7 +170,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 - Found on TT-5: the fix hint ("type the exact \"lat, lng\" in Site Coordinates") could not be followed: the field was not on the TT edit screen. Harsha: "Add it and set pin". TT Site Coordinates was added to TT's edit screen, and TT-5's pin set to Google's point for "Britannia Garden, 31, HAL Old Airport Rd, Vimanapura, Bengaluru, Karnataka 560017" (Harsha's address).
 - A pin typed by hand counts as exact (50 m rule at End trip). ~~From Start trip on, the app does not put a hand-typed pin back (only the address).~~ Superseded the same day: the pin is put back too (entry above).
 
-## 21 December 2026 — An address with no PIN code gets an approximate pin at best
+## 21 December 2026 — An address with no PIN code gets an approximate pin at best (superseded 22 Dec: "Exact means within 50 m; no postcode, no pin")
 
 - Found on TT-5 (Site Address "Britannia"): the pin was taken as an exact building, so End trip was refused "too far" 9 times and the new "Approximate pin" warning did not show. Britannia has sites all over India; with no PIN code nothing shows the match is the customer's.
 - Offered: (1) approximate at best — pin written, warned, End trip with no distance check; (2) invalid address — no pin, Start trip refused. Harsha, after (1) was recommended: "ok ok deploy and let's see how it behaves".
@@ -89,8 +199,8 @@ When Harsha decides something new, add it here in the same change as the code, w
 
 - Found by running the rule (`siteCoordinatesUpdate`) on five cases: an address edit did not move a pin a person had set, and a new lookup of the same address (geocoder rules v7, the "two maps must agree" fix) did not move or clear the app's own pin, so TT-1 would keep its point 863 m off while saying "Location uncertain".
 - Harsha: "no no no restrictions, we see site address or the actual address field in issue getting changed then we also change the pin no matter what".
-- Rule, until Start trip: **every Site Address edit sets Site Coordinates to the lookup of the new address, a hand-set pin included** (address and pin edited together: the address wins). No exact building in the PIN code, or the lookup has not answered yet → the field is emptied, never left at the old address; it is filled when the lookup answers.
-- Same address: the app keeps its own pin equal to the current lookup (new lookup rules can move or clear it). A pin a person sets stays until the address is edited; that is how a dispatcher fixes an uncertain address. A lookup that failed (map service down) changes nothing.
+- **Superseded on 24 December 2026 for human pins.** Earlier rule, until Start trip: **every Site Address edit sets Site Coordinates to the lookup of the new address, a hand-set pin included** (address and pin edited together: the address wins). No exact building in the PIN code, or the lookup has not answered yet → the field is emptied, never left at the old address; it is filled when the lookup answers.
+- Same address: the app keeps its own pin equal to the current lookup (new lookup rules can move or clear it). The old rule that a human pin expired on address edit was superseded on 24 December. A lookup that failed (map service down) changes nothing.
 - From Start trip on: unchanged; the address is put back and the pin stays (20 Dec address lock).
 - Cost: no extra lookups or Jira reads; one Jira write only when the value changes; one storage write the first time the app sees a hand-set pin.
 - Supersedes "a pin someone set is kept" (8 Dec, and its repeat in the 14 Dec Site Coordinates entry).
@@ -108,7 +218,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 - Found on TT-1: "Malnad Towers, Byrasandra, C.V. Raman Nagar, Bengaluru 560093" geocoded by Geoapify as an exact, PIN-matched building 863 m from the real one; Ola was never asked, so End trip's 50 m rule would refuse a technician at the real site.
 - Harsha: "fix this problem we want to relay on real locations, whatever helps right" and, offered India now and a worldwide second geocoder later, "India fix now".
 - Rule: Ola Maps is asked for every new or changed address (no Geoapify-only shortcut). When Geoapify and Ola each give an exact building (not in another PIN code) more than 50 m apart, the location is **uncertain** ("Geoapify and Ola Maps place this address N m apart"): no Site Coordinates, the dispatcher fixes the address. Neither map is preferred. A street/area point or a missing Ola answer never counts as a disagreement.
-- Outside India: Geoapify alone, so a wrong building cannot be caught; Ola covers India only. A second worldwide geocoder (Google/HERE) is for after Codegeist (new key, egress, major version); until then the judge instructions should say to check Site Coordinates before dispatch outside India.
+- Outside India: Geoapify alone, so a wrong building cannot be caught; Ola covers India only (**the India-only search is superseded 22 Dec: "Addresses in any country"**). A second worldwide geocoder (Google/HERE) is for after Codegeist (new key, egress, major version); until then the judge instructions should say to check Site Coordinates before dispatch outside India.
 
 ## 20 December 2026 — Both agents' instructions: FV's Studio Auditor in code, and "Start work" from a work item
 
@@ -118,7 +228,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 - Rule: `rovo/auditor-prompt.md` now follows the Studio Auditor: the visit flow, the 8 questions with the field that answers each, the definitions (dispatch, travel, on-site, proof and feedback delays), the exceptions to call out, a Stage/Time/Who/Evidence table for one visit, the period answer's order, "separate facts from interpretation; never accuse a technician". Left out of the Studio text because decisions overrule it: Expected Travel Time and the travel-time ratio exception (removed 7 Dec), "Start trip refused at the customer site" (Start trip from anywhere, 7 Dec), project FV and IST written into the text (nothing space-specific; times in the action's timeZone), JQL and changelog tools (our actions give the facts and the history fallback).
 - Rule: both agents treat Jira's "Complete the task described in…" message as the visit named by that work item. Auditor: the 8 questions. Dispatcher: Open/Assigned → recommend who should take it, assign nothing without the manager's yes; En Route/In Progress → locked, recommend nothing; Visit Complete/Closed/Cancelled → the audit trail.
 - Rule: a time in Proof Submitted At means the photos and the checklist were both submitted (it is written only then, 20 Dec stamp rule). A reading without a mock-location value is "not recorded". Every time, refused taps included, in the action's timeZone, never UTC.
-- Not yet in the audit trail, so the Auditor cannot report them though Studio's version does: Field Technician vs Assignee, Work Summary, Customer Sign-off Name, Customer Signed Off, Revisit Required, On-site Time, Visit Closed At, Feedback Logged By, Feedback Call Date. Set up's space entry (`setup-run.js` `visitFields`) does not carry their ids; adding them needs saved spaces to learn them too.
+- Not in the audit trail: Field Technician vs Assignee, On-site Time, Visit Closed At (the trail gives the assignee, the two times and the resolved date). The rest of this list (Work Summary, sign-off, Revisit Required, Feedback Logged By, Feedback Call Date) was added 24 Dec, above.
 
 ## 20 December 2026 — Browser live sharing resumes by itself when the page comes back
 
@@ -135,6 +245,8 @@ When Harsha decides something new, add it here in the same change as the code, w
 - Every space: the lock uses only the space's settings (`addressField`, `visit.trips.start.toStatus`, `visit.assignableStatuses`), which Set up writes for every space it builds; no Jira configuration is added, so nothing new for Set up to check.
 
 ## 20 December 2026 — Set up: SLAs are Done when the six exist; the request type form stays with Rovo
+
+**Harsha wants more than the SLA rule here (24 Dec, above)**, but Atlassian blocks the read it needs. The check here still runs; the page says Created instead of Done.
 
 - Harsha, after TT on mgtechdemo showed Not yet for SLAs although its six SLAs existed (the check read SLAs only off an Open visit, and TT had none): "EVERY TIME YOU CLICK ON RETRY THEN it should check whether sla is created or not, we need to check whether 6 slas are there are not, if they mark that as done".
 - Rule: the SLAs item is **Done when the space's six SLAs exist**, checked again on every Re-check. No test visit is needed. Read off the space's newest visit (any status) when it has one (only this space's SLAs are there); with no visit, off the site's field list by exact name (each SLA is a field of Jira's SLA type). A name found twice on the site (an SLA's field outlives its deleted space, e.g. "OV Time to dispatch") is not guessed between: Not yet, "Create a test visit, then Re-check". Start, stop, pause and goals are **no longer checked** (the Rovo `/manage-sla` message still asks for them); this supersedes the 19 Dec rule that the three running SLAs, no pause and FV's goals must be seen on an Open visit, and the production goal switch (`strictSlaGoals`) is gone.
@@ -398,7 +510,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 
 - **Customer location comes from the typed address only** (30 Nov). No DIGIPIN ("we want agents / customers to give … address only"), no Mappls, no self-hosted OSRM, no arrival-GPS prompts: don't re-propose unless Harsha raises them.
 - **Stack** (30 Nov–1 Dec): Geoapify geocode (India only) checked against the address's 6-digit PIN code; Ola geocode as second opinion; mismatch → "Location uncertain", not used. Road distance and time from Ola Distance Matrix (≤ 50 pairs per call). "accurate (almost) and free."
-- **One pin per request, absolute consistency** (1 Dec): the same pin drives every distance, the manager's map and Navigate. Most precise match inside the PIN code (building > street > area; the house number must be one the customer wrote; "Near X" landmarks don't count). Harsha does not expect approximate pins: "if a site has a way to approximately pin the location of customer then only its there, else its not there."
+- **One pin per request, absolute consistency** (1 Dec, Navigate superseded for new visits on 23 Dec): the same pin drives every distance, the manager's map and Navigate. Most precise match inside the PIN code (building > street > area; the house number must be one the customer wrote; "Near X" landmarks don't count). Harsha does not expect approximate pins: "if a site has a way to approximately pin the location of customer then only its there, else its not there."
 - **Live location only En Route** (8 Dec): "My manager wants to know where am I only from en-route to in-progress … Not 24 hrs." En Route = live position; In Progress = the customer's Site Coordinates (End trip proved ≤ 50 m); between visits = last customer site. "Start my day" becomes a log in / log off availability toggle with no location. Availability should become something Rovo can act on (where it lives is open). Supersedes the handoff's "captured at two moments only, never tracked"; the trip sheet text still says "It is not tracked" and must be updated. HR/legal sign-off still open.
 - **Live tracking from Start trip to End trip, for any issue** (9 Dec): "we will purposefully live track location of the technician from start trip to end trip, that can be for any issue they choose in app, the moment they click start trip it will send what jira wants and also live tracks his location until he ends the trip, rest all will be absolutely there just that this additional thing will be added." This is what the Android app's native service does. Consent and work only: "we are storing location upon consent and only work related apart from that we don't save right, same way" (8 Dec). Built in `v6.28.0` for both Android (native background service) and browser (foreground while page stays open); Start/End day no longer collects or shares location (superseded the earlier "not built yet" / all-day browser status; see 9 Dec and 10 Dec decisions above). Details: `docs/project/android-app.md`.
 - **Route matrix** (8 Dec): site-to-site legs are cached forever (sites don't move); each refresh asks Ola only technician → each open job (n pairs, not (n+1)·n), always fresh. "THAT'S IT, Simple right."

@@ -82,8 +82,8 @@ export function otherFields(issue, knownIds) {
   return { fields, placesLeftOut };
 }
 
-/** Each SLA clock. `ranOut`: a paused one that had already run out, which `state` alone does not say. */
-export const slaClockFacts = (fields) => Object.values(fields || {}).filter(isSla).flatMap((value) => {
+/** Each SLA clock among `values` (Jira's SLA list of the ticket, or its fields). `ranOut`: a paused one that had already run out, which `state` alone does not say. */
+export const slaClockFacts = (values) => Object.values(values || {}).filter(isSla).flatMap((value) => {
   const clock = summarizeSla(value);
   if (!clock) return [];
   const { name, state, dueAt } = clock;

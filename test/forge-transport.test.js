@@ -293,9 +293,9 @@ test('rovo trail: an empty stamp comes from the ticket history, named; a refused
       asUser: () => ({
         requestJira: async (path) => {
           const text = String(path);
-          const reply = text.startsWith('/forms/') ? { status: 404, body: {} } : text.includes('/changelog') ? answers.history
+          const reply = text.startsWith('/forms/') ? { status: 404, body: {} } : text.includes('/sla?') ? { status: 200, body: { isLastPage: true, values: [] } } : text.includes('/changelog') ? answers.history
             : text.includes('/properties/') ? { status: 404, body: {} }
-              : { status: 200, body: { key: 'FV-1', fields: { project: { id: '11924' }, summary: 'x', status: { name: 'En Route' } } } };
+              : { status: 200, body: { key: 'FV-1', fields: { project: { id: '11924' }, summary: 'x', status: { id: '10893', name: 'En Route' } } } };
           return { ok: reply.status < 400, status: reply.status, json: async () => reply.body };
         }
       })
@@ -330,13 +330,13 @@ test('rovo trail: an empty stamp comes from the ticket history, named; a refused
 
   const filled = await build().rovoVisitTrail({ issueKey: 'FV-1' }, {});
   assert.equal(filled.error, undefined, filled.error);
-  assert.equal(filled.timeline.tripStartedAt, '2026-12-07T10:00:00.000+0530');
+  assert.equal(filled.timeline.tripStartedAt, '7 Dec 2026, 10:00');
   assert.deepEqual(filled.fromTicketHistory, ['tripStartedAt']);
   assert.equal(filled.historyError, undefined);
 
   answers.history = { status: 403, body: {} };
   const refused = await build().rovoVisitTrail({ issueKey: 'FV-1' }, {});
-  assert.equal(refused.timeline.tripStartedAt, null, 'nothing is guessed when the history cannot be read');
+  assert.equal(refused.timeline.tripStartedAt, 'not recorded', 'nothing is guessed when the history cannot be read');
   assert.equal(refused.historyError, 'Jira answered 403 reading the change history.');
 });
 
@@ -352,7 +352,7 @@ test('rovo trail: a space set up before its report fields were saved still answe
         requestJira: async (path) => {
           const text = String(path);
           reads.push(text);
-          const reply = text.startsWith('/forms/') ? { status: 404, body: {} } : text.includes('/changelog') ? { status: 200, body: { isLast: true, values: [{ created: '2026-12-07T10:00:00.000+0530', items: [{ fieldId: 'customfield_3', toString: 'Yes' }] }] } }
+          const reply = text.startsWith('/forms/') ? { status: 404, body: {} } : text.includes('/sla?') ? { status: 200, body: { isLastPage: true, values: [] } } : text.includes('/changelog') ? { status: 200, body: { isLast: true, values: [{ created: '2026-12-07T10:00:00.000+0530', items: [{ fieldId: 'customfield_3', toString: 'Yes' }] }] } }
             : text.includes('/properties/') ? { status: 404, body: {} }
               : { status: 200, body: { key: 'FV-1', fields: { project: { id: '11924' }, status: { name: 'Visit Complete' }, customfield_1: 'Replaced the filter.' } } };
           return { ok: reply.status < 400, status: reply.status, json: async () => reply.body };
@@ -387,6 +387,7 @@ test('rovo trail: a space set up before its report fields were saved still answe
   assert.equal(issueReads.length, 2, 'the space, then the trail: no extra Jira read');
   assert.match(issueReads[1], /fields=\*all&expand=names$/);
   assert.equal(reads.filter((path) => path.startsWith('/forms/')).length, 1, 'no forms on the visit: only the list is read');
+  assert.deepEqual(reads.filter((path) => path.includes('/sla?')), ['/rest/servicedeskapi/request/FV-1/sla?start=0&limit=50'], 'its SLAs, once');
 });
 
 test('geo geocodePending bounds hung Geoapify fetch and stops remaining batch items on UPSTREAM_TIMEOUT', async (t) => {

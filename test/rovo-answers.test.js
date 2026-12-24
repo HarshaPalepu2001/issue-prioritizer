@@ -212,7 +212,7 @@ test('trailAnswer: an empty stamp is filled from history and named; a stored one
   assert.equal(trail.timeline.tripEndedAt, '2026-12-07T10:20:00.000+0530');
   assert.equal(trail.timeline.proofSubmittedAt, '2026-12-07T11:00:00.000+0530');
   assert.deepEqual(trail.fromTicketHistory, ['tripEndedAt', 'proofSubmittedAt']);
-  assert.equal(trail.timeline.visitCompletedAt, null, 'nothing in either place: not recorded');
+  assert.equal(trail.timeline.visitCompletedAt, 'not there yet', 'nothing in either place');
   assert.deepEqual(trailAnswer({ issue, space: FV }).fromTicketHistory, []);
 });
 
@@ -274,10 +274,10 @@ test('trailAnswer gives the work summary, sign-off, revisit, and who logged the 
   assert.doesNotMatch(JSON.stringify(trail), /acc-1|example\.test/);
 });
 
-test('trailAnswer: an empty report field is null; one this space has no id for is named, never passed off as empty', () => {
+test('trailAnswer: an empty report field says so; one this space has no id for is named, never passed off as empty', () => {
   const issue = { key: 'FV-10', fields: { [R.workSummary]: null } };
   const empty = trailAnswer({ issue, space: withReport(R) });
-  assert.deepEqual(empty.completion, { workSummary: null, customerSignOffName: null, customerSignedOff: null, revisitRequired: null });
+  assert.deepEqual(empty.completion, { workSummary: 'not there yet', customerSignOffName: 'not there yet', customerSignedOff: 'not there yet', revisitRequired: 'not there yet' });
   assert.deepEqual(empty.fieldsNotSetUp, []);
 
   const some = trailAnswer({ issue, space: withReport({ workSummary: R.workSummary }) });

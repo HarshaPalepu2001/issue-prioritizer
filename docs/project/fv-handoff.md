@@ -25,7 +25,7 @@ Every field visit must be auditable. A regional manager must be able to answer, 
 - Timestamps live on the **Visit timeline** tab; location details on the **Trip audit** tab. No duplicates.
 - End trip (En Route → In Progress) is allowed **only within 50 m** of the customer site. Otherwise refused.
 - Road distance and expected travel time are calculated by the app's web trigger (route service), not by Jira.
-- Customer Site Coordinates are resolved by the app from Site Address (geocoding); people do not type them.
+- Site Coordinates can be edited in Jira before En Route. See the 24 December decision on manual pins and the deployment status in state.md.
 - Do not add people to the space (roles are fine).
 
 ## Site facts
@@ -67,7 +67,7 @@ Customer-facing status names: Request received, Technician assigned, Technician 
 
 | Field | Id | Type | Written at |
 | --- | --- | --- | --- |
-| Site Coordinates | customfield_13674 | Text "lat, lng" 6 dp | Ticket created and whenever Site Address changes (geocoded) |
+| Site Coordinates | customfield_13674 | Text "lat, lng" | Automatic lookup or a Jira edit before En Route. See the 24 December decision. |
 | Technician Assigned At | customfield_13677 | Date time | Every assignee change while Open or Assigned: Jira's time of the latest change, from the ticket history; cleared when unassigned; frozen from Start trip on |
 | Dispatched By | customfield_13676 | User | With Technician Assigned At: who made that change |
 | Field Technician | customfield_13675 | User | Start trip |
@@ -100,7 +100,7 @@ Site Address (13636, required on the portal form), Visit Type (13640, required),
 
 ### Screens
 
-Create 12947, Edit 12948 (no audit, completion or feedback fields), View 12949 with tabs: **Visit details**, **Visit timeline** (Field Technician, Dispatched By, Technician Assigned At, Trip Started At, Trip Ended At, Visit Completed At, Completed By, Proof Submitted At, Visit Closed At, Feedback Logged By, Customer Rating, Customer Feedback, Audit Flags, Audit Notes), **Trip audit** (coordinates, maps, durations, distances, accuracy), **Completion & feedback**.
+Create 12947, Edit 12948 (includes Site Coordinates as of 24 Dec 2026, no audit, completion or feedback fields), View 12949 with tabs: **Visit details**, **Visit timeline** (Field Technician, Dispatched By, Technician Assigned At, Trip Started At, Trip Ended At, Visit Completed At, Completed By, Proof Submitted At, Visit Closed At, Feedback Logged By, Customer Rating, Customer Feedback, Audit Flags, Audit Notes), **Trip audit** (coordinates, maps, durations, distances, accuracy), **Completion & feedback**.
 
 ## Other space config (live)
 

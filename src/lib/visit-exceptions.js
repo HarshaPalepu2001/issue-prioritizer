@@ -5,8 +5,10 @@
 // RST-2, BV-1, 24 Dec 2026). Facts only, never a place or an account id.
 // Pure, no Forge imports.
 
+import { clockTime } from './clock-time.js';
 import { TEMPLATE_FIELDS } from './fv-template.js';
 import { timeOf } from './visit-rules.js';
+import { isTime, reachedFields } from './visit-stages.js';
 import { PIN_ARRIVAL_RADIUS_M } from '../field-visit-config.js';
 
 const MINUTE_MS = 60_000;
@@ -26,25 +28,9 @@ const REFUSED = {
   'capture-invalid': 'the location could not be read',
   'no-route': 'no driving route was found'
 };
-/** The times a visit has once it has reached each stage, in order. */
-const STAGE_TIMES = [
-  ['assigned', ['technicianAssignedAt']],
-  ['start', ['tripStartedAt']],
-  ['end', ['tripEndedAt']],
-  ['complete', ['visitCompletedAt', 'proofSubmittedAt']],
-  ['close', ['closedAt', 'feedbackCallDate']]
-];
-/** A time that is only there once its stage was reached (proof can come before completion, and a cancelled visit has a closed time). */
-const SHOWS_STAGE = { tripStartedAt: 'start', tripEndedAt: 'end', visitCompletedAt: 'complete' };
-
 const NAMES = { ...Object.fromEntries(TEMPLATE_FIELDS.map(({ key, name }) => [key, name])), closedAt: 'The closed time (Resolved)' };
 const nameOf = (field) => NAMES[field] || field;
-const stageIndex = (stage) => STAGE_TIMES.findIndex(([name]) => name === stage);
 const says = (value, word) => String(value ?? '').trim().toLowerCase() === word;
-
-/** "21 Dec 2026, 22:06" where the technicians work. */
-const clockTime = (time, timeZone) =>
-  new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: timeZone || 'UTC' }).format(new Date(time));
 
 function flagLines({ audit }) {
   const flags = [audit.flags].flat().filter(Boolean);
@@ -92,20 +78,21 @@ function customerLines({ completion, timeline }, customerReached) {
   return lines;
 }
 
-function slaLines({ evidence }, timeZone) {
-  return evidence.slaClocks.flatMap(({ name, state, dueAt, ranOut }) => {
+function slaLines({ evidence }, timeZone, slaError) {
+  const lines = evidence.slaClocks.flatMap(({ name, state, dueAt, ranOut }) => {
     if (state === 'missed') return [`SLA "${name}" was missed.`];
     if (state === 'breached') return [`SLA "${name}" ${dueAt ? `ran out on ${clockTime(dueAt, timeZone)}` : 'has run out'}.`];
     return ranOut ? [`SLA "${name}" has run out; its clock is paused.`] : [];
   });
+  // Never "nothing ran out" when they could not all be read.
+  if (slaError) lines.push(`Not every SLA clock could be read (${slaError}), so one that ran out may be missing here.`);
+  return lines;
 }
 
-/** Times missing from the stages the visit has reached, by its status or by a later time it holds. */
+/** Times missing from the stages the visit has reached. */
 function missingLines({ timeline }, stage, isSetUp) {
-  const shown = Object.entries(SHOWS_STAGE).filter(([field]) => timeOf(timeline[field]) !== null).map(([, name]) => name);
-  const reached = Math.max(-1, ...[stage, ...shown].map(stageIndex));
-  return STAGE_TIMES.slice(0, reached + 1).flatMap(([, fields]) => fields)
-    .filter((field) => !timeline[field] && isSetUp(field))
+  return reachedFields(timeline, stage)
+    .filter((field) => isTime(field) && !timeline[field] && isSetUp(field))
     .map((field) => (field === 'proofSubmittedAt'
       ? `${nameOf(field)} is empty on a completed visit: the proof is incomplete or was not recorded.`
       : `${nameOf(field)} is empty, though the visit has passed that stage.`));
@@ -123,16 +110,17 @@ const historyLines = ({ fromTicketHistory: names }) =>
  *                    unread, not empty
  *   customerReached  whether the feedback call reached the customer
  *   timeZone         the site's, for the times in the sentences
+ *   slaError         why Jira's SLA list could not be read, if it could not
  * O(refused taps + SLA clocks), no reads.
  */
-export function visitExceptions(trail, { stage = null, isSetUp, customerReached, timeZone }) {
+export function visitExceptions(trail, { stage = null, isSetUp, customerReached, timeZone, slaError }) {
   return [
     ...flagLines(trail),
     ...arrivalLines(trail),
     ...lateProofLines(trail, timeZone),
     ...refusedLines(trail, timeZone),
     ...customerLines(trail, customerReached),
-    ...slaLines(trail, timeZone),
+    ...slaLines(trail, timeZone, slaError),
     ...missingLines(trail, stage, isSetUp),
     ...historyLines(trail)
   ];

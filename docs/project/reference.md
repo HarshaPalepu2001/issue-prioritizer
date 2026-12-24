@@ -16,11 +16,18 @@ Stable facts. Jira configuration ids for FV (fields, statuses, transitions, scre
 | DIST space (older demo) | project 11920, portal 598; Customer Address customfield_13631, Urgency customfield_10070, Time to done customfield_10657 |
 | Spec doc (claude.ai, Harsha's login) | https://claude.ai/artifact/UqdAfXVSYJBcNewJbQZ9Gj |
 | On-site completion checklist form | template uuid `f1d6288c-fbe5-49eb-b4d1-af4751f981a5` |
-| Rovo agent in Rovo Studio | "Field Visit Auditor" (read-only, FV only) — separate from the app's `field-trip-dispatcher` |
+| Rovo agents | Only the app's own: `field-trip-auditor` and `field-trip-dispatcher`. The Rovo Studio agent "Field Visit Auditor" was deleted 24 Dec 2026; copy in `studio-field-visit-auditor.md` |
 
 ## Environment variables (Forge, `development`)
 
 `ATLASSIAN_CLIENT_ID`, `ATLASSIAN_CLIENT_SECRET` (OAuth 3LO app for technician sign-in), `GEOAPIFY_API_KEY`, `OLA_MAPS_API_KEY`. Set with `forge variables set -e development --encrypt NAME value` (no angle brackets). Never print their values.
+
+For the two-map check of new visits (`src/config.js` `pinRollout`; not secret, one pair per Forge environment, applied at the next deploy):
+
+| Variable | Not set | Set |
+| --- | --- | --- |
+| `FIELD_TRIP_PIN_ACTIVATED_AT` | The check is off: no storage, Jira, queue or map call for it | Field visits created at or after this instant are under it. Write it in full: `2027-01-15T10:00:00Z`. Deploy the code first with it not set, then set it to a moment after the deploy that carries it. Never move or clear it once a visit was made after it |
+| `FIELD_TRIP_PIN_PAUSED_AT` | No pause | Visits created at or after this instant use the older rules. Visits already under the check keep it |
 
 Ola Maps: 100K pairs/month free per API, then ₹0.199 per pair; since Sep 2026 paid from prepaid credit. If credit runs out, Start trip fails (a route is required).
 
@@ -32,8 +39,31 @@ Ola Maps: 100K pairs/month free per API, then ₹0.199 per pair; since Sep 2026 
 - `src/visit-jira.js` + `src/lib/trip-capture.js` — Start/End trip. `src/lib/visit-rules.js` — the visit rules, shared by the validator and the capture. `src/lib/workflow-validator.js` — the one validator.
 - `src/lib/route.js`, `src/lib/job-order.js` — trip engine and orders. `src/lib/geocoding.js`, `src/geo.js`, `src/ola-maps.js` — locations and road distances. `src/lib/traffic.js` — time-of-day traffic.
 - `src/dispatch.js` + `src/lib/dispatch-grid.js` — manager page plan. `src/rovo-runs.js` + `src/lib/rovo-decide.js` — Let Rovo decide.
+- **The two-map check of new visits** (built 23 Dec, off). `src/visit-destination.js` — the visit's pin record, its lock, publishing to Jira, corrections. `src/pin-worker.js` — the queue consumer that asks the maps. `src/pin-providers.js` — one call to one map. `src/pin-permissions.js` — who may set a pin. `src/trip-destination.js` — the frozen destination of a trip. `src/navigation.js` — where Navigate goes, asked at each tap. `src/app-account.js` — the app's own Jira account id.
+- Its rules, all pure: `src/lib/visit-destination.js` (which visits, what Navigate gets, what every reader shows), `src/lib/india-geocoding.js` + `src/lib/india-address.js` (what two answers prove), `src/lib/pin-run.js` (attempts, waits, limits), `src/lib/pin-publish.js` (whose change counts), `src/lib/trip-snapshot.js`, `src/lib/directions.js` (the Google link; what older pages get), `src/lib/pin-text.js` (every sentence about a pin), `src/lib/safe-error.js` (what a log may say).
+- Its numbers: `src/pin-metrics.js` + `src/lib/pin-metrics.js`, and `scripts/pin-reliability-report.mjs <file>` for a local file of daily counts. Nothing calls `rebuildDailyCounts` and nothing shows the counts.
 - `static/hello-world/` — one Custom UI (React) bundle for the JSM queue page, the manager page and the widget; `index.js` picks by moduleKey.
 - `src/lib/*` are pure (no Forge imports) and unit tested in `test/` with `node --test`.
+
+## The two-map check: storage, queue, refusals
+
+Storage keys, by issue id (`visit:` and the older keys are in the headers of their files):
+
+| Key | Kept | What |
+| --- | --- | --- |
+| `pin:<issueId>` | for good | which rules the visit is under, its address, the lookup and the pin |
+| `pinlock:<issueId>` | 60 s | one writer of the pin at a time |
+| `pintrip:<issueId>` | for good, replaced by the next Start trip | where this trip goes: address, pin, who, when, both readings |
+| `jobcheck:<issueKey>` | 60 s | a job list has just asked Jira about a card that was behind its pin (`src/jobs.js` `lookAgain`) |
+| `pinfact:<issueId>:<kind>:<id>` | 90 days | one fact for the reliability numbers, at most 40 per visit; bands only |
+| `pindays` | 45 days | the last 30 days counted. Not written yet: nothing calls it |
+| `visit:appAccountId` | for good | the app's own account id |
+
+Queue: `pin-lookup`, consumer function `pin-lookup-fn` (`pin-worker.pinLookup`, 120 s), at most 5 at a time. An event holds ids only. A lookup makes at most 6 map requests, whatever is repeated or lost.
+
+New refusal codes (validator, trip log, refusal list): `pin-not-ready` (no usable pin at Start trip), `pin-changed` and `visit-changed` (changed since the tap), `no-trip-record` (no frozen destination), `other-technician` (someone else's trip), `pin-mismatch` (not the pin the trip was started with). `too-far` is measured to the frozen pin. Navigate answers `NOT_YOUR_JOB`, `NAVIGATION_NOT_APPLICABLE`, `PIN_CHANGED`, `PIN_NOT_READY`, `NO_TRIP_RECORD` or `NAVIGATION_UNAVAILABLE`.
+
+Android: new visits need APK 0.2.2 (`visitNavigation` in `android/README.md`).
 
 ## Commands
 

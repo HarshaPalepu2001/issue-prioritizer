@@ -138,6 +138,17 @@ test('audit flags quote their note, and values taken from the change history are
   assert.deepEqual(exceptionsOf({ fields: { tripStartedAt: null }, history }), ["Taken from the ticket's change history, because the field is empty: Trip Started At."]);
 });
 
+test('SLA clocks come from Jira\'s own SLA list when it was read; if it was not, the list says one may be missing', () => {
+  const ranOut = (name) => ({ name, ongoingCycle: { breached: true, paused: false, breachTime: { epochMillis: Date.parse('2026-12-24T03:30:00Z') } } });
+  const raw = { cf_sla: ranOut('On the ticket') };
+  // CC-1, 24 Dec: Jira leaves "Time to first response" out of the ticket itself.
+  assert.deepEqual(exceptionsOf({ raw, slas: { values: [ranOut('On the ticket'), ranOut('Time to first response')] } }),
+    ['SLA "On the ticket" ran out on 24 Dec 2026, 09:00.', 'SLA "Time to first response" ran out on 24 Dec 2026, 09:00.']);
+  assert.deepEqual(exceptionsOf({ raw, slas: { values: [] } }), [], 'read, and there are none');
+  assert.deepEqual(exceptionsOf({ raw, slas: { error: 'Jira answered 403' } }),
+    ['SLA "On the ticket" ran out on 24 Dec 2026, 09:00.', 'Not every SLA clock could be read (Jira answered 403), so one that ran out may be missing here.']);
+});
+
 test('CC-1 as it stood on 24 Dec: only its two run-out SLA clocks', () => {
   const clock = (name, due) => ({ name, ongoingCycle: { breached: true, paused: false, breachTime: { epochMillis: Date.parse(due) } } });
   assert.deepEqual(exceptionsOf({

@@ -225,6 +225,12 @@ export function pinWorld({ maps = AGREE, visits = [fakeVisit()], rollout = { act
     // As this viewer: issue security leaves out what they may not see.
     const isHidden = (one) => Boolean(one.isHidden) && as.accountId !== APP;
     if (path.startsWith('/rest/api/3/search/jql')) return reply(200, { issues: visits.filter((one) => body.jql.includes(one.key) && !isHidden(one)).map(issueOf) });
+    // The visit's SLAs, as Jira Service Management lists them: visit.slas, or what world.slaReply answers.
+    if (path.startsWith('/rest/servicedeskapi/request/')) {
+      world.slaReads = [...(world.slaReads ?? []), { as: as.accountId, path }];
+      const visit = visits.find((one) => path.startsWith(`/rest/servicedeskapi/request/${one.key}/sla?`));
+      return world.slaReply ? world.slaReply(path, reply) : reply(200, { isLastPage: true, values: visit.slas ?? [] });
+    }
     const [, id, page, property] = /issue\/([^/?]+)(?:\/(changelog|transitions|properties)(?:\/([^/?]+))?)?/.exec(path);
     const visit = visits.find((one) => one.id === id || one.key === id);
     if (!visit || isHidden(visit)) return reply(404, {});

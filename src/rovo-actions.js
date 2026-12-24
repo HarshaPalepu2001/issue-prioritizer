@@ -75,7 +75,8 @@ import {
   technicianDayAnswer,
   historyValues,
   trailAnswer,
-  trailFieldIds
+  trailFieldIds,
+  withClockTimes
 } from './lib/rovo-answers.js';
 
 const ASK_FOR_KEY = 'Name the visit by its key, for example FV-23.';
@@ -164,6 +165,37 @@ async function readForms(issueKey) {
     return { forms: forms.filter(Boolean), ...(list.length > MOST_FORMS ? { error: `Only ${MOST_FORMS} of ${list.length} forms were read.` } : {}) };
   } catch (error) {
     return { forms: [], error: `Could not read the forms: ${error?.message || error}` };
+  }
+}
+
+const SLA_PAGE = 50;
+const SLA_PAGES = 4;
+
+/**
+ * Every SLA of the visit as the person asking, from Jira Service Management
+ * itself: the ticket leaves some out (CC-1's "Time to first response").
+ * { values }, or { error } with why not all could be read. Never throws.
+ * One Jira read.
+ */
+async function readSlas(issueKey) {
+  const values = [];
+  try {
+    for (let page = 0; page < SLA_PAGES; page += 1) {
+      const response = await requestJiraWithDeadline(
+        api.asUser(),
+        route`/rest/servicedeskapi/request/${issueKey}/sla?start=${page * SLA_PAGE}&limit=${SLA_PAGE}`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (!response.ok) return { error: `Jira answered ${response.status}` };
+      const body = await response.json();
+      if (!Array.isArray(body?.values)) return { error: 'Jira gave no list' };
+      values.push(...body.values);
+      if (body.isLastPage !== false) return { values };
+    }
+    return { error: 'there are more than Field Trip reads' };
+  } catch (error) {
+    console.error('Reading the SLAs for the audit trail failed:', failureLabel(error));
+    return { error: 'Jira did not answer' };
   }
 }
 
@@ -294,8 +326,8 @@ async function answer(action, payload, context, work) {
     const site = await loadSite();
     if (!visitSpaceKeys(site.spaces).length) return { error: NOT_SET_UP };
     const result = await withRequestBudget(() => work(site));
-    // Times are ISO 8601; the agent shows them as clock times in this zone.
-    return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, timeZone: site.timeZone } : result;
+    // Every time as the clock time where the technicians work.
+    return result && typeof result === 'object' && !Array.isArray(result) ? { ...withClockTimes(result, site.timeZone), timeZone: site.timeZone } : result;
   } catch (error) {
     if (error instanceof NeedsAuthenticationError) return { error: NEEDS_CONSENT };
     console.error(`Rovo ${action} failed:`, error?.message);
@@ -441,18 +473,19 @@ export async function rovoVisitTrail(payload, context) {
     const reportFields = await loadReportFields(found.space);
     const space = { ...found.space, visit: { ...found.space.visit, reportFields } };
 
-    const [issue, start, end, refusals, past, frozen, forms] = await Promise.all([
+    const [issue, start, end, refusals, past, frozen, forms, slas] = await Promise.all([
       readWholeIssue(issueKey),
       readProperty(issueKey, 'fieldtrip.capture.start'),
       readProperty(issueKey, 'fieldtrip.capture.end'),
       readProperty(issueKey, 'fieldtrip.refusals'),
       readHistory(issueKey),
       readFrozenTrip(found.issue.id, found.issue.fields.created),
-      readForms(issueKey)
+      readForms(issueKey),
+      readSlas(issueKey)
     ]);
     if (!issue) return { error: `${issueKey} was not found, or you can't see it.` };
     const history = past.histories ? historyValues(past.histories, Object.values(trailFieldIds(space))) : null;
-    const trail = trailAnswer({ issue, space, capture: { start, end }, refusals, history, frozen, histories: past.histories, forms, timeZone: site.timeZone });
+    const trail = trailAnswer({ issue, space, capture: { start, end }, refusals, history, frozen, histories: past.histories, forms, slas, timeZone: site.timeZone });
     return past.error ? { ...trail, historyError: past.error } : trail;
   });
 }
