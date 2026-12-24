@@ -10,7 +10,9 @@
 // Cost per call:
 //   - not a checked status in any space → no API calls at all
 //   - otherwise: 1 Jira issue read + 1 storage read (settings), plus
-//       Start/End trip:  1 storage read (capture) + app account id (cached)
+//       Start/End trip:  1 storage read (capture) + app account id (cached),
+//                        and once the two-map check is on 1 more, 2 on a
+//                        visit under it (its pin and its frozen trip)
 //       Complete visit:  1 Forms API read
 //   No writes, so nothing grows per issue in storage.
 //
@@ -84,6 +86,9 @@ export function mergeFields(issueFields, modifiedFields, { executorId = null, no
  *   getCapture(key, action)    → capture record or null
  *   getSettings(projectId)     → thresholds saved for the space, or null
  *   getAppAccountId()          → accountId of this app's user
+ *   getPin({ issueId, created, action }) → { destination, trip } of a visit
+ *                                under the two-map check, null on an older
+ *                                one (src/trip-destination.js readTripPin)
  *   getForms(key)              → [{ name, submitted, … }] forms on the issue
  *   now()                      → current time in ms
  *   log                        → { info, warn, error }
@@ -142,10 +147,11 @@ export function createWorkflowValidator(deps) {
       const tripStage = stage === 'start' || stage === 'end';
 
       // Load only what this stage needs, all at once.
-      const [savedSettings, capture, appAccountId, forms] = await Promise.all([
+      const [savedSettings, capture, appAccountId, pin, forms] = await Promise.all([
         deps.getSettings(projectId),
         tripStage ? deps.getCapture(issueKey, stage) : null,
         tripStage ? deps.getAppAccountId() : null,
+        tripStage && deps.getPin ? deps.getPin({ issueId: issue.id, created: issue.fields.created, action: stage }) : null,
         stage === 'complete' ? deps.getForms(issueKey) : null,
       ]);
 
@@ -154,6 +160,7 @@ export function createWorkflowValidator(deps) {
 
       const now = deps.now();
       const visit = {
+        issueId: issue.id,
         issueKey,
         executorId,
         appAccountId,
@@ -163,6 +170,7 @@ export function createWorkflowValidator(deps) {
         forms,
         settings: effectiveSettings(space.settings, savedSettings),
         space,
+        pin,
       };
 
       const failures = STAGE_RULES[stage](visit);

@@ -17,20 +17,40 @@
 //   6. on success, deletes the capture record, keeps the raw reading as an
 //      issue property (forensics) and refreshes the technician's job list.
 //
+// On a visit under the two-map check (`pin`, src/trip-destination.js) the
+// trip goes to its published pin, not to what the field says:
+//   - Start trip, once it has the route, takes the pin's lock and looks at
+//     pin and visit again. When anything changed it is refused. Otherwise it
+//     stores where the trip goes (lib/trip-snapshot.js), and only then moves
+//     Jira, still under the lock. The trip lock always comes first, and no
+//     map or route is asked while the pin's lock is held;
+//   - End trip measures to that stored pin. Without it, it is refused;
+//   - when nobody can say whether Jira moved, nothing is put back: the stored
+//     trip fits either way, and the next tap or createTripRecovery settles it.
+//
 // Cost per tap: 1 issue read, 1 settings read, the lock, then on success
-// 1 field write + 1 transition (+1 route call for Start trip). Nothing
-// grows per tap except the refusal list, which is capped.
+// 1 field write + 1 transition (+1 route call for Start trip). Under the
+// two-map check Start trip costs 1 issue read and 6 storage calls more, End
+// trip 3 storage calls more (4 for the pin, 1 less for the old marker); the
+// validator's own are in lib/workflow-validator.js. Nothing grows per tap
+// except the refusal list, which is capped. End trip under the two-map check
+// also leaves one or two facts for the reliability numbers
+// (src/pin-metrics.js): 2 or 3 storage calls beside its other work, waited
+// for after the lock, a second at most, and never able to change the answer.
 //
 // Everything that talks to Forge is passed in as `deps` (src/visit-jira.js),
 // so the flow is unit tested with fakes. No coordinates are ever logged.
 
-import { DEFAULT_VISIT_SETTINGS, visitSpaceFor, visitSpacesFrom } from '../field-visit-config.js';
+import { DEFAULT_VISIT_SETTINGS, PIN_ARRIVAL_RADIUS_M, visitSpaceFor, visitSpacesFrom } from '../field-visit-config.js';
 import { effectiveSettings } from './workflow-validator.js';
-import { STAGE_RULES, weakEndFlag } from './visit-rules.js';
+import { metresBetween, PIN_CHANGED, STAGE_RULES, timeOf, weakEndFlag } from './visit-rules.js';
 import { formatCoordinates, parseCoordinates } from './coordinates.js';
 import { haversineKm, isValidCoordinate } from './distance.js';
 import { precisionAtLeast } from '../spaces.js';
-import { siteLocked } from './address-lock.js';
+import { pinIsOpen } from './address-lock.js';
+import { failureLabel } from './safe-error.js';
+import { endFacts } from './pin-metrics.js';
+import { changedSince, isMarkedDone, isSameMoment, isTripOf, markDone, stagedTrip, withReading } from './trip-snapshot.js';
 
 export const TRIP_LABELS = { start: 'Start trip', end: 'End trip' };
 
@@ -78,7 +98,7 @@ function routeEvidence(route) {
 }
 
 /** The capture record (see captureKey in field-visit-config.js). */
-export function buildCapture({ action, issueKey, accountId, now, reading, route = null }) {
+export function buildCapture({ action, issueKey, accountId, now, reading, route = null, operationId = null }) {
   return {
     action,
     issueKey,
@@ -89,15 +109,19 @@ export function buildCapture({ action, issueKey, accountId, now, reading, route 
     accuracy: reading.accuracy,
     // Road distance only: the visit keeps facts, never a predicted drive
     // time (Harsha, 2026-12-07). Kept with what proves it.
-    route: route ? routeEvidence(route) : null
+    route: route ? routeEvidence(route) : null,
+    // The phone's id of this tap: the same one again is the same attempt.
+    ...(operationId ? { operationId } : {})
   };
 }
 
 /**
  * The fields a trip writes, keyed by field id, in the form Jira accepts.
  * Times are server time (the capture time), never the phone's clock.
+ * `site`: the point Arrival Distance is measured to, when it is not the one
+ * in the field.
  */
-export function tripFields(space, capture, issueFields, settings = DEFAULT_VISIT_SETTINGS) {
+export function tripFields(space, capture, issueFields, settings = DEFAULT_VISIT_SETTINGS, site = parseCoordinates(issueFields[space.fields.siteCoordinates])) {
   const f = space.fields;
   const at = jiraDateTime(capture.capturedAt);
 
@@ -113,7 +137,6 @@ export function tripFields(space, capture, issueFields, settings = DEFAULT_VISIT
     };
   }
 
-  const site = parseCoordinates(issueFields[f.siteCoordinates]);
   const writes = {
     [f.tripEndedAt]: at,
     [f.tripEndCoordinates]: formatCoordinates(capture),
@@ -170,7 +193,8 @@ export function refusalEntry({ action, accountId, now, failures, capture, site }
     accountId,
     checks: failures.map((failure) => failure.check),
     distanceFromSiteM: site ? Math.round(haversineKm(capture, site) * 1000) : null,
-    accuracyM: Number.isFinite(capture.accuracy) ? Math.round(capture.accuracy) : null
+    accuracyM: Number.isFinite(capture.accuracy) ? Math.round(capture.accuracy) : null,
+    ...(capture.operationId ? { operationId: capture.operationId } : {})
   };
 }
 
@@ -192,6 +216,7 @@ export function forensicRecord(capture, device = {}) {
   return {
     source: device.captureSource === 'android' ? 'android' : 'web',
     ...(device.trackingTripId ? { trackingTripId: device.trackingTripId } : {}),
+    ...(capture.operationId ? { operationId: capture.operationId } : {}),
     action: capture.action,
     accountId: capture.accountId,
     capturedAt: new Date(capture.capturedAt).toISOString(),
@@ -211,6 +236,9 @@ export function forensicRecord(capture, device = {}) {
   };
 }
 
+/** A saved reading as the trip record keeps it (lib/mobile-trips.js arrivalView). */
+const readingPoint = ({ latitude, longitude, accuracy, capturedAt }) => ({ latitude, longitude, accuracy, recordedAt: capturedAt, isMock: false });
+
 // ---------------------------------------------------------------------------
 // Jobs and site location
 // ---------------------------------------------------------------------------
@@ -228,7 +256,8 @@ export function tripFor(ticket, spaces) {
     return { action: 'start', maxAccuracyM: settings.startMaxAccuracyM };
   }
   if (space.trips.end?.fromStatus === ticket.statusId) {
-    return { action: 'end', maxAccuracyM: settings.endMaxAccuracyM, arrivalRadiusM: settings.arrivalRadiusM };
+    const isUnderPinCheck = ticket.pinPolicy !== undefined && ticket.pinPolicy !== 'legacy';
+    return { action: 'end', maxAccuracyM: settings.endMaxAccuracyM, arrivalRadiusM: isUnderPinCheck ? PIN_ARRIVAL_RADIUS_M : settings.arrivalRadiusM };
   }
   return null;
 }
@@ -250,14 +279,8 @@ export function tripFor(ticket, spaces) {
  *                  { address, coordinates, byHand: true } a person set; the
  *                  address is the one the pin belongs to. null if unknown
  *
- * Rules (Harsha, 21 Dec: the pin follows the address "no matter what"):
- *  - Address edited: the pin becomes the lookup of the new address, a
- *    hand-set pin included; empty while there is no point (or no answer
- *    yet), so arrival is never measured against an old address.
- *  - Same address: the app keeps its own pin equal to the current lookup
- *    (new lookup rules can move, re-mark or clear it); a pin a person set
- *    stays (it is how someone gives a more accurate location).
- *  - A pin with no record is taken as set for the address it has now.
+ * A hand-set point belongs to the visit. Only the app's own point
+ * moves with the address, including while its replacement is pending.
  *
  * Returns null (no change) or { write, value, marker }: `write` says whether
  * Jira's field changes to `value`; `marker` is stored (null: deleted).
@@ -271,18 +294,20 @@ export function siteCoordinatesUpdate({ address, geocode, lookupPending = false,
   const appMarker = (coordinates) => (coordinates ? { address, coordinates, precision: point.precision } : null);
   const setTo = (value) => ({ write: value !== (current || null), value, marker: appMarker(value) });
 
-  // Address edited: the record moves to the new address even when the field
-  // stays as it is, so a pin set by hand afterwards is kept.
+  if (current && marker && (marker.byHand || marker.coordinates !== current)) {
+    if (marker.byHand && marker.address === address && marker.coordinates === current) return null;
+    return { write: false, value: current, marker: { address, coordinates: current, byHand: true } };
+  }
   if (marker && marker.address !== address) return setTo(found);
 
   if (!current) return found ? setTo(found) : null;
 
-  if (!marker || marker.coordinates !== current) {
+  if (!marker) {
     const byHand = { address, coordinates: current, byHand: true };
     return { write: false, value: current, marker: current === found ? appMarker(current) : byHand };
   }
 
-  if (marker.byHand || lookupPending) return null;
+  if (lookupPending) return null;
   if (found === current && marker.precision === point.precision) return null;
   return setTo(found);
 }
@@ -315,13 +340,13 @@ export function panelSitePrecision({ fields, visitSpaces, marker }) {
 }
 
 /**
- * True once the visit's pin is fixed (Start trip and after,
- * lib/address-lock.js siteLocked): the panel then says End trip has no
- * distance check instead of how to fix the pin.
+ * True once the visit's destination has been locked at En Route.
  */
 export function panelSiteLocked({ fields, visitSpaces }) {
   const space = visitSpaces?.[String(fields?.project?.id)];
-  return Boolean(space) && siteLocked(fields?.status?.id ?? null, space);
+  return Boolean(space && fields?.status?.id) && !pinIsOpen({
+    statusId: fields.status.id, created: fields.created, tripStartedAt: fields[space.fields.tripStartedAt]
+  }, space);
 }
 
 /** Every visit space's Site Coordinates field id, for one issue read that covers any space. */
@@ -336,11 +361,36 @@ export function siteCoordinateFieldIds(visitSpaces) {
 const reply = (status, body) => ({ status, body });
 
 /**
- * Builds captureTrip({ accountId, issueKey, action, reading, device }) →
- * { status, body }: 200 when the trip was recorded, otherwise an HTTP
- * status and { error } the phone shows as is.
+ * After a trip is in Jira: the capture record is used up, the raw reading
+ * goes on the visit, the lists hear of it, and `mark` notes it on the frozen
+ * trip (when there is one). None of it can undo the trip; a failure is logged.
+ */
+async function tidyUp(deps, { issueKey, action, accountId, space, spaces, reading, mark }) {
+  const after = await Promise.allSettled([
+    deps.deleteCapture(issueKey, action),
+    deps.saveForensics(issueKey, action, reading),
+    deps.afterTrip(issueKey, spaces),
+    ...(action === 'end' ? [deps.unregisterEnd(space.id, accountId, issueKey)] : []),
+    ...(mark ? [mark()] : [])
+  ]);
+  for (const result of after) {
+    if (result.status === 'rejected') {
+      (deps.log ?? console).error('Tidying up after a trip failed', { issueKey, action, error: result.reason?.message });
+    }
+  }
+}
+
+/**
+ * Builds captureTrip({ accountId, issueKey, action, reading, device,
+ * operationId, tripStartedAt }) → { status, body }: 200 when the trip was
+ * recorded, otherwise an HTTP status and { error } the phone shows as is.
  *
- * `spaces` is this site's settings (read once by the caller).
+ * `spaces` is this site's settings (read once by the caller). `operationId`
+ * is the phone's id of this tap, `tripStartedAt` when the trip it means to
+ * end started (ISO); both may be left out. Nothing in `reading` or `device`
+ * says anything about the pin. `earlierChecks`: how many End taps of this
+ * trip the phone's trip record says reached the 50 m check before this one.
+ * An answer to one that did has `isDistanceChecked` beside status and body.
  *
  * deps: getIssue(key, visitSpaces) → issue | null, getSettings(projectId),
  *       getRoute(from, to) → { distanceKm, source, requestId, askedAt, site } | null (throws when
@@ -350,14 +400,38 @@ const reply = (status, body) => ({ status, body });
  *       updateFields(key, fields), transition(key, transitionId),
  *       recordRefusal(key, entry), saveForensics(key, action, record),
  *       afterTrip(key, spaces), now(), log
+ *   and for visits under the two-map check:
+ *       getPin({ issueId, created, action }) → { destination, trip } | null
+ *       on an older visit (src/trip-destination.js readTripPin),
+ *       withCurrentPin({ issueId, spaces }, work) (src/visit-destination.js),
+ *       refreshPin(key, spaces): Jira is asked again after a Start trip that
+ *       was refused because address or pin had moved (src/jobs.js),
+ *       saveTrip(trip), dropTrip(issueId), newId(),
+ *       noteFacts(issueId, factsOf) (src/pin-metrics.js: never throws, and is
+ *       done within a second)
  */
 export function createTripCapture(deps) {
   const log = deps.log ?? console;
 
+  /**
+   * Leave the facts of an End trip tap whose distance was judged, or needs no
+   * judging. Started here, waited for by captureTrip when the lock is free.
+   */
+  function noteEnd({ issue, capture, pin, earlierChecks, evidence }, outcome) {
+    evidence.isDistanceChecked = pin.trip.destination.state === 'exact';
+    evidence.saving.push(deps.noteFacts(issue.id, () => endFacts({ trip: pin.trip, reading: capture, earlier: earlierChecks, ...outcome })));
+  }
+
   async function refuse(context, failures) {
-    const { issueKey, action, accountId, capture, site } = context;
+    const { issueKey, action, accountId, capture, site, pin } = context;
     const entry = refusalEntry({ action, accountId, now: capture.capturedAt, failures, capture, site });
     log.warn('Trip refused', { issueKey, action, checks: entry.checks });
+    // Or the next tap is told the same. Waited for when the lock is free, like the facts.
+    if (failures.some(({ check }) => check === PIN_CHANGED.check)) {
+      context.evidence.saving.push(deps.refreshPin(issueKey, context.spaces).catch((error) => log.error('Refreshing the pin after a refused Start trip failed', { issueKey, error: failureLabel(error) })));
+    }
+    // With any other reason beside it, the tap was refused before its distance mattered.
+    if (pin && action === 'end' && failures.every(({ check }) => check === 'too-far')) noteEnd(context, { isRefused: true });
 
     try {
       await deps.recordRefusal(issueKey, entry);
@@ -373,9 +447,13 @@ export function createTripCapture(deps) {
     });
   }
 
+  /** The fields this trip writes, measured to where it goes. */
+  const writesOf = ({ space, settings, issue, site }, capture) => tripFields(space, capture, issue.fields, settings, site);
+
   /** The rules as the validator will run them: by the app, fields written. */
-  function check(space, settings, issue, capture, writes) {
+  function check({ space, settings, issue, pin }, capture, writes) {
     return STAGE_RULES[capture.action]({
+      issueId: issue.id,
       issueKey: capture.issueKey,
       executorId: 'app',
       appAccountId: 'app',
@@ -383,28 +461,98 @@ export function createTripCapture(deps) {
       fields: { ...issue.fields, ...writes },
       capture,
       settings,
-      space
+      space,
+      pin
     });
   }
 
-  /** True when the visit has moved to the trip's target status. */
-  async function landed(issueKey, trip) {
+  /** Whether the visit is at the trip's target status now: 'moved', 'not-moved', or 'unknown' when Jira does not say. */
+  async function whereIs(issueKey, trip) {
     try {
       const again = await deps.getIssue(issueKey);
-      return String(again?.fields?.status?.id) === trip.toStatus;
+      return String(again?.fields?.status?.id) === trip.toStatus ? 'moved' : 'not-moved';
     } catch {
-      return false;
+      return 'unknown';
     }
   }
 
+  /**
+   * Write the trip and move the visit. The validator reads the capture
+   * record, and the frozen trip, during the transition. Returns null when
+   * the trip is recorded, otherwise the answer for the phone.
+   */
+  async function commit(context, writes) {
+    const { issueKey, action, trip, issue, capture, pin, frozen } = context;
+    const previous = previousValues(writes, issue.fields);
+    let written = false;
+
+    try {
+      if (frozen) await deps.saveTrip(frozen);
+      await deps.saveCapture(issueKey, action, capture);
+      await deps.updateFields(issueKey, writes);
+      written = true;
+      await deps.transition(issueKey, trip.transitionId);
+    } catch (error) {
+      const where = await whereIs(issueKey, trip);
+      // The transition went through; only its reply was lost.
+      if (where === 'moved') return null;
+      log.error('Recording the trip failed', { issueKey, action, status: error?.status, error: error?.message });
+
+      // It may still go through. Fields, reading and frozen trip agree with
+      // each other, so they are right if it does; the next tap replaces them
+      // if it does not.
+      if (pin && written && (where === 'unknown' || error?.uncertain)) {
+        return reply(503, { error: `Jira did not say whether ${TRIP_LABELS[action]} was recorded. Try again in a moment.` });
+      }
+
+      if (written || (pin && error?.uncertain)) {
+        try {
+          await deps.updateFields(issueKey, previous);
+        } catch (rollbackError) {
+          // Module 4 flags "Trip data edited outside app" on such a visit.
+          log.error('Rolling back trip fields failed', { issueKey, action, error: rollbackError?.message });
+        }
+      }
+      await deps.deleteCapture(issueKey, action).catch(() => {});
+      if (frozen && action === 'start') await deps.dropTrip(issue.id).catch(() => {});
+
+      return error?.userMessage
+        ? reply(409, { error: error.userMessage, refused: true })
+        : reply(502, { error: `Jira could not record ${TRIP_LABELS[action]}; nothing was saved. Try again.` });
+    }
+    return null;
+  }
+
+  /**
+   * Start trip under the two-map check: commit while nobody can change the
+   * pin, and only if pin and visit still are what the rules and the route
+   * were asked about.
+   */
+  async function commitUnderPin(context, writes) {
+    const { issueKey, accountId, trip, issue, spaces, pin } = context;
+    let changed;
+    let answer;
+    try {
+      await deps.withCurrentPin({ issueId: issue.id, spaces }, async (now) => {
+        changed = changedSince(pin.destination, now, { accountId, fromStatus: trip.fromStatus });
+        if (!changed) answer = await commit(context, writes);
+      });
+    } catch (error) {
+      log.error('Checking the pin at Start trip failed', { issueKey, error: failureLabel(error) });
+      return reply(503, { error: 'The customer location could not be checked just now; try Start trip again in a moment.' });
+    }
+    if (!changed) return answer;
+    return refuse(context, [changed === 'pin-changed' ? PIN_CHANGED : { check: 'visit-changed', message: 'This visit has just changed. Refresh your jobs and try again.' }]);
+  }
+
   async function record(context) {
-    const { issueKey, action, accountId, space, trip, settings, issue, spaces } = context;
+    const { issueKey, action, accountId, space, pin } = context;
     let capture = context.capture;
 
     // Every rule except "a route exists" first, so a refused tap costs no
     // route call.
     const preview = action === 'start' ? { ...capture, route: ANY_ROUTE } : capture;
-    const early = check(space, settings, issue, preview, tripFields(space, preview, issue.fields, settings));
+    const early = check(context, preview, writesOf(context, preview));
     if (early.length) return refuse(context, early);
 
     if (action === 'start') {
@@ -419,8 +567,8 @@ export function createTripCapture(deps) {
       context.capture = capture;
     }
 
-    const writes = tripFields(space, capture, issue.fields, settings);
-    const failures = check(space, settings, issue, capture, writes);
+    const writes = writesOf(context, capture);
+    const failures = check(context, capture, writes);
     if (failures.length) return refuse(context, failures);
 
     // Register before Jira can advance. A timeout or failed cache refresh
@@ -435,47 +583,14 @@ export function createTripCapture(deps) {
       }
     }
 
-    // Commit. The validator reads the capture record during the transition.
-    const previous = previousValues(writes, issue.fields);
-    let written = false;
+    const reading = forensicRecord(capture, context.device);
+    context.frozen = pin ? withReading(pin.trip, action, reading) : null;
+    const failed = pin && action === 'start' ? await commitUnderPin(context, writes) : await commit(context, writes);
+    if (pin && action === 'end') noteEnd(context, { isRecorded: !failed });
+    if (failed) return failed;
 
-    try {
-      await deps.saveCapture(issueKey, action, capture);
-      await deps.updateFields(issueKey, writes);
-      written = true;
-      await deps.transition(issueKey, trip.transitionId);
-    } catch (error) {
-      if (!(await landed(issueKey, trip))) {
-        log.error('Recording the trip failed', { issueKey, action, status: error?.status, error: error?.message });
-
-        if (written) {
-          try {
-            await deps.updateFields(issueKey, previous);
-          } catch (rollbackError) {
-            // Module 4 flags "Trip data edited outside app" on such a visit.
-            log.error('Rolling back trip fields failed', { issueKey, action, error: rollbackError?.message });
-          }
-        }
-        await deps.deleteCapture(issueKey, action).catch(() => {});
-
-        return error?.userMessage
-          ? reply(409, { error: error.userMessage, refused: true })
-          : reply(502, { error: `Jira could not record ${TRIP_LABELS[action]}; nothing was saved. Try again.` });
-      }
-      // The transition went through; only its reply was lost.
-    }
-
-    const after = await Promise.allSettled([
-      deps.deleteCapture(issueKey, action),
-      deps.saveForensics(issueKey, action, forensicRecord(capture, context.device)),
-      deps.afterTrip(issueKey, spaces),
-      ...(action === 'end' ? [deps.unregisterEnd(space.id, accountId, issueKey)] : [])
-    ]);
-    for (const result of after) {
-      if (result.status === 'rejected') {
-        log.error('Tidying up after a trip failed', { issueKey, action, error: result.reason?.message });
-      }
-    }
+    const { frozen } = context;
+    await tidyUp(deps, { ...context, reading, mark: frozen && (() => deps.saveTrip(markDone(frozen, action))) });
 
     const f = space.fields;
     return reply(200, {
@@ -486,11 +601,12 @@ export function createTripCapture(deps) {
       route: capture.route,
       arrivalDistanceM: action === 'end' ? writes[f.arrivalDistance] : null,
       ...(action === 'end' ? { siteExact: capture.siteExact } : {}),
+      ...(pin && action === 'end' ? { pinState: pin.trip.destination.state, point: readingPoint(reading) } : {}),
       site: context.site
     });
   }
 
-  return async function captureTrip({ accountId, issueKey, action, reading, device = {}, spaces }) {
+  async function attempt({ accountId, issueKey, action, reading, device = {}, spaces, operationId = null, tripStartedAt = null, earlierChecks = 0 }, evidence) {
     const label = TRIP_LABELS[action];
     if (!label) return reply(404, { error: 'Not found.' });
 
@@ -527,29 +643,141 @@ export function createTripCapture(deps) {
     }
 
     try {
-      let capture = buildCapture({ action, issueKey, accountId, now: deps.now(), reading });
-      const site = parseCoordinates(issue.fields[space.fields.siteCoordinates]);
+      let capture = buildCapture({ action, issueKey, accountId, now: deps.now(), reading, operationId });
+      let site = parseCoordinates(issue.fields[space.fields.siteCoordinates]);
 
-      // End trip measures 50 m only to an exact pin (Harsha, 21 Dec). The
-      // pin cannot change from Start trip on, so it is read now and kept in
-      // the trip record the validator reads.
-      if (action === 'end') {
-        let pin;
-        try {
-          pin = await deps.getSitePin(issueKey);
-        } catch (error) {
-          log.error('Reading the site pin failed', { issueKey, error: error?.message });
-          return reply(503, { error: 'Could not read the customer location; try End trip again in a moment.' });
+      let pin = null;
+      let marker;
+      try {
+        pin = deps.getPin ? await deps.getPin({ issueId: issue.id, created: issue.fields.created, action }) : null;
+        if (!pin && action === 'end') marker = await deps.getSitePin(issueKey);
+      } catch (error) {
+        log.error('Reading the site pin failed', { issueKey, error: error?.message });
+        return reply(503, { error: `Could not read the customer location; try ${label} again in a moment.` });
+      }
+
+      if (pin && action === 'start') {
+        const tripId = device.trackingTripId ?? deps.newId();
+        pin = { ...pin, trip: stagedTrip({ issueKey, tripId, accountId, startedAt: capture.capturedAt, destination: { ...pin.destination, issueId: issue.id } }) };
+        site = pin.destination.point;
+      } else if (pin) {
+        if (tripStartedAt && pin.trip && Date.parse(tripStartedAt) !== pin.trip.startedAt) {
+          return reply(409, { error: 'That trip is over: this visit has a newer one. Refresh your jobs.' });
         }
-        const precision = sitePrecision({ current: issue.fields[space.fields.siteCoordinates] || null, marker: pin ?? null });
+        site = pin.trip?.destination.point ?? null;
+        capture = { ...capture, siteExact: pin.trip?.destination.state === 'exact' };
+      } else if (action === 'end') {
+        // End trip measures 50 m only to an exact pin (Harsha, 21 Dec). The
+        // pin cannot change from Start trip on, so it is read now and kept in
+        // the trip record the validator reads.
+        const precision = sitePrecision({ current: issue.fields[space.fields.siteCoordinates] || null, marker: marker ?? null });
         capture = { ...capture, siteExact: precisionAtLeast(precision, space.minSitePrecision) };
       }
 
-      return await record({ issueKey, action, accountId, space, trip, settings, issue, capture, site, device, spaces });
+      return await record({ issueKey, action, accountId, space, trip, settings, issue, capture, site, device, spaces, pin, earlierChecks, evidence });
     } finally {
       await Promise.resolve(deps.unlock(issueKey)).catch((error) =>
         log.error('Releasing the trip lock failed', { issueKey, error: error?.message })
       );
     }
+  }
+
+  return async function captureTrip(tap) {
+    const evidence = { isDistanceChecked: false, saving: [] };
+    try {
+      const answer = await attempt(tap, evidence);
+      return evidence.isDistanceChecked ? { ...answer, isDistanceChecked: true } : answer;
+    } finally {
+      await Promise.all(evidence.saving);
+    }
+  };
+}
+
+/**
+ * Builds recoverTrip({ accountId, issueKey, action, trackingTripId, spaces,
+ * earlierChecks (as captureTrip) }):
+ * the answer to a tap whose reply was lost, for a visit under the two-map
+ * check that Jira has already moved. Only the frozen trip counts, and only
+ * when the visit agrees with it: status, technician, Trip Started At and,
+ * for End trip, Trip Ended At. The arrival is the reading saved at End trip,
+ * measured to the frozen pin; not the phone's new reading, nor what Site
+ * Coordinates says now. Then it does what the lost call had left to do.
+ *
+ * Returns { status, body } as captureTrip, with `reconciled` and `point`
+ * (that reading; captureTrip has it too, for End trip), or with `adopted`
+ * for a trip the same technician started without this phone. Null on an older visit: nothing is known here.
+ *
+ * deps: of createTripCapture, and pinsAreOn() → boolean.
+ * Cost: 1 issue read, 2 storage reads; the tidying up when it was not done,
+ * with 5 storage calls to mark the trip under the visit's trip lock; for End
+ * trip its facts (src/pin-metrics.js), 1 storage read when they are
+ * there, up to 2 writes when the lost call could not leave them.
+ */
+export function createTripRecovery(deps) {
+  const log = deps.log ?? console;
+
+  /**
+   * Note on the frozen trip that Jira has moved, under the visit's trip lock
+   * and on the record as it is by then: an End trip tap may have added its
+   * reading since `trip` was read. While a tap has the visit nothing is
+   * written; the next recovery notes it.
+   */
+  async function markTrip({ issue, issueKey, action, trip }) {
+    if (!(await deps.lock(issueKey))) return;
+    try {
+      const latest = (await deps.getPin({ issueId: issue.id, created: issue.fields.created, action: 'end' }))?.trip;
+      const isSameTrip = latest?.tripId === trip.tripId && latest.startedAt === trip.startedAt;
+      if (isSameTrip && !isMarkedDone(latest, action)) await deps.saveTrip(markDone(latest, action));
+    } finally {
+      await Promise.resolve(deps.unlock(issueKey)).catch((error) => log.error('Releasing the trip lock failed', { issueKey, error: error?.message }));
+    }
+  }
+
+  return async function recoverTrip({ accountId, issueKey, action, trackingTripId, spaces, earlierChecks = 0 }) {
+    if (!deps.pinsAreOn()) return null;
+    const visitSpaces = visitSpacesFrom(spaces);
+    let issue, space, pin;
+    try {
+      issue = await deps.getIssue(issueKey, visitSpaces);
+      space = visitSpaceFor(issue?.fields?.project?.id, visitSpaces);
+      pin = space?.trips && (await deps.getPin({ issueId: issue.id, created: issue.fields.created, action: 'end' }));
+    } catch (error) {
+      log.error('Reading a trip to recover it failed', { issueKey, action, error: failureLabel(error) });
+      return reply(503, { error: 'Jira has moved the issue, but its capture evidence is temporarily unavailable. Check this trip again.' });
+    }
+    if (!pin) return null;
+
+    const { fields } = issue;
+    const f = space.fields;
+    const { trip } = pin;
+    const reading = trip?.readings[action];
+    const isThisTrip = Boolean(reading) &&
+      String(fields.status?.id) === space.trips[action].toStatus && fields.assignee?.accountId === accountId &&
+      isTripOf(trip, { issueId: issue.id, accountId, startedAt: timeOf(fields[f.tripStartedAt]) }) &&
+      (action === 'start' || isSameMoment(Date.parse(reading.capturedAt), timeOf(fields[f.tripEndedAt])));
+    const isThisPhone = isThisTrip && reading.trackingTripId === trackingTripId;
+    if (!isThisPhone && !(isThisTrip && action === 'start')) {
+      return reply(409, { error: 'The issue changed outside this trip. Refresh and resolve it.' });
+    }
+
+    // The tap that was lost, by its own id and reading, not this retry.
+    const noted = action === 'end' ? deps.noteFacts(issue.id, () => endFacts({ trip, reading, isRecorded: true, earlier: earlierChecks })) : null;
+    if (!isMarkedDone(trip, action)) await tidyUp(deps, { issueKey, action, accountId, space, spaces, reading, mark: () => markTrip({ issue, issueKey, action, trip }) });
+    await noted;
+    if (!isThisPhone) return reply(200, { adopted: true, recordedAt: reading.capturedAt });
+
+    const { point: site, state } = trip.destination;
+    return reply(200, {
+      recorded: true,
+      reconciled: true,
+      action,
+      issueKey,
+      recordedAt: reading.capturedAt,
+      route: reading.route,
+      arrivalDistanceM: action === 'end' ? Math.round(metresBetween(reading, site)) : null,
+      ...(action === 'end' ? { siteExact: state === 'exact', pinState: state } : {}),
+      site,
+      point: readingPoint(reading)
+    });
   };
 }

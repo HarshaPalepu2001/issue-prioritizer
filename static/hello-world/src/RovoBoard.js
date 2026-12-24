@@ -18,12 +18,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, view } from '@forge/bridge';
 import { Avatar } from './App';
 import { ageText, AssignBar, openIssue, slaAtRisk, StateIcon } from './Manager';
+import { isEstimate } from './pinWords';
 import { PAGE, pageOf, PER_RUN, rowState, WIDGET_ASSIGN_OPTIONS } from './rovoRows';
 import { useRovoRun } from './useRovoRun';
 import './RovoBoard.css';
 
-/** "3.1" or "~6.8" (a road estimate). */
-const kmOf = (pick) => `${pick.measuredBy === 'road estimate' ? '~' : ''}${Number(pick.roadKm).toFixed(1)}`;
+/** "3.1" or "~6.8" (a road estimate, or from an approximate pin). */
+export const kmOf = (pick) => `${pick.measuredBy === 'road estimate' || pick.fromApproximate ? '~' : ''}${Number(pick.roadKm).toFixed(1)}`;
 const stateOf = (now) => (now?.startsWith('on site') ? 'site' : now?.startsWith('on the way') ? 'road' : null);
 /** "· 2 open" when counted (Assigned, En Route, In Progress), nothing when not. */
 export const openText = (count) => (Number.isFinite(count) ? `· ${count} open` : '');
@@ -180,7 +181,7 @@ function NearbyGrid({ row, onPick, chosen }) {
                   </button>
                 </td>
                 <td className="num">
-                  {option.byRoad ? '' : '~'}
+                  {isEstimate(option) ? '~' : ''}
                   {option.km.toFixed(1)} km · {Math.max(1, option.minutes)} min
                 </td>
                 <td className="subtlest">
@@ -203,7 +204,7 @@ const fromOption = (option) => ({ accountId: option.accountId, displayName: opti
 const fromRovo = (pick) => ({
   accountId: pick.accountId,
   displayName: pick.name,
-  option: { km: pick.roadKm, minutes: pick.roadMinutes, byRoad: pick.measuredBy !== 'road estimate' }
+  option: { km: pick.roadKm, minutes: pick.roadMinutes, byRoad: pick.measuredBy !== 'road estimate', fromApproximate: pick.fromApproximate }
 });
 
 export default function RovoBoard() {
@@ -299,13 +300,14 @@ export default function RovoBoard() {
                 <span className="subtlest">{row.region || 'No region'}</span>
                 <span className={`num${late ? ' late' : ''}`}>waiting {ageText(row.created, now)}</span>
               </div>
+              {row.pinNote && <div className={`small ${row.pinNote.isWarning ? 'warn-text' : 'subtlest'}`} title={row.pinNote.fix || ''}>{row.pinNote.text}</div>}
               <div className="rb-app">
                 <span className="rb-label">App</span>
                 {app ? (
                   <button type="button" className={`rb-pick${chosen === app.accountId && !assigning?.fromRovo ? ' on' : ''}`} onClick={() => choose(row, fromOption(app))}>
                     <Avatar name={app.displayName} />
                     <strong>{app.displayName}</strong>
-                    <span className="num">{app.byRoad ? '' : '~'}{app.km.toFixed(1)} km · {Math.max(1, app.minutes)} min</span>
+                    <span className="num">{isEstimate(app) ? '~' : ''}{app.km.toFixed(1)} km · {Math.max(1, app.minutes)} min</span>
                   </button>
                 ) : (
                   <span className="subtlest">{row.options?.length ? 'No pick: everyone near is busy' : 'Nobody available'}</span>

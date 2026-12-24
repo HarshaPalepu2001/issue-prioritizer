@@ -34,8 +34,12 @@
 //   POST /api/day/start               { points? }   start sharing location
 //   POST /api/day/end                 { points? }   stop sharing location
 //   POST /api/location                { points, jobsVersion } → { jobsChanged }
-//   GET  /api/jobs?lat=..&lon=..&order=..
-//                                     my open jobs, in my chosen order
+//   GET  /api/jobs?lat=..&lon=..&order=..&nav=2
+//                                     my open jobs, in my chosen order; nav=2:
+//                                     this page asks where Navigate goes
+//                                     (lib/directions.js jobsForPage)
+//   GET  /api/jobs/:key/navigation    where Navigate goes, asked at each tap:
+//                                     { revision, kind, value } (navigation.js)
 //   GET  /api/jobs/:key/transitions   statuses I can move the job to, each
 //                                     with its Jira screen (transition-screens.js)
 //   POST /api/jobs/:key/transition    { transitionId, fields?, comment?, visibleToCustomer? }
@@ -100,6 +104,7 @@ import { haversineKm, isValidCoordinate } from './lib/distance.js';
 import { factsForJobs, HIDDEN_JOB_ORDERS, isDistanceOrder, isJobOrder, jobOrderFor, OFFERED_JOB_ORDERS, offeredJobOrder, planJobs } from './lib/job-order.js';
 import { roundTripBase, roundTripChoice, SET_OFF_BASE, validateLocationName, validatePlacePoint } from './lib/places.js';
 import { sessionNeedsRecheck, sessionPastGrace } from './lib/oauth.js';
+import { failureLabel } from './lib/safe-error.js';
 import {
   errorResponse,
   getBearerToken,
@@ -108,6 +113,7 @@ import {
   htmlResponse,
   jsonResponse,
   matchRoute,
+  NOT_YOUR_JOB,
   parseJsonBody,
   redirectResponse,
   scriptResponse
@@ -122,6 +128,9 @@ import {
   validateTransition
 } from './lib/validate.js';
 import { captureTrip } from './visit-jira.js';
+import { pinRolloutIsOn } from './visit-destination.js';
+import { readNavigation } from './navigation.js';
+import { jobsForPage } from './lib/directions.js';
 import { TRIP_LABELS } from './lib/trip-capture.js';
 import { visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
 import { MAX_POINTS_PER_UPLOAD, ROUTE_SETTINGS, SESSION_RECHECK_MINUTES, TRAFFIC_SETTINGS } from './config.js';
@@ -389,6 +398,10 @@ async function handleApi(match, request) {
         return await handleSaveLocation(session, site, request);
       case 'listJobs':
         return await handleListJobs(session, site, request);
+      case 'jobNavigation': {
+        const result = await readNavigation({ session, issueKey: match.issueKey, spaces: site.spaces });
+        return jsonResponse(result.status, result.body);
+      }
       case 'listTransitions':
         return await handleListTransitions(session, site, match.issueKey);
       case 'transitionJob':
@@ -591,7 +604,7 @@ async function handleSaveLocation(session, site, request) {
 }
 
 async function handleListJobs(session, site, request) {
-  const [status, preferences, { version, jobs }] = await Promise.all([
+  const [status, preferences, { version, jobs: listed }] = await Promise.all([
     getTechnicianStatus(session.accountId, site.timeZone),
     getPreferences(session.accountId),
     listJobs(session.accountId, site.spaces)
@@ -600,6 +613,9 @@ async function handleListJobs(session, site, request) {
   // Use a fresh planning fix or the newer stored trip position. Planning
   // fixes never become shared live tracking positions.
   const query = (name) => getQueryParam(request, name);
+  // A page from before address-first directions does not get what it would
+  // send to Google Maps instead (lib/directions.js).
+  const { jobs, rows } = jobsForPage(listed, { isCurrent: query('nav') === '2' || !pinRolloutIsOn() });
   const { origin } = chooseOrigin(
     { lat: query('lat'), lon: query('lon'), acc: query('acc'), at: query('at') },
     status && isValidCoordinate(status.latitude, status.longitude) ? status : null
@@ -618,7 +634,7 @@ async function handleListJobs(session, site, request) {
       distanceSource: null, traffic: null, origin: null,
       onSiteMinutes: ROUTE_SETTINGS.onSiteMinutes,
       doneToday: status?.doneToday || [], currentJob: status?.currentJob || null,
-      jobs: facts
+      jobs: rows(facts)
     });
   }
 
@@ -658,6 +674,7 @@ async function handleListJobs(session, site, request) {
     traffic
   });
   const route = plan.jobs;
+  const shown = rows(route);
   const plannedAt = now.toISOString();
 
   // Let the dispatcher see what this technician is heading to next: the
@@ -666,7 +683,7 @@ async function handleListJobs(session, site, request) {
     const next = route[0];
     await updateTechnicianStatus(session, {
       nextJob: next ? { key: next.key, summary: next.summary, etaMinutes: next.etaMinutes, plannedAt } : null,
-      openJobs: route.length
+      openJobs: shown.length
     });
   }
 
@@ -700,7 +717,7 @@ async function handleListJobs(session, site, request) {
     doneToday: status?.doneToday || [],
     // The job the technician recorded arriving at, if any.
     currentJob: status?.currentJob || null,
-    jobs: route
+    jobs: shown
   });
 }
 
@@ -710,8 +727,6 @@ async function requireOwnJob(session, site, issueKey, issueFields = null) {
   const fields = issueFields || await getIssueFields(session, issueKey, ['assignee', 'project']);
   return spaceById(fields?.project?.id, site.spaces) && fields?.assignee?.accountId === session.accountId ? fields : null;
 }
-
-const NOT_YOUR_JOB = 'This job is not on your list any more. Refresh your jobs.';
 
 /**
  * Transition ids that only the trip capture may run on this job (Start trip
@@ -735,7 +750,7 @@ async function refreshAfterChange(issueKey, site) {
   try {
     return { job: await refreshJob(issueKey, site.spaces) };
   } catch (error) {
-    console.error(`Refreshing ${issueKey} after a change failed:`, error);
+    console.error(`Refreshing ${issueKey} after a change failed:`, failureLabel(error));
     return { failed: true };
   }
 }

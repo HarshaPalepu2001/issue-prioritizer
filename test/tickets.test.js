@@ -4,9 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MGTECHDEMO_SPACES as SPACES } from './fixtures/mgtechdemo-settings.js';
-import { hasAddressJql, isOpenJob, isOpenVisit, jqlField, openJobsJql, spaceTicketsJql, ticketFields, toTicket } from '../src/lib/tickets.js';
+import { hasAddressJql, isFieldVisit, isOpenJob, isOpenVisit, jqlField, openJobsJql, spaceTicketsJql, ticketFields, toTicket } from '../src/lib/tickets.js';
 import { combineSpaceAccess } from '../src/lib/oauth.js';
 import { matchRoute } from '../src/lib/http.js';
+import { visitFieldsToRead, visitSpacesFrom } from '../src/field-visit-config.js';
+import { visitPolicy } from '../src/lib/visit-destination.js';
 
 const DIST = SPACES[11920];
 const FV = SPACES[11924];
@@ -121,4 +123,48 @@ test('trip routes', () => {
   assert.deepEqual(matchRoute('POST', '/api/jobs/FV-12/end-trip/'), { name: 'endTrip', issueKey: 'FV-12' });
   assert.deepEqual(matchRoute('GET', '/api/jobs/FV-12/end-trip'), { name: 'methodNotAllowed' });
   assert.deepEqual(matchRoute('POST', '/api/jobs/fv-12/end-trip'), { name: 'notFound' });
+});
+
+test('toTicket carries its space\'s country, for the address lookup', () => {
+  const issue = (projectId) => ({ id: '9', key: 'X-1', fields: { project: { id: projectId } } });
+  assert.equal(toTicket(issue('11924'), SPACES, 100).country, 'in');
+  const gb = { 777: { ...FV, id: '777', key: 'UK', country: 'gb' } };
+  assert.equal(toTicket(issue('777'), gb, 100).country, 'gb');
+  const none = { 778: { ...FV, id: '778', key: 'NC', country: undefined } };
+  assert.equal(toTicket(issue('778'), none, 100).country, null);
+});
+
+// Which visits get the address-first destination is decided from the issue's
+// id and creation time, and the address is checked again at Start and End.
+test('a ticket keeps the issue id as text and the creation time as Jira wrote it', () => {
+  const issue = (id, fields = {}) => ({ id, key: 'FV-1', fields: { project: { id: '11924' }, ...fields } });
+  const ticket = toTicket(issue(10001, { created: '2026-12-28T05:30:00.000+0530' }), SPACES, 100);
+  assert.equal(ticket.id, '10001', 'one storage key whether the id came as a number or as text');
+  assert.equal(toTicket(issue('10001'), SPACES, 100).id, '10001');
+  assert.equal(ticket.created, '2026-12-28T05:30:00.000+0530');
+  assert.equal(toTicket(issue(undefined), SPACES, 100).id, null);
+  assert.equal(toTicket(issue('10001'), SPACES, 100).created, null);
+  assert.ok(ticketFields(SPACES).includes('created'));
+});
+
+test('missing creation evidence is reported as unknown, not as a new or an old visit', () => {
+  const ticket = toTicket({ id: '1', key: 'FV-1', fields: { project: { id: '11924' } } }, SPACES, 100);
+  const activatedAt = '2026-12-28T00:00:00Z';
+  assert.equal(visitPolicy({ created: ticket.created, activatedAt, configuredVisit: isFieldVisit(ticket, SPACES) }), 'unknown');
+  const job = toTicket({ id: '2', key: 'DIST-1', fields: { project: { id: '11920' } } }, SPACES, 100);
+  assert.equal(visitPolicy({ created: job.created, activatedAt, configuredVisit: isFieldVisit(job, SPACES) }), 'legacy');
+  assert.equal(isFieldVisit({ projectId: '99999' }, SPACES), false, 'an unconfigured space');
+  assert.equal(isFieldVisit(null, SPACES), false);
+});
+
+test('the trip and validator read has each visit space\'s address field and the creation time', () => {
+  const other = { ...FV, id: '11999', key: 'HV', addressField: 'customfield_19999' };
+  const visitSpaces = visitSpacesFrom({ ...SPACES, 11999: other });
+  assert.equal(visitSpaces[11924].addressField, FV.addressField);
+  assert.equal(visitSpaces[11999].addressField, 'customfield_19999');
+  const fields = visitFieldsToRead(visitSpaces);
+  for (const id of ['created', FV.addressField, 'customfield_19999']) assert.ok(fields.includes(id), id);
+  assert.ok(!fields.includes(DIST.addressField), 'a plain job space has no visit to check');
+  assert.equal(new Set(fields).size, fields.length);
+  assert.ok(!visitFieldsToRead({ 1: { fields: {} } }).includes(undefined), 'no address field configured');
 });

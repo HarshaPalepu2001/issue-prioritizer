@@ -97,17 +97,32 @@ export function linksFromSearch(body, appId) {
 }
 
 /**
- * Where the door can send this technician: [{ site, siteUrl, link, spaces }]
- * from Atlassian's accessible resources and each site's links
- * (`linksBySite`: cloud id → linksFromSearch answer). Sites without a link
- * are left out.
+ * The one link a site's card opens when the site has several (a development
+ * and a production installation, or one left by an installation since
+ * removed): the door's own link (`own`) if it is one of them, else the link
+ * with the most spaces, a tie going to the first link in text order. No call:
+ * a link is not asked whether it still answers.
  */
-export function doorChoices(resources, linksBySite) {
+export function siteLink(entries, own = null) {
+  const mine = own && entries.find((entry) => entry.link === own);
+  if (mine) return mine;
+  return [...entries].sort((a, b) => b.spaces.length - a.spaces.length || (a.link < b.link ? -1 : a.link > b.link ? 1 : 0))[0];
+}
+
+/**
+ * Where the door can send this technician: [{ site, siteUrl, link, spaces }],
+ * one per site (Harsha, 21 Dec: "it should be per site"), from Atlassian's
+ * accessible resources and each site's links (`linksBySite`: cloud id →
+ * linksFromSearch answer; `own`: the door's own link). `spaces` are only those
+ * the chosen link opens. Sites without a link are left out.
+ */
+export function doorChoices(resources, linksBySite, own = null) {
   const choices = [];
   for (const resource of jiraSites(resources)) {
-    for (const { link, spaces } of linksBySite.get(resource.id) || []) {
-      choices.push({ site: String(resource.name || resource.url), siteUrl: String(resource.url || ''), link, spaces });
-    }
+    const entries = linksBySite.get(resource.id) || [];
+    if (!entries.length) continue;
+    const { link, spaces } = siteLink(entries, own);
+    choices.push({ site: String(resource.name || resource.url), siteUrl: String(resource.url || ''), link, spaces });
   }
   return choices;
 }

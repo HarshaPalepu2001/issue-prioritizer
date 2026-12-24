@@ -188,6 +188,38 @@ test('aggregate positions require manager access, visible tracked issue and curr
   assert.equal(positionForIssue(s.state(), issue, options).latitude, 12.97);
 });
 
+test('the adapter hands over which operation and which trip it is, keeps the site it gets back, and asks for recovery once Jira has moved', async () => {
+  const now = Date.now();
+  const store = new Map();
+  const asked = [], recovered = [];
+  let statusId = '10842', recovery = null;
+  const site = { latitude: 12.5, longitude: 77.5 };
+  const startedAt = new Date(now - 60_000).toISOString();
+  const mod = backendModule('mobile-trips.js', {
+    api: { asApp: () => ({}), asUser: () => ({}) }, route: () => '',
+    requestJiraWithDeadline: async () => ({ ok: false, status: 404 }),
+    kvs: { get: async (k) => structuredClone(store.get(k)) ?? null, set: async (k, v) => { store.set(k, structuredClone(v)); }, delete: async (k) => { store.delete(k); } },
+    randomUUID: () => 'trip-adapter-123456', createMobileTrips, tripView,
+    getIssueFields: async () => ({ project: { id: '11924' }, assignee: { accountId: 'asha' }, status: { id: statusId, statusCategory: { key: 'indeterminate' } }, customfield_13674: '12.970000, 77.600000' }),
+    ...spaces, ...tokens, ...coordinates,
+    captureTrip: async (input) => { asked.push(input); return { status: input.action === 'start' ? 200 : 503, body: { recordedAt: startedAt, site, error: 'unsure' } }; },
+    recoverTrip: async (input) => { recovered.push(input); return recovery; },
+    updateTechnicianStatus: async () => {}, publishGlobal: async () => {}, signRealtimeToken: async () => ({ token: null }), console: { warn() {} }
+  }, ['handleMobileTrip']);
+  const started = await mod.handleMobileTrip(SESSION, 'start', { ...start, reading: reading(now) }, MGTECHDEMO_SPACES);
+  const tripId = started.body.trip.id;
+  const end = { deviceId: start.deviceId, tripId, operationId: 'end-123456789012', reading: reading(now) };
+  assert.equal((await mod.handleMobileTrip(SESSION, 'end', end, MGTECHDEMO_SPACES)).status, 503);
+  assert.deepEqual(asked.map((one) => [one.operationId, one.tripStartedAt ?? null, one.device.trackingTripId]), [[start.operationId, null, tripId], [end.operationId, startedAt, tripId]]);
+
+  statusId = '10005';
+  recovery = { status: 200, body: { recordedAt: startedAt, reconciled: true, site, point: reading(now) } };
+  const ended = await mod.handleMobileTrip(SESSION, 'end', end, MGTECHDEMO_SPACES);
+  assert.deepEqual([ended.status, ended.body.capture.site], [200, site], 'the frozen pin, not Site Coordinates now');
+  assert.deepEqual(recovered.map((one) => [one.issueKey, one.action, one.trackingTripId, one.accountId]), [[start.issueKey, 'end', tripId, 'asha']]);
+  assert.equal(asked.length, 2);
+});
+
 test('mobile-trips adapter calls captureTrip once without invoking a post-commit refreshJob', async () => {
   const source = readFileSync(new URL('../src/mobile-trips.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /\brefreshJob\b/);
@@ -255,4 +287,57 @@ test('mobile-trips adapter calls captureTrip once without invoking a post-commit
   assert.equal(endReply.status, 200);
   assert.equal(captureCalls, 2);
   assert.equal(refreshCalls, 0);
+});
+
+// SJT-2, 24 Dec: cancelled in Jira while its trip was open, it blocked every later Start trip.
+const MOVED_ON = [
+  ['cancelled or closed', { assigned: true, done: true }],
+  ['no longer theirs', { assigned: false, done: false }],
+  ['no longer En Route', { assigned: true, done: false, trackingAllowed: false }]
+];
+const openTrip = async (extra = {}) => {
+  const s = setup(); await s.handle(SESSION, 'start', start);
+  await s.deps.write('asha', { ...s.state(), ...extra });
+  return s;
+};
+const next = { ...start, operationId: 'start-next-123456', issueKey: 'FV-13' };
+for (const [what, visit] of MOVED_ON) {
+  for (const phase of ['active', 'interrupted']) {
+    test(`a trip (${phase}) whose visit is ${what} is released, and the next one starts`, async () => {
+      const s = await openTrip({ phase });
+      s.deps.issue = async (_, key) => ({ projectId: '11924', ...(key === 'FV-12' ? visit : { assigned: true, done: false }) });
+      const seen = (await s.handle(SESSION, 'get')).body.trip;
+      assert.equal(seen.phase, 'abandoned'); assert.equal(seen.reason, 'issue-changed');
+      await s.deps.write('asha', { ...s.state(), phase, endedAt: undefined });
+      const reply = await s.handle(SESSION, 'start', next);
+      assert.equal(reply.status, 200); assert.equal(reply.body.trip.issueKey, 'FV-13');
+    });
+  }
+}
+test('a trip that is still En Route keeps blocking another', async () => {
+  const s = await openTrip({ phase: 'interrupted' });
+  assert.equal((await s.handle(SESSION, 'get')).body.trip.phase, 'interrupted');
+  assert.equal((await s.handle(SESSION, 'start', next)).body.code, 'ACTIVE_TRIP');
+  assert.equal(s.state().issueKey, 'FV-12');
+});
+test('when Jira cannot say how the visit is, the trip is not released', async () => {
+  for (const status of [403, 404, 503, undefined]) {
+    const s = await openTrip();
+    s.deps.issue = async () => { throw Object.assign(new Error('no answer'), { status }); };
+    assert.equal((await s.handle(SESSION, 'get')).body.trip.phase, 'active');
+    assert.equal((await s.handle(SESSION, 'start', next)).body.code, 'ACTIVE_TRIP');
+  }
+});
+test('a Start or End trip still being settled is never released by a look', async () => {
+  for (const extra of [{ phase: 'starting', startCapture: undefined }, { phase: 'interrupted', startCapture: undefined }, { phase: 'ending', endOperation: 'end-1234567890' }, { phase: 'interrupted', endOperation: 'end-1234567890' }]) {
+    const s = await openTrip(extra);
+    s.deps.issue = async () => ({ projectId: '11924', assigned: true, done: true });
+    assert.equal((await s.handle(SESSION, 'get')).body.trip.phase, extra.phase);
+  }
+});
+test('with no open trip, a look asks Jira nothing', async () => {
+  const s = setup(); s.deps.issue = async () => { throw new Error('asked'); };
+  assert.equal((await s.handle(SESSION, 'get')).body.trip, null);
+  const ended = await openTrip({ phase: 'ended' }); ended.deps.issue = s.deps.issue;
+  assert.equal((await ended.handle(SESSION, 'get')).body.trip.phase, 'ended');
 });

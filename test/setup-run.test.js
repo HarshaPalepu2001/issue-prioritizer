@@ -18,7 +18,8 @@ import {
   workflowPayload
 } from '../src/lib/setup-run.js';
 import { PORTAL_FORM, PORTAL_GROUP, REQUEST_TYPE, SLA_FIELD_TYPE, TEMPLATE_FIELDS, TEMPLATE_SCREENS, TEMPLATE_SLAS, TEMPLATE_STATUSES, templateFor } from '../src/lib/fv-template.js';
-import { checkSettings, withSpace } from '../src/lib/settings-check.js';
+import { checkSettings, REPORT_FIELDS, withSpace } from '../src/lib/settings-check.js';
+import { visitFieldsToRead, visitSpacesFrom } from '../src/field-visit-config.js';
 import { checkReadiness, slaLine } from '../src/lib/setup-readiness.js';
 
 const INPUTS = { name: 'Field Visits', key: 'NFV', people: ['lead-1', 'tech-2'], country: 'in', timeZone: 'Asia/Kolkata' };
@@ -703,12 +704,13 @@ test("the workflow's Jira-filled stamps are exactly FV's (read from mgtechdemo's
   assert.ok(workflow.transitions.every((t) => (t.actions || []).every((a) => a.ruleKey === 'system:update-field' && a.parameters.mode === 'replace')));
 });
 
-test("Create, Edit and View details list FV's ten fields, and Site Address is multi-line as on FV", () => {
+test("Create, Edit and View details list FV's ten fields, Edit and View the pin too, and Site Address is multi-line as on FV", () => {
   const names = (screen) => screen.tabs[0].fields;
   const [create, edit, view] = ['create', 'edit', 'view'].map((key) => TEMPLATE_SCREENS.find((screen) => screen.key === key));
   const ten = ['summary', 'reporter', 'visitType', 'siteAddress', 'preferredVisitDate', 'priority', 'description', 'attachment', 'labels', 'visitRegion'];
   assert.deepEqual(names(create), ten);
-  assert.deepEqual(names(edit), ten);
+  // On Edit so a person can give the exact pin (Harsha, 21 and 22 Dec); Create leaves it to the lookup.
+  assert.deepEqual(names(edit), [...ten, 'siteCoordinates']);
   assert.deepEqual(names(view), [...ten, 'siteCoordinates']);
   assert.equal(TEMPLATE_FIELDS.find((field) => field.key === 'siteAddress').type, 'paragraph');
 });
@@ -722,6 +724,20 @@ test('settings entry maps stages and the Reached option to this site\'s ids', as
   assert.equal(entry.visit.reachedOption.id, run.ids.fields.feedbackCallOutcome.options.Reached);
   assert.equal(entry.visit.regions.field, run.ids.fields.visitRegion.id);
   assert.deepEqual(entry.visit.regions.centres, []);
+});
+
+// Harsha, 24 Dec: the Auditor reports the work summary, customer sign-off,
+// revisit and the feedback call's date and logger on every new space.
+test('settings entry carries the ids of the fields only the audit trail reads, apart from the trip rules\' own', async () => {
+  const fake = fakeJira();
+  const { run } = await runToEnd(fresh(), context(fake).ctx);
+  const entry = entryFromRun(run);
+  assert.deepEqual(REPORT_FIELDS, ['workSummary', 'customerSignOffName', 'customerSignedOff', 'revisitRequired', 'feedbackCallDate', 'feedbackLoggedBy']);
+  assert.deepEqual(entry.visit.reportFields, Object.fromEntries(REPORT_FIELDS.map((key) => [key, run.ids.fields[key].id])));
+  assert.deepEqual(checkSettings(withSpace(null, entry, 'UTC')), { ok: true });
+  // Start trip, End trip and the workflow check read every id in visit.fields: these are not among them.
+  const read = visitFieldsToRead(visitSpacesFrom({ [entry.id]: entry }));
+  for (const id of Object.values(entry.visit.reportFields)) assert.ok(!read.includes(id));
 });
 
 // Harsha, 20 Dec: the address is fixed from Start trip on, "accross upcoming
@@ -942,8 +958,8 @@ function doTheHandWork(fake, run) {
   fake.state.portalGroups[run.ids.requestTypeId] = ['1'];
   fake.state.portalFields[run.ids.requestTypeId] = ['summary', ...PORTAL_FORM.map((item) => item.id || field(item.key))]
     .map((fieldId) => ({ fieldId, required: fieldId === field('siteAddress') || fieldId === field('visitType') || fieldId === 'summary' }));
-  // The six SLAs as the Rovo message asks (Time to resolution changed, not
-  // added; Jira's Time to first response left as it is), and the test visit.
+  // The six SLAs as the Rovo message asks (Jira's own Time to first response
+  // and Time to resolution left as they are), and the test visit.
   const others = fake.state.spaceSlas.filter((sla) => !TEMPLATE_SLAS.some((ours) => [ours.name, keyed(ours.name)].includes(sla.name)));
   fake.state.spaceSlas = [...others, ...TEMPLATE_SLAS.map((sla) => ({
     name: keyed(sla.name),
@@ -963,6 +979,13 @@ function detachBookingForm(fake) {
 const spaceSla = (fake, name) => fake.state.spaceSlas.find((sla) => sla.name === keyed(name));
 const dropSla = (fake, name) => { fake.state.spaceSlas = fake.state.spaceSlas.filter((sla) => sla.name !== keyed(name)); };
 
+test('a new space offers All areas and the five regions as Visit Region, each with its option id', async () => {
+  const { run } = await runToEnd(fresh(), context(fakeJira()).ctx);
+  const { options } = run.ids.fields.visitRegion;
+  assert.deepEqual(Object.keys(options), ['All areas', 'North', 'South', 'East', 'West', 'Central']);
+  assert.equal(new Set(Object.values(options)).size, 6);
+});
+
 test('finish: a fresh space is not finished; each item says what the check found and where to fix it', async () => {
   const { run, items, reads, madeNothing } = await finishChecked();
   assert.equal(nextStep(run), 'finish');
@@ -975,7 +998,7 @@ test('finish: a fresh space is not finished; each item says what the check found
   assert.deepEqual(items.portal.link, { label: 'Open request types', path: '/jira/servicedesk/projects/NFV/settings/request-types' });
   // No visit yet: the SLAs are looked for on the site's field list, where the
   // new space has only Jira's own two; its "Time to resolution" is not ours.
-  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: NFV Time to dispatch (missing), NFV Time to start trip (missing), NFV Time to arrive on site (missing), NFV Time to resolution (missing), NFV Time to collect feedback (missing), NFV On-site time (missing).');
+  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: NFV Time to dispatch (missing), NFV Time to start trip (missing), NFV Time to arrive on site (missing), NFV Resolution time (missing), NFV Time to collect feedback (missing), NFV On-site time (missing).');
   assert.deepEqual(items.slas.link, { label: 'Open SLAs', path: '/jira/servicedesk/projects/NFV/settings/sla' });
   // Only the buttons' payload goes to the page: no written-out steps (Harsha, 20 Dec).
   assert.deepEqual(Object.keys(items.portal).sort(), ['detail', 'id', 'label', 'link', 'ok', 'rovo', 'rovoSteps']);
@@ -1098,6 +1121,15 @@ test('finish: each item carries a Rovo chat message built from the template and 
   assert.equal(slas.prompt.split('\n').length, TEMPLATE_SLAS.length + 1, 'one line per SLA after the instruction');
 });
 
+test('finish: no SLA of ours shares a name with one Jira puts in a new space, so Rovo skips none', async () => {
+  const { fake, items } = await finishChecked();
+  const jiras = fake.state.spaceSlas.map((sla) => sla.name);
+  assert.deepEqual(jiras, ['Time to first response', 'Time to resolution']);
+  assert.deepEqual(TEMPLATE_SLAS.map((sla) => sla.name).filter((name) => jiras.includes(name)), []);
+  assert.ok(items.slas.rovo.prompt.includes('\n- NFV Resolution time — Start: Issue created | Pause: none | Stop: any of Visit Complete, Closed, Cancelled | Goal: 16 h | Calendar: Sample 9-5 Calendar'), items.slas.rovo.prompt);
+  assert.ok(!items.slas.rovo.prompt.includes('Time to resolution'));
+});
+
 test('finish: the SLA message lists only the SLAs still missing, so each Re-check moves on', async () => {
   const { items } = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
@@ -1120,7 +1152,7 @@ test('finish: one SLA missing is asked for alone', async () => {
 test('finish: SLAs that exist only twice are not asked of Rovo; when the check cannot read, all six are', async () => {
   const twice = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
-    fake.state.spaceSlas.push({ name: 'NFV Time to resolution', fieldId: 'customfield_99999', start: 'created', goalMillis: 16 * 3600000 });
+    fake.state.spaceSlas.push({ name: 'NFV Resolution time', fieldId: 'customfield_99999', start: 'created', goalMillis: 16 * 3600000 });
   });
   assert.equal(twice.items.slas.ok, false);
   assert.equal(twice.items.slas.rovo, null, 'nothing to create: the page shows Open SLAs');
@@ -1288,7 +1320,7 @@ test('finish: SLA conditions and goals do not block Done; the six being there do
     spaceSla(fake, 'Time to dispatch').start = 'later';
     spaceSla(fake, 'Time to start trip').start = 'created';
     spaceSla(fake, 'Time to arrive on site').completed = true;
-    spaceSla(fake, 'Time to resolution').paused = true;
+    spaceSla(fake, 'Resolution time').paused = true;
     spaceSla(fake, 'Time to collect feedback').goalMillis = 3 * 3600000;
   });
   assert.equal(items.slas.ok, true, items.slas.detail);
@@ -1298,10 +1330,10 @@ test('finish: SLA conditions and goals do not block Done; the six being there do
 test('finish: two SLAs with one name in the space are not guessed between', async () => {
   const { items, slaSaved } = await finishChecked((fake, ready) => {
     doTheHandWork(fake, ready);
-    fake.state.spaceSlas.push({ name: 'NFV Time to resolution', fieldId: 'customfield_99999', start: 'created', goalMillis: 16 * 3600000 });
+    fake.state.spaceSlas.push({ name: 'NFV Resolution time', fieldId: 'customfield_99999', start: 'created', goalMillis: 16 * 3600000 });
   });
-  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: NFV Time to resolution (2 SLAs in the space have this name).');
-  assert.ok(!slaSaved[0].slaFields.some((sla) => sla.name === 'Time to resolution'));
+  assert.equal(items.slas.detail, 'SLAs not as Field Trip needs: NFV Resolution time (2 SLAs in the space have this name).');
+  assert.ok(!slaSaved[0].slaFields.some((sla) => sla.name === 'Resolution time'));
 });
 
 test('finish: a Jira refusal fails only its own item, with Jira\'s words', async () => {
@@ -1494,7 +1526,7 @@ test('test names: ready, finish and the Rovo messages use the tagged names, and 
   const first = await runSetupStep(ready, ctx);
   const items = Object.fromEntries(first.finish.map((item) => [item.id, item]));
   // The space's own default "Time to resolution" is not the tagged SLA.
-  assert.match(items.slas.detail, /NFV Time to resolution \(missing\)/);
+  assert.match(items.slas.detail, /NFV Resolution time \(missing\)/);
   assert.ok(!/"Book a field visit"/.test(items.portal.rovo.prompt), 'no untagged request type name in the message');
   assert.ok(items.portal.rovo.prompt.includes('"NFV Book a field visit"'));
   assert.ok(items.portal.rovo.prompt.includes('NFV Site Address (field ID customfield_'));
@@ -1512,7 +1544,7 @@ test('test names: ready, finish and the Rovo messages use the tagged names, and 
   }))];
   const done = await runSetupStep(first, ctx);
   assert.equal(nextStep(done), null, JSON.stringify(done.failed));
-  assert.deepEqual(slaSaved.at(-1).slaFields.map((sla) => sla.name), ['NFV Time to dispatch', 'NFV Time to start trip', 'NFV Time to arrive on site', 'NFV Time to resolution', 'NFV Time to collect feedback']);
+  assert.deepEqual(slaSaved.at(-1).slaFields.map((sla) => sla.name), ['NFV Time to dispatch', 'NFV Time to start trip', 'NFV Time to arrive on site', 'NFV Resolution time', 'NFV Time to collect feedback']);
 });
 
 test('test names: with no tag the names are the template\'s own, unchanged', () => {

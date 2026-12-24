@@ -21,3 +21,11 @@ export function parseCoordinates(text) {
 export function formatCoordinates({ latitude, longitude }) {
   return `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
 }
+
+/** Keep the usual six places unless they would move a user's point. */
+export function preciseCoordinates(point) {
+  const formatted = formatCoordinates(point);
+  const rounded = parseCoordinates(formatted);
+  if (rounded?.latitude === point.latitude && rounded.longitude === point.longitude) return formatted;
+  return [point.latitude, point.longitude].join(', ');
+}

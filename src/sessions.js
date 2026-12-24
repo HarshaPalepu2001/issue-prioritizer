@@ -38,7 +38,7 @@ import { requestJiraWithDeadline } from './lib/request.js';
 import { createToken, hashToken } from './lib/tokens.js';
 import { SESSION_TTL_DAYS, TRAIL_RETENTION_DAYS } from './config.js';
 import { addDone, combineStatus } from './lib/technician-status.js';
-import { tripView, positionForIssue } from './lib/mobile-trips.js';
+import { endedPosition, positionForIssue, tripView } from './lib/mobile-trips.js';
 
 // "Today" for jobs done today is the day where the technicians work.
 
@@ -319,8 +319,7 @@ export async function listTechnicianLocations({ projectId = null, timeZone, spac
 function nativePosition(trip) {
   const view = tripView(trip);
   if (view?.fresh) return { ...view.latest, receivedAt: view.latest.recordedAt, kind: 'gps' };
-  return view?.phase === 'ended' && view.endCapture?.site
-    ? { ...view.endCapture.site, accuracy: null, recordedAt: view.endedAt, receivedAt: view.endedAt, kind: 'site' } : null;
+  return endedPosition(view);
 }
 
 // `projectId` is a configured space's id (callers look it up in the

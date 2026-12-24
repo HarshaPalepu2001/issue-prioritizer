@@ -474,6 +474,17 @@ test('transition went through but the reply was lost: treated as recorded', asyn
   assert.equal(w.issue.fields[F.tripStartCoordinates], formatCoordinates(FAR_AWAY), 'not rolled back');
 });
 
+test('older visits: a transition with no clear outcome is put back and answered as before', async () => {
+  const w = world({ fail: { transition: { uncertain: true, status: 504 } } });
+  const reply = await startTrip(w);
+  assert.equal(reply.status, 502);
+  assert.equal(w.issue.fields[F.tripStartedAt], null);
+  assert.equal(w.calls.filter((name) => name === 'rollback').length, 1);
+  const unwritten = world({ fail: { updateFields: { uncertain: true, status: 504 } } });
+  assert.equal((await startTrip(unwritten)).status, 502);
+  assert.equal(unwritten.calls.includes('rollback'), false);
+});
+
 test('Start trip cannot advance Jira when the visit could not be registered', async () => {
   const w = world({ fail: { registerStart: true } });
   const result = await startTrip(w);
@@ -597,6 +608,28 @@ const exactAt = (point) => ({ ...point, precision: 'exact' });
 const HAND_PIN = '12.000000, 77.000000';
 const appPin = (address, point, precision = 'exact') => ({ address, coordinates: formatCoordinates(point), precision });
 
+test('tripFor: a visit under the two-map check always shows the 50 m that is enforced', () => {
+  const wide = structuredClone(MGTECHDEMO_SPACES);
+  wide['11924'].visit.settings = { arrivalRadiusM: 400 };
+  const ticket = { projectId: '11924', statusId: STATUS.EN_ROUTE };
+  assert.equal(tripFor(ticket, wide).arrivalRadiusM, 400);
+  assert.equal(tripFor({ ...ticket, pinPolicy: 'legacy' }, wide).arrivalRadiusM, 400);
+  assert.equal(tripFor({ ...ticket, pinPolicy: 'v2' }, wide).arrivalRadiusM, 50);
+  assert.equal(tripFor({ ...ticket, pinPolicy: 'unknown' }, wide).arrivalRadiusM, 50);
+});
+
+test('the operation id of a tap goes on its capture record and its refusal, and only when there is one', async () => {
+  const w = enRoute();
+  const tap = (point, extra) => w.captureTrip({ accountId: TECH, issueKey: ISSUE_KEY, action: 'end', reading: reading(point, 10), ...extra });
+  await tap(OUTSIDE, { operationId: 'end-operation-1' });
+  await tap(OUTSIDE);
+  const [withId, without] = w.properties.get('fieldtrip.refusals').entries;
+  assert.equal(withId.operationId, 'end-operation-1');
+  assert.equal('operationId' in without, false);
+  assert.equal((await tap(NEAR_SITE, { operationId: 'end-operation-2' })).status, 200);
+  assert.equal(w.properties.get('fieldtrip.capture.end').operationId, 'end-operation-2');
+});
+
 test('Site Coordinates: the best point is written, marked with how exact it is (Harsha, 21 Dec)', () => {
   const exact = pinRule({ address: '12 MG Road', geocode: exactAt(SITE) });
   assert.deepEqual(exact, { write: true, value: formatCoordinates(SITE), marker: appPin('12 MG Road', SITE) });
@@ -609,7 +642,7 @@ test('Site Coordinates: the best point is written, marked with how exact it is (
   assert.equal(pinRule({ address: '12 MG Road', geocode: null, lookupPending: true }), null);
 });
 
-test('Site Coordinates: an address edit always moves the pin, a hand-set pin included', () => {
+test('Site Coordinates: only an automatic pin moves on an address edit', () => {
   const own = formatCoordinates(SITE);
   const appMarker = appPin('Old address', SITE);
   const handMarker = { address: 'Old address', coordinates: HAND_PIN, byHand: true };
@@ -618,10 +651,10 @@ test('Site Coordinates: an address edit always moves the pin, a hand-set pin inc
   assert.deepEqual(moved, { write: true, value: formatCoordinates(FAR_AWAY), marker: appPin('New address', FAR_AWAY) });
 
   const handMoved = pinRule({ address: 'New address', geocode: exactAt(FAR_AWAY), current: HAND_PIN, marker: handMarker });
-  assert.equal(handMoved.value, formatCoordinates(FAR_AWAY), 'a hand-set pin belongs to the address it was set for');
+  assert.deepEqual(handMoved, { write: false, value: HAND_PIN, marker: { ...handMarker, address: 'New address' } });
 
   const editedBoth = pinRule({ address: 'New address', geocode: exactAt(FAR_AWAY), current: HAND_PIN, marker: appMarker });
-  assert.equal(editedBoth.value, formatCoordinates(FAR_AWAY), 'address and pin edited together: the address wins');
+  assert.deepEqual(editedBoth, { write: false, value: HAND_PIN, marker: { ...handMarker, address: 'New address' } });
 
   const rough = pinRule({ address: 'New address', geocode: { ...FAR_AWAY, precision: 'area' }, current: own, marker: appMarker });
   assert.deepEqual(rough, { write: true, value: formatCoordinates(FAR_AWAY), marker: appPin('New address', FAR_AWAY, 'area') });
@@ -632,7 +665,7 @@ test('Site Coordinates: an edited address with no point at all clears the pin, n
   const marker = appPin('Old address', SITE);
   assert.deepEqual(pinRule({ address: 'New address', geocode: null, current: own, marker }), { write: true, value: null, marker: null });
   const hand = pinRule({ address: 'New address', current: HAND_PIN, marker: { address: 'Old address', coordinates: HAND_PIN, byHand: true } });
-  assert.deepEqual(hand, { write: true, value: null, marker: null });
+  assert.deepEqual(hand, { write: false, value: HAND_PIN, marker: { address: 'New address', coordinates: HAND_PIN, byHand: true } });
   assert.deepEqual(pinRule({ address: 'New address', current: null, marker }), { write: false, value: null, marker: null }, 'already empty: no Jira write, old record dropped');
 });
 

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MGTECHDEMO_SPACES as SPACES } from './fixtures/mgtechdemo-settings.js';
-import { checkSettings, REQUIRED_VISIT_FIELDS, withSlaFields, withSpace } from '../src/lib/settings-check.js';
+import { checkSettings, REPORT_FIELDS, reportFieldsFromRun, REQUIRED_VISIT_FIELDS, withSlaFields, withSpace } from '../src/lib/settings-check.js';
 
 const fv = () => ({ ...structuredClone(SPACES[11924]), id: '11924', country: 'in' });
 
@@ -59,4 +59,36 @@ test("withSlaFields replaces one space's SLA fields, keeps the rest, and returns
 test('an SLA field without a custom field id or a name fails the check', () => {
   const bad = { ...fv(), slaFields: [{ id: 'summary', name: 'Time to dispatch' }] };
   assert.match(checkSettings(withSpace(null, bad, 'UTC')).errors.join(';'), /each of slaFields/);
+});
+
+// ── The fields only the audit trail reads (24 Dec) ────────────────────────
+
+test('report fields are optional, so settings saved before them still pass; a wrong id fails', () => {
+  const older = fv();
+  delete older.visit.reportFields;
+  assert.deepEqual(checkSettings(withSpace(null, older, 'UTC')), { ok: true });
+  assert.ok(REPORT_FIELDS.every((key) => !REQUIRED_VISIT_FIELDS.includes(key)));
+
+  const saved = fv();
+  saved.visit.reportFields = { workSummary: 'customfield_13659' };
+  assert.deepEqual(checkSettings(withSpace(null, saved, 'UTC')), { ok: true });
+  for (const wrong of ['summary', null, 'customfield_1,comment', 13659]) {
+    saved.visit.reportFields = { workSummary: wrong };
+    assert.match(checkSettings(withSpace(null, saved, 'UTC')).errors.join(';'), /report field workSummary is not a custom field id/);
+  }
+  saved.visit.reportFields = ['customfield_13659'];
+  assert.match(checkSettings(withSpace(null, saved, 'UTC')).errors.join(';'), /reportFields/);
+});
+
+test('reportFieldsFromRun takes the ids Set up made, and leaves out what it has no id for', () => {
+  const fields = {
+    workSummary: { id: 'customfield_1', contextId: '9' },
+    customerSignedOff: { id: 'customfield_2', options: { Yes: '1' } },
+    revisitRequired: {},
+    feedbackCallDate: { id: 'summary' },
+    cancellationReason: { id: 'customfield_3' }
+  };
+  assert.deepEqual(reportFieldsFromRun({ ids: { fields } }), { workSummary: 'customfield_1', customerSignedOff: 'customfield_2' });
+  assert.deepEqual(reportFieldsFromRun(null), {});
+  assert.deepEqual(reportFieldsFromRun({ ids: {} }), {});
 });

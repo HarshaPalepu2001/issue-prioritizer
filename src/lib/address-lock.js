@@ -5,14 +5,9 @@
 // figure out pin, if found update else same path, once someone starts a
 // trip from that moment that address is fixed, no edits."
 //
-// Until Start trip every edit is located again (visit-jira.js
-// syncSiteCoordinates). From the moment the visit first moved into its
-// Start trip status (the space's trips.start.toStatus), the address is the
-// one it had then. Jira cannot lock one field by status (its status
-// properties lock the whole issue, which would also stop the checklist and
-// photos), so, as with the assignee, the app puts the address back when
-// someone changes it (fieldToRestore), and the same for Site Coordinates; the
-// app's own lookups leave the pin alone (siteLocked).
+// Only automatic pins follow Site Address before the trip. Jira's native
+// editor can still submit edits after departure. The trip keeps a snapshot,
+// and fieldToRestore puts both fields back without locking unrelated fields.
 //
 // Everything is read from the ticket's history, never from when an event
 // arrived, so running it twice gives the same answer, the app's own put-back
@@ -76,11 +71,32 @@ export function addressToRestore({ histories, addressFieldId, startStatusId }) {
 /**
  * Whether a visit's Site Coordinates must stay as they are: at any status
  * where the technician can no longer be changed (Start trip and after), the
- * point the trip measures to does not move. A space without
- * assignableStatuses keeps the old behaviour.
+ * point the trip measures to does not move. The configured trip statuses
+ * also protect spaces without an assignable status list.
  */
 export function siteLocked(statusId, space) {
+  if (statusId == null) return false;
+  const tripStatuses = [space?.trips?.start?.toStatus, space?.trips?.end?.toStatus];
+  if (tripStatuses.some(id => id != null && String(id) === String(statusId))) return true;
   const assignable = space?.assignableStatuses;
-  if (!Array.isArray(assignable) || !assignable.length || statusId === null || statusId === undefined) return false;
+  if (!Array.isArray(assignable) || !assignable.length) return false;
   return !assignable.map(String).includes(String(statusId));
+}
+
+/**
+ * Whether the pin of a visit under the two-map check may still be written:
+ * it is known not to have started. Stricter than siteLocked: an unknown
+ * status is a no, and a space without assignableStatuses is judged by its
+ * trip statuses instead of being left open.
+ */
+export function pinIsOpen({ statusId, statusCategory, tripStartedAt, created }, space) {
+  // A trip timestamp copied from another ticket predates this visit.
+  if (Date.parse(tripStartedAt) < Date.parse(created)) tripStartedAt = null;
+  return Boolean(space && statusId && !tripStartedAt && statusCategory !== 'done' && !siteLocked(statusId, space));
+}
+
+/** A later return to Assigned does not undo the first departure. */
+export function hasDeparted(histories, space) {
+  const start = space?.trips?.start?.toStatus;
+  return Boolean(start) && histories.some(entry => String(statusItem(entry)?.to) === String(start));
 }

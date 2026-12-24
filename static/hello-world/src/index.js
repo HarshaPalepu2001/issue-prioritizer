@@ -45,6 +45,13 @@ if (process.env.NODE_ENV === 'development' && process.env.REACT_APP_PREVIEW === 
 } else {
   view
     .getContext()
-    .then((context) => render(pageFor(context)))
-    .catch(() => render(App));
+    .then(async context => {
+      if (context?.moduleKey !== 'field-trip-coordinate-lock') return render(pageFor(context));
+      // UI modifications run in a background iframe, without a React page.
+      const [{ uiModificationsApi }, { installPinLock }] = await Promise.all([
+        import('@forge/jira-bridge'), import('./pinFieldLock')
+      ]);
+      await installPinLock(uiModificationsApi);
+    }, () => render(App))
+    .catch(() => console.warn('The Site Coordinates editor could not be locked.'));
 }

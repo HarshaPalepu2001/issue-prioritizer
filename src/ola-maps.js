@@ -25,10 +25,8 @@ import {
   splitMatrix,
   uniqueValidPoints
 } from './lib/ola-maps.js';
-import { parseOlaGeocodeResults } from './lib/geocoding.js';
+import { buildOlaGeocodeUrl, parseOlaGeocodeResults } from './lib/geocoding.js';
 import { requestWithDeadline } from './lib/request.js';
-
-const OLA_GEOCODE_URL = 'https://api.olamaps.io/places/v1/geocode';
 
 // How many requests to Ola Maps run at the same time. Small, to stay clear of
 // Ola's per-minute rate limit.
@@ -116,7 +114,7 @@ export async function fetchRoadDistance(from, to, options = {}) {
     // Not the error itself: the request URL carries the API key.
     throw new Error('Ola Maps could not be reached.');
   }
-  if (!response.ok) throw new Error(`Ola Maps Distance Matrix returned ${response.status}.`);
+  if (!response.ok) throw Object.assign(new Error(`Ola Maps Distance Matrix returned ${response.status}.`), { status: response.status });
 
   const leg = parseDistanceMatrixResponse(await response.json(), [from], [to]).get(pairKey(from, to));
   return leg ? { distanceKm: leg.distanceKm, requestId, askedAt } : null;
@@ -172,20 +170,16 @@ export async function fetchRouteMatrix(origin, jobs, end = null, options = {}) {
 /**
  * Ask Ola Maps' Forward Geocode API (`/places/v1/geocode`) for an address.
  * Returns its matches (see parseOlaGeocodeResults), or an empty list when
- * the API key is missing, nothing matched, or the call failed. Used to
- * double-check an address that Geoapify placed in the wrong PIN code.
+ * the API key is missing, nothing matched, or the call failed. The second
+ * opinion of the older lookup (geo.js); visits under the two-map rules use
+ * src/pin-providers.js, which tells those three apart.
  */
 export async function geocodeWithOla(address) {
   const apiKey = process.env.OLA_MAPS_API_KEY;
   if (!apiKey || !address) return [];
 
-  const url = new URL(OLA_GEOCODE_URL);
-  url.searchParams.set('address', address);
-  url.searchParams.set('language', 'English');
-  url.searchParams.set('api_key', apiKey);
-
   try {
-    const response = await requestWithDeadline(api.fetch.bind(api), url.toString(), {
+    const response = await requestWithDeadline(api.fetch.bind(api), buildOlaGeocodeUrl({ address, apiKey }), {
       method: 'GET',
       headers: { 'X-Request-Id': crypto.randomUUID() }
     });
@@ -197,7 +191,7 @@ export async function geocodeWithOla(address) {
 
     return parseOlaGeocodeResults(await response.json());
   } catch (error) {
-    // Log only the message: the request URL carries the API key.
+    // Not the error itself: the request URL carries the API key.
     console.error('Ola Maps Geocode request failed:', error?.code || error?.name || 'Error');
     return [];
   }

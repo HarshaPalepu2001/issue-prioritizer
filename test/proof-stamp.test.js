@@ -124,7 +124,7 @@ describe('stampProof (Forge side)', () => {
       kvs: { get: async () => saved },
       ensureOk: async (response, action) => { if (!response.ok) { const error = new Error(`${action} failed`); error.status = response.status; throw error; } },
       visitSpacesFrom, visitSpaceFor, visitFieldsToRead: () => [], visitSettingsKey: (id) => `visit:settings:${id}`,
-      captureKey: () => '', createTripCapture: () => () => {}, appendRefusal: () => {}, siteCoordinatesUpdate: () => {},
+      captureKey: () => '', createTripCapture: () => () => {}, createTripRecovery: () => () => {}, appendRefusal: () => {}, siteCoordinatesUpdate: () => {},
       assigneeToRestore: () => undefined, assignmentFields: () => ({}), currentAssignment: () => null,
       isInServiceArea: () => true, parseCoordinates: () => null, fetchRoadDistance: async () => null, refreshJob: async () => null,
       proofStamp, stampsProofAt, effectiveSettings

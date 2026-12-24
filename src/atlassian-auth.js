@@ -291,7 +291,12 @@ export async function finishDoorSignIn({ code, state }) {
       return [site.id, []];
     }
   })));
-  const choices = doorChoices(resources, linksBySite);
+  // One card per site; a site with several links is named in the log, so a
+  // link left by a removed installation can be found and cleared.
+  for (const [siteId, entries] of linksBySite) {
+    if (entries.length > 1) console.warn(`Front door: site ${siteId} has ${entries.length} technician links; the door opens one.`);
+  }
+  const choices = doorChoices(resources, linksBySite, await getAppUrl());
   const key = process.env.AUTH_RELAY_KEY || '';
   const handoff = sealHandoff({ tokens, links: [...new Set(choices.map((choice) => choice.link))], key });
   return { choices, nonce: pending.nonce, handoff };

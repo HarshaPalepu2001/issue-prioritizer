@@ -105,8 +105,8 @@ test('startActions: an unfinished run offers Continue setup, and Start over only
   assert.deepEqual(startActions({ done: ['check', 'project'], ids: { projectId: '10151' } }), { primary: 'resume', label: 'Continue setup', summary: false, startOver: false });
 });
 
-test('startActions: a finished run offers Set up another space and its summary, never Start over', () => {
-  assert.deepEqual(startActions({ done: allDone, ids: { projectId: '10151' } }), { primary: 'start', label: 'Set up another space', summary: true, startOver: false });
+test('startActions: a finished run offers Set up new space and its summary, never Start over', () => {
+  assert.deepEqual(startActions({ done: allDone, ids: { projectId: '10151' } }), { primary: 'start', label: 'Set up new space', summary: true, startOver: false });
 });
 
 test('canStartOver follows the server\'s discard rule: unfinished and no space in Jira yet', () => {

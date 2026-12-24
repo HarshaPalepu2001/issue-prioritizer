@@ -484,7 +484,7 @@ function SpaceForm({ api, state, inputs, setInputs, onBack, onCreate, sending, s
             </span>
           ) : (
             <div className="sw-place-edit">
-              <Field id="sw-country" label="Country" error={errors.country} hint="Addresses are looked up in this country.">
+              <Field id="sw-country" label="Country" error={errors.country} hint="Addresses here are found first. Every address needs its postcode.">
                 <select id="sw-country" className="sw-input" value={inputs.country} onChange={(event) => set({ country: event.target.value })}>
                   {!inputs.country && <option value="">Pick a country</option>}
                   {countries.map((country) => <option key={country.code} value={country.code}>{country.name}</option>)}
@@ -799,7 +799,7 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
                 id="sw-address"
                 className="sw-input"
                 value={address}
-                placeholder="Building, street, town"
+                placeholder="Building number, street, town, postcode"
                 onChange={(event) => setAddress(event.target.value)}
               />
               <button type="submit" className="btn" disabled={creating}>{creating ? 'Creating…' : 'Create test visit'}</button>

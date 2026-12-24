@@ -214,7 +214,7 @@ test('GPS denied on Start my day or switching to Best trip still loads jobs clea
   page.byId('order').value = 'distance';
   page.byId('order').listeners.change[0]();
   await flush(page);
-  assert.ok(page.requests.some((req) => req.url.endsWith('/api/jobs?order=best')));
+  assert.ok(page.requests.some((req) => req.url.endsWith('/api/jobs?order=best&nav=2')));
   assert.match(page.byId('jobs').textContent, /DIST-44/);
   assert.equal(page.byId('banner').classList.contains('error'), false);
 

@@ -51,6 +51,12 @@ modules:
       resolver:
         function: manager-resolver
 
+  # Native agent issue view. Registered only for configured visit spaces.
+  jira:uiModifications:
+    - key: field-trip-coordinate-lock
+      title: Field Trip destination lock
+      resource: main
+
   # Technician web app: the page technicians open on their phone, its "Sign
   # in with Atlassian" callback, and the JSON API it calls. Web trigger URLs
   # are public; every API call needs a signed-in session.
@@ -72,6 +78,15 @@ modules:
         - avi:jira:updated:issue
         - avi:jira:assigned:issue
         - avi:jira:deleted:issue
+
+  # Looks up the address of a new field visit in the background: one attempt,
+  # at most one call to each map, per event (src/pin-worker.js). Only the app
+  # itself puts events on the queue, and none while the two-map check is off
+  # (src/config.js pinRollout).
+  consumer:
+    - key: pin-lookup-consumer
+      queue: pin-lookup
+      function: pin-lookup-fn
 
   # One workflow validator for field visit spaces (src/field-visit-config.js).
   # A Jira admin adds it to Start trip, End trip, Complete visit and Close;
@@ -272,9 +287,10 @@ modules:
       function: rovo-trail-fn
       actionVerb: GET
       description: >-
-        One field visit's audit trail from Field Trip's records: the 8 audit
-        answers (technician, assigned, trip start, arrival, completed, proof,
-        closed, feedback), trip readings, refused trip taps, audit flags.
+        One field visit's full audit trail: the 8 audit answers, completion,
+        trip readings, refused taps, audit flags, exceptions, every other
+        filled field, form answers, comments, changes, SLA clocks and
+        attachment details (not what is inside the files).
       inputs:
         issueKey:
           title: Visit key
@@ -327,6 +343,11 @@ modules:
       handler: index.technicianApp
     - key: issue-events-fn
       handler: index.issueEvents
+    - key: pin-lookup-fn
+      handler: pin-worker.pinLookup
+      # An 18 s Geoapify call, then Ola, then writing the pin. A run's lease
+      # (src/lib/pin-run.js LIMITS) must stay longer than this.
+      timeoutSeconds: 120
     - key: rovo-needs-fn
       handler: rovo-actions.rovoNeedsAttention
     - key: rovo-brief-fn
@@ -367,7 +388,7 @@ permissions:
     # (GET /rest/api/3/myself) to tell "run by this app" from "run by a person".
     - read:jira-user
     # Forge KVS: sessions, job lists, locations, geocoding cache, visit
-    # capture records and per-space thresholds.
+    # capture records, visits' pins and per-space thresholds.
     - storage:app
     # Set up (Apps → Field Trip → Set up, src/setup.js), run as the Jira
     # admin who opens it. Creating the space, its roles, fields, statuses
@@ -382,10 +403,11 @@ permissions:
   external:
     fetch:
       backend:
-        # Geocoding: customer addresses are sent to Geoapify.
+        # Geocoding: customer addresses are sent to Geoapify. Routing outside
+        # India: trip start and site locations too.
         - address: https://api.geoapify.com
           inScopeEUD: true
-        # Routing: road distances and ETAs are fetched from Ola Maps.
+        # Routing in India: road distances and ETAs are fetched from Ola Maps.
         - address: https://api.olamaps.io
           inScopeEUD: true
         # Sign in with Atlassian, and Jira calls made as the technician.

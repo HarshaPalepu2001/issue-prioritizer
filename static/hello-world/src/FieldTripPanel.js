@@ -7,18 +7,21 @@
 //     picks arrive here live); Assign on any name.
 //   - Otherwise: the technician's trip location (LiveTrip).
 //   - Either way, above it: a warning when Site Coordinates is an
-//     approximate pin, with how to make it exact (Harsha, 21 Dec).
+//     approximate pin, with how to make it exact (Harsha, 21 Dec). On a
+//     visit under the two-map check, how its pin stands and, for a
+//     dispatcher, Retry lookup (PinCheck).
 // Every number is Field Trip's (src/dispatch.js loadVisitDispatch). Assign
 // re-checks that the visit and the technician have not changed meanwhile.
 // It loads when opened, when the tab comes back into view, on Refresh and
 // after an assignment; it never polls.
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { invoke, rovo, router, view } from '@forge/bridge';
-import { Avatar, EXACT_PIN_HINT, PRECISION_TEXT } from './App';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { events, invoke, rovo, router, view } from '@forge/bridge';
+import { Avatar } from './App';
 import { ageText, AssignBar, slaAtRisk, StateIcon } from './Manager';
 import LiveTrip from './LiveTrip';
-import { RovoPicks, openText } from './RovoBoard';
+import { EXACT_PIN_HINT, PRECISION_TEXT } from './pinWords';
+import { kmOf, openText, RovoPicks } from './RovoBoard';
 import { rowState, WIDGET_ASSIGN_OPTIONS } from './rovoRows';
 import { useRovoRun } from './useRovoRun';
 import { AUDITOR_PROMPT } from './agentPrompts.generated';
@@ -36,7 +39,7 @@ const stateOf = (now) => (now?.startsWith('on site') ? 'site' : now?.startsWith(
 const toPick = (candidate) => ({
   accountId: candidate.accountId,
   displayName: candidate.name,
-  option: { km: candidate.roadKm, minutes: candidate.roadMinutes, byRoad: true }
+  option: { km: candidate.roadKm, minutes: candidate.roadMinutes, byRoad: true, fromApproximate: candidate.fromApproximate }
 });
 
 function Candidate({ candidate, label, chosen, onPick, visitKey }) {
@@ -56,7 +59,7 @@ function Candidate({ candidate, label, chosen, onPick, visitKey }) {
           {label && <span className="subtlest"> · {label}</span>}
         </strong>
         <span className="num">
-          {Number(candidate.roadKm).toFixed(1)} km · {Math.max(1, candidate.roadMinutes)} min
+          {kmOf(candidate)} km · {Math.max(1, candidate.roadMinutes)} min
           {kind && (
             <span className="rb-state">
               <StateIcon kind={kind} /> {candidate.now}
@@ -133,7 +136,7 @@ function VisitDispatch({ answer, reload }) {
         </span>
       </div>
       {note && <div className="flag error">{note}</div>}
-      {visit.noneAvailable && <div className="rb-empty">{NEEDS_TEXT[visit.needs] || NEEDS_TEXT.nobody}</div>}
+      {visit.noneAvailable && <div className="rb-empty">{(visit.needs === 'location' && visit.siteNote) || NEEDS_TEXT[visit.needs] || NEEDS_TEXT.nobody}</div>}
 
       <RovoPicks
         key={run?.runId || 'none'}
@@ -261,42 +264,105 @@ export function TechnicianAppLink() {
   );
 }
 
+/** Why the last Retry lookup was refused: until the next one. */
+const Refusal = ({ text }) => <div className="flag error" role="alert">{text}</div>;
+
+/**
+ * The pin of a visit under the two-map check, before Start trip: how it
+ * stands, in the server's words (src/lib/pin-text.js), Retry lookup after an
+ * outage. Jira's native Site Coordinates field is the only editor.
+ * Why a click was refused is kept by SitePinNote: the reload after it may
+ * bring another pin, and this component starts over for that one.
+ */
+function PinCheck({ pin, reload, refusal, setRefusal }) {
+  const [busy, setBusy] = useState(false);
+
+  const send = async (request) => {
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const result = await request;
+      if (result?.success !== true) setRefusal(result?.message || 'Field Trip could not finish this. Try again.');
+    } catch (caught) {
+      setRefusal(caught.message || 'Field Trip could not finish this. Try again.');
+    }
+    setBusy(false);
+    reload();
+  };
+
+  return (
+    <div className="rb rb-pin">
+      <div className={pin.isWarning ? 'flag warn' : 'flag'} role="status">{pin.text}</div>
+      {refusal && <Refusal text={refusal} />}
+      {pin.editorHelp && <div className="flag warn">{pin.editorHelp}</div>}
+      {pin.canRetry && (
+        <button type="button" className="btn" disabled={busy} onClick={() => send(invoke('retryPinLookup', { revision: pin.revision, runId: pin.runId }))}>Retry lookup</button>
+      )}
+    </div>
+  );
+}
+
 /**
  * "Approximate pin" on the visit, when Site Coordinates is not an exact
- * building, with how to make it exact (before Start trip) or that End trip
- * has no distance check (after it: the pin is then fixed). One resolver call when the panel
- * opens and when the tab comes back into view (after editing the address
- * elsewhere); nothing shown for an exact pin, no pin, or a failed read.
+ * building. Refresh on issue changes and when the tab becomes visible.
+ * A visit under the two-map check shows PinCheck instead until Start trip.
  */
 function SitePinNote() {
   const [pin, setPin] = useState(null);
+  const [refusal, setRefusal] = useState(null);
+  const isLive = useRef(true);
+
+  const sequence = useRef(0);
+  const load = useCallback(async () => {
+    const request = ++sequence.current;
+    try {
+      const result = await invoke('getSitePin');
+      if (isLive.current && request === sequence.current && result?.success) {
+        setPin({ precision: result.precision, locked: result.locked === true, check: result.pin || null });
+      }
+    } catch {
+      // Keep the last successful status until the next refresh.
+    }
+  }, []);
 
   useEffect(() => {
-    let live = true;
-    const load = () =>
-      invoke('getSitePin')
-        .then((result) => live && result?.success && setPin({ precision: result.precision, locked: result.locked === true }))
-        .catch(() => {});
+    isLive.current = true;
+    let refresh;
+    const subscription = events.on('JIRA_ISSUE_CHANGED', ({ changes } = {}) => {
+      if (!isLive.current || !changes?.some(change => change.changeType === 'updated')) return;
+      // A native edit may reach the panel before the backend issue trigger.
+      clearTimeout(refresh);
+      refresh = setTimeout(load, 3000);
+      return load();
+    }).catch(() => null);
     const onShow = () => {
       if (document.visibilityState === 'visible') load();
     };
     load();
     document.addEventListener('visibilitychange', onShow);
     return () => {
-      live = false;
+      isLive.current = false;
+      clearTimeout(refresh);
+      subscription.then(listener => listener?.unsubscribe()).catch(() => {});
       document.removeEventListener('visibilitychange', onShow);
     };
-  }, []);
+  }, [load]);
 
-  if (!pin?.precision || pin.precision === 'exact') return null;
+  if (pin?.check) {
+    const { revision, runId } = pin.check;
+    return <PinCheck key={`${revision} ${runId}`} pin={pin.check} reload={load} refusal={refusal} setRefusal={setRefusal} />;
+  }
+  const isApproximate = Boolean(pin?.precision) && pin.precision !== 'exact';
+  if (!isApproximate && !refusal && !pin?.locked) return null;
   return (
     <div className="rb rb-pin">
-      <div className="flag warn">
+      {pin?.locked && <div className="flag" role="status">Site Coordinates are locked from En Route onward.</div>}
+      {refusal && <Refusal text={refusal} />}
+      {isApproximate && <div className="flag warn">
         <strong>Approximate pin</strong>
         Site Coordinates: {PRECISION_TEXT[pin.precision] || PRECISION_TEXT.area}.{' '}
-        {/* From Start trip on the pin is fixed (Harsha, 21 Dec): nothing to fix, no 50 m rule. */}
-        {pin.locked ? 'Fixed since Start trip; End trip has no distance check.' : EXACT_PIN_HINT}
-      </div>
+        {!pin.locked && EXACT_PIN_HINT}
+      </div>}
     </div>
   );
 }

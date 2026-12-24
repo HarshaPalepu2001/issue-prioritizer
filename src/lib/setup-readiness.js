@@ -222,9 +222,8 @@ export function slaLine(sla, tpl = templateFor(), name = sla.name) {
 // An SLA's name in Jira starts with the space key, "CT Time to dispatch" (Harsha,
 // 21 Dec: "Sla we are not creating with space key..? let's do it like that").
 // Space keys are unique on a site, so the site's field list (the check before
-// there is a visit) finds this space's six and no other space's; Jira's own
-// "Time to resolution" in a new space is not taken for ours. A test run's tag is
-// the key, and its names already carry it.
+// there is a visit) finds this space's six and no other space's. A test run's
+// tag is the key, and its names already carry it.
 const slaNameIn = (run, sla) => (run.inputs.nameTag === run.inputs.key ? sla.name : `${run.inputs.key} ${sla.name}`);
 
 const rovoAsk = (skill, run, task, where = '') => ({ skill, prompt: `${skill} In the Jira Service Management space ${run.inputs.key} (${run.inputs.name}${where}), ${task}` });

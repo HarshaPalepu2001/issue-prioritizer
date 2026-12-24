@@ -3,6 +3,7 @@
 // workflow validator's own cases are in workflow-validator.test.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { rovoOffPins } from './pin-fixture.js';
 import { backendModule } from './backend-fixture.js';
 import * as http from '../src/lib/http.js';
 import * as config from '../src/config.js';
@@ -56,6 +57,7 @@ test('every Rovo action answers "not set up", without a Jira call', async () => 
     ...spaces,
     ...coordinates,
     ...dispatchGrid,
+    ...rovoOffPins,
     ...rovoAnswers,
     console: { log() {}, error() {} }
   }, ['rovoNeedsAttention', 'rovoDispatchBrief', 'rovoPutPicks', 'rovoVisitCandidates', 'rovoTechnicianDay',
@@ -136,7 +138,7 @@ test('issue events on a site that is not set up touch nothing', async () => {
 
   const visits = backendModule('visit-jira.js', {
     api: s.api, kvs: s.kvs,
-    createTripCapture: () => async () => ({}),
+    createTripCapture: () => async () => ({}), createTripRecovery: () => async () => null,
     getRoute: s.record('getRoute'),
     ...fieldVisitConfig,
     console: { warn() {}, error() {} }

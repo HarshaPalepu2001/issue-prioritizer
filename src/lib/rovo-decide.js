@@ -6,14 +6,12 @@
 // No Forge imports: unit tested with plain Node. No coordinates leave here.
 
 import { PLAN_SETTINGS } from './dispatch-grid.js';
-import { stateText } from './rovo-answers.js';
+import { measuredByText, stateText } from './rovo-answers.js';
 
 export const DECIDE_SETTINGS = { candidates: 15, visitsPerRun: 20, shownPerPage: 5, reasonMax: 120 };
 
 /** buildPlan / roadPairs settings for a run: every candidate on the row, so all are measured by road. */
 export const decidePlanSettings = { ...PLAN_SETTINGS, shown: DECIDE_SETTINGS.candidates, onRow: DECIDE_SETTINGS.candidates };
-
-const BY_ROAD = 'Ola Maps road route, asked just now';
 
 const minutesSince = (iso, now) => {
   const start = Date.parse(iso || '');
@@ -67,7 +65,8 @@ export function briefAnswer({ space, plan, now = Date.now(), measuredAt = null, 
         name: option.displayName,
         roadKm: option.km,
         roadMinutes: option.minutes,
-        measuredBy: BY_ROAD,
+        measuredBy: measuredByText(option),
+        ...(option.fromApproximate ? { fromApproximate: true } : {}),
         now: stateText(option.state),
         alreadyWaitingForThem: waitingFor.get(option.accountId) || null,
         openVisits: openVisits ? openVisits.get(option.accountId) || 0 : null,
@@ -82,7 +81,9 @@ export function briefAnswer({ space, plan, now = Date.now(), measuredAt = null, 
         candidates,
         noneAvailable: candidates.length === 0,
         // Why nobody: 'location' (no site position), 'nobody', 'far', 'busy'.
-        needs: row.needs || null
+        needs: row.needs || null,
+        // Why its distances are to an approximate pin, or there are none.
+        ...(row.pinNote ? { siteNote: row.pinNote.text } : {})
       };
     }),
     more: Math.max(0, waiting.length - shown.length) + (Number(more) || 0)

@@ -28,7 +28,7 @@ export const FIELD_TYPES = {
 const PEOPLE_FIELDS = [
   { key: 'siteAddress', name: 'Site Address', type: 'paragraph', about: "The customer's address. Field Trip pins it on the map." },
   { key: 'visitType', name: 'Visit Type', type: 'select', options: ['Installation', 'Repair', 'Inspection', 'Preventive maintenance', 'Other'] },
-  { key: 'visitRegion', name: 'Visit Region', type: 'select', options: ['All areas'] },
+  { key: 'visitRegion', name: 'Visit Region', type: 'select', options: ['All areas', 'North', 'South', 'East', 'West', 'Central'] },
   { key: 'preferredVisitDate', name: 'Preferred Visit Date', type: 'date' },
   { key: 'workSummary', name: 'Work Summary', type: 'paragraph', about: 'What the technician did on site.' },
   { key: 'customerSignOffName', name: 'Customer Sign-off Name', type: 'text' },
@@ -112,10 +112,12 @@ export const TEMPLATE_RESOLUTIONS = [
 // Screens. `tabs` lists field template keys or Jira system field ids.
 // Create, Edit and the View screen's first tab list the same ten fields, in
 // the order mgtechdemo's FV has them (screens 12947-12949, read 15 Dec).
+// Edit and View add Site Coordinates: Jira edits only what is on the Edit
+// screen, and typing the exact "lat, lng" is how a person fixes a pin (TT-5).
 const DETAILS = ['summary', 'reporter', 'visitType', 'siteAddress', 'preferredVisitDate', 'priority', 'description', 'attachment', 'labels', 'visitRegion'];
 export const TEMPLATE_SCREENS = [
   { key: 'create', name: 'Create visit', tabs: [{ name: 'Visit details', fields: DETAILS }] },
-  { key: 'edit', name: 'Edit visit', tabs: [{ name: 'Visit details', fields: DETAILS }] },
+  { key: 'edit', name: 'Edit visit', tabs: [{ name: 'Visit details', fields: [...DETAILS, 'siteCoordinates'] }] },
   {
     key: 'view',
     name: 'View visit',
@@ -232,13 +234,15 @@ export const CHECKLIST_FORM = {
 // settings page): no pauses; start and stop by template status key, or
 // 'created' (Issue Created); goal in hours on the "Sample 9-5 Calendar",
 // null for no target. Jira has no API to create an SLA, so Set up's Finish
-// step lists these for the admin and checks them afterwards.
+// step lists these for the admin and checks them afterwards. FV's own "Time to
+// resolution" is "Resolution time" here: Jira puts a "Time to resolution" in
+// every new space, and Rovo skipped ours for it (Harsha, 24 Dec).
 export const SLA_CALENDAR = 'Sample 9-5 Calendar';
 export const TEMPLATE_SLAS = [
   { name: 'Time to dispatch', start: ['created'], stop: ['assigned', 'cancelled'], goalHours: 2 },
   { name: 'Time to start trip', start: ['assigned'], stop: ['enRoute', 'cancelled'], goalHours: 1 },
   { name: 'Time to arrive on site', start: ['created'], stop: ['inProgress', 'cancelled'], goalHours: 8 },
-  { name: 'Time to resolution', start: ['created'], stop: ['visitComplete', 'closed', 'cancelled'], goalHours: 16 },
+  { name: 'Resolution time', start: ['created'], stop: ['visitComplete', 'closed', 'cancelled'], goalHours: 16 },
   { name: 'Time to collect feedback', start: ['visitComplete'], stop: ['closed'], goalHours: 16 },
   { name: 'On-site time', start: ['inProgress'], stop: ['visitComplete', 'cancelled'], goalHours: null }
 ];

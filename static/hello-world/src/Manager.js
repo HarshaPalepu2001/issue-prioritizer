@@ -33,6 +33,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, rovo, router } from '@forge/bridge';
 import { Avatar } from './App';
+import { isEstimate } from './pinWords';
 import SetupWizard from './SetupWizard';
 import './Manager.css';
 
@@ -85,10 +86,12 @@ export function openIssue(key) {
 
 /** "1.5" or "~6.8" (estimate), and the same said in words. */
 export function kmText(option) {
-  return `${option.byRoad ? '' : '~'}${option.km.toFixed(1)}`;
+  return `${isEstimate(option) ? '~' : ''}${option.km.toFixed(1)}`;
 }
 function travelWords(option) {
-  const seen = option.seenAt ? `, from where they were at ${clockText(option.seenAt)}` : '';
+  const seen = option.fromApproximate
+    ? ', from the approximate pin of their last visit'
+    : option.seenAt ? `, from where they were at ${clockText(option.seenAt)}` : '';
   return `${option.km.toFixed(1)} km${option.byRoad ? ' by road' : ', estimated'}, ${Math.max(1, option.minutes)} min${seen}`;
 }
 
@@ -135,7 +138,7 @@ function needsWords(row, reachKm) {
     case 'far': return `Nobody on duty within ${reachKm} km`;
     case 'busy': return 'Everyone near already has a visit';
     case 'nobody': return 'Nobody on duty';
-    case 'location': return 'No site location';
+    case 'location': return row.pinNote?.text || 'No site location';
     default: return '';
   }
 }
@@ -429,13 +432,18 @@ function VisitRow({ row, now, reachKm, people, picked, expanded, bulkNote, disab
             )}
             {row.needs && <span className="needs" title={needsWords(row, reachKm)}>Needs you</span>}
           </div>
-          <div className="visit-sub" title={row.address || ''}>{row.located ? row.summary : 'No site location'}</div>
+          <div className="visit-sub" title={row.address || ''}>{row.located || row.pinNote ? row.summary : 'No site location'}</div>
+          {row.pinNote && (
+            <div className={`pin-note${row.pinNote.isWarning ? ' warn' : ''}`} title={row.pinNote.fix || ''}>
+              {row.pinNote.text}{!row.located && row.pinNote.fix ? ` ${row.pinNote.fix}` : ''}
+            </div>
+          )}
           {row.needs && onAsk && (
             <button
               type="button"
               className="ask-rovo"
               title={`Ask Field Trip Dispatcher who should take ${row.key}`}
-              onClick={() => onAsk(`Who should take ${row.key}? The Field Trip page says: ${needsWords(row, reachKm)}.`)}
+              onClick={() => onAsk(`Who should take ${row.key}? The Field Trip page says: ${needsWords(row, reachKm).replace(/[.…]$/, '')}.`)}
             >
               Ask Dispatcher
             </button>
@@ -639,7 +647,7 @@ export default function Manager() {
   const shownAssigned = allAssigned ? assignedRows : assignedRows.slice(0, ASSIGNED_SHOWN);
   const hidden = assignedRows.length - shownAssigned.length;
   const shownRows = [...shownWaiting, ...(needsOnly ? [] : shownAssigned)];
-  const anyEstimate = shownRows.some((row) => row.options.slice(0, ON_ROW).some((option) => !option.byRoad));
+  const anyEstimate = shownRows.some((row) => row.options.slice(0, ON_ROW).some(isEstimate));
   const anyTaken = shownRows.some((row) => row.options.slice(0, ON_ROW).some((option) => option.busyWith));
   const anyMine = !needsOnly && shownAssigned.length > 0;
   const nobodyOnDuty = team && team.total - team.offDuty === 0;

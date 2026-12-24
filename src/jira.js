@@ -10,8 +10,13 @@
 import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { DESCRIPTION_MAX_CHARS, MAX_TICKETS } from './config.js';
-import { spaceByKey } from './spaces.js';
+import { spaceById, spaceByKey } from './spaces.js';
+import { visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
 import { openJobsJql, spaceTicketsJql, ticketFields, toTicket } from './lib/tickets.js';
+import { extractAddressText } from './lib/address.js';
+import { hasDeparted, pinIsOpen } from './lib/address-lock.js';
+import { changesOf, fieldText } from './lib/pin-publish.js';
+import { latestAddressEdit } from './lib/visit-destination.js';
 
 /** Throw a readable error when Jira answers with a non-2xx status. */
 export async function ensureOk(response, action) {
@@ -62,6 +67,78 @@ export async function getProjectIssue(issueKey, spaces) {
   await ensureOk(response, `Loading ${issueKey}`);
 
   return toTicket(await response.json(), spaces, DESCRIPTION_MAX_CHARS);
+}
+
+/** Every history entry of an issue, oldest first (Jira pages them, 100 at a time). */
+async function readHistories(issueId) {
+  const histories = [];
+  for (;;) {
+    const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueId}/changelog?startAt=${histories.length}&maxResults=100`, {
+      headers: { Accept: 'application/json' }
+    });
+    await ensureOk(response, `Reading the history of visit ${issueId}`);
+    const page = await response.json();
+    histories.push(...(page.values || []));
+    if (page.isLast !== false || !page.values?.length) return histories;
+  }
+}
+
+/**
+ * What Jira says now about where a visit is, and since which edit:
+ *   { issueId, key, created, spaceCountry, isOpen,
+ *     address, addressField, revision, revisedAt, editId,
+ *     siteField, coordinates, changes, statusId, assigneeId }
+ * The second line is the address with the edit that made it so
+ * (lib/visit-destination.js latestAddressEdit); the third Site Coordinates
+ * as it stands, null when empty, with everyone who changed it, newest first
+ * (lib/pin-publish.js changesOf). `isOpen`: Start trip has not happened, so
+ * the pin may change. Null when the issue is gone or is no field visit any
+ * more. `issueId` is the issue's id, which a key change does not touch.
+ *
+ * Cost: one Jira read, the issue with its latest changes. Only a visit with
+ * more changes than Jira sends along and missing field history costs one
+ * more read per 100 changes.
+ */
+export async function readVisitPin(issueId, spaces) {
+  const visitSpaces = visitSpacesFrom(spaces);
+  const pinFields = [...new Set(Object.values(visitSpaces).flatMap((space) => [space.addressField, space.fields.siteCoordinates, space.fields.tripStartedAt]).filter(Boolean))];
+  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${issueId}?fields=${['created', 'project', 'status', 'assignee', ...pinFields].join(',')}&expand=changelog`, {
+    headers: { Accept: 'application/json' }
+  });
+  if (response.status === 404) return null;
+  await ensureOk(response, `Loading visit ${issueId}`);
+
+  const { key, fields = {}, changelog } = await response.json();
+  const space = visitSpaceFor(fields.project?.id, visitSpaces);
+  if (!space) return null;
+  if (!Array.isArray(changelog?.histories)) throw new Error('Jira sent the visit without its history.');
+
+  const { addressField } = space;
+  const siteField = space.fields.siteCoordinates;
+  const created = fields.created ?? null;
+  // The latest coordinate edit can predate many address changes.
+  let { histories } = changelog;
+  let edit = latestAddressEdit({ histories, addressField, created });
+  if (changelog.total > histories.length && (!edit.isInHistory || !changesOf(histories, siteField).length)) {
+    histories = await readHistories(issueId);
+    edit = latestAddressEdit({ histories, addressField, created });
+  }
+  const { revision, revisedAt, editId } = edit;
+  const coordinates = fieldText(fields[siteField]);
+  const changes = changesOf(histories, siteField);
+  // A cloned issue can have a human creator and copied coordinates.
+  // Only a real field edit in this issue's history establishes ownership.
+  const isOpen = pinIsOpen({
+    created, statusId: fields.status?.id, statusCategory: fields.status?.statusCategory?.key, tripStartedAt: fields[space.fields.tripStartedAt]
+  }, space) && !hasDeparted(histories, space);
+  return {
+    issueId, key, created,
+    spaceCountry: spaceById(space.id, spaces).country ?? null,
+    isOpen,
+    address: extractAddressText(fields[addressField]), addressField, revision, revisedAt, editId,
+    siteField, coordinates, changes,
+    statusId: fields.status?.id == null ? null : String(fields.status.id), assigneeId: fields.assignee?.accountId ?? null
+  };
 }
 
 /**

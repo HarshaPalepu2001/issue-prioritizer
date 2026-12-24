@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { rovoOffPins } from './pin-fixture.js';
 import { backendModule } from './backend-fixture.js';
 import * as request from '../src/lib/request.js';
 import * as config from '../src/config.js';
@@ -13,6 +14,7 @@ import * as dispatchGrid from '../src/lib/dispatch-grid.js';
 import * as rovoAnswers from '../src/lib/rovo-answers.js';
 import * as coordinates from '../src/lib/coordinates.js';
 import * as geocoding from '../src/lib/geocoding.js';
+import * as safeError from '../src/lib/safe-error.js';
 import * as tokens from '../src/lib/tokens.js';
 import * as techStatus from '../src/lib/technician-status.js';
 import * as mobileTrips from '../src/lib/mobile-trips.js';
@@ -53,7 +55,7 @@ const jsonReply = (status, body) => ({
 });
 function visit(fetch) {
   return backendModule('visit-jira.js', { api: { asApp: () => ({ requestJira: fetch }) }, route,
-    requestJiraWithDeadline: adapter, visitFieldsToRead: () => [], createTripCapture: () => () => {},
+    requestJiraWithDeadline: adapter, visitFieldsToRead: () => [], createTripCapture: () => () => {}, createTripRecovery: () => () => {},
     ensureOk: async reply => { if (!reply.ok) { const e = new Error('refused'); e.status = reply.status; throw e; } }
   }, ['getVisitIssue', 'updateVisitFields', 'transitionAsApp', 'getProperty', 'setProperty']);
 }
@@ -107,6 +109,7 @@ test('workflow-validator validateVisit sets 20s budget and fails closed with COU
     },
     ...fieldVisitConfig,
     ...workflowValidatorLib,
+    getAppAccountId: async () => 'app-account',
     loadSpaces: async () => MGTECHDEMO_SPACES,
     console: { log() {}, warn() {}, error() {} }
   }, ['validateVisit']);
@@ -248,6 +251,7 @@ test('rovo-actions bound hung Jira read and POST search responses within request
     route,
     requestJiraWithDeadline: request.requestJiraWithDeadline,
     withRequestBudget: (work) => request.withRequestBudget(work, { timeoutMs: 50 }),
+    ...rovoOffPins,
     ...config,
     assignablePeople: async () => [],
     assignVisit: async () => ({ ok: true }),
@@ -262,6 +266,7 @@ test('rovo-actions bound hung Jira read and POST search responses within request
     ...rovoDecide,
     getTechnicianStatus: async () => ({}),
     loadSite: async () => SITE,
+    loadReportFields: async (space) => space.visit.reportFields ?? {},
     NOT_SET_UP,
     ...spaces,
     ...coordinates,
@@ -288,7 +293,7 @@ test('rovo trail: an empty stamp comes from the ticket history, named; a refused
       asUser: () => ({
         requestJira: async (path) => {
           const text = String(path);
-          const reply = text.includes('/changelog') ? answers.history
+          const reply = text.startsWith('/forms/') ? { status: 404, body: {} } : text.includes('/changelog') ? answers.history
             : text.includes('/properties/') ? { status: 404, body: {} }
               : { status: 200, body: { key: 'FV-1', fields: { project: { id: '11924' }, summary: 'x', status: { name: 'En Route' } } } };
           return { ok: reply.status < 400, status: reply.status, json: async () => reply.body };
@@ -299,6 +304,7 @@ test('rovo trail: an empty stamp comes from the ticket history, named; a refused
     route,
     requestJiraWithDeadline: request.requestJiraWithDeadline,
     withRequestBudget: (work) => request.withRequestBudget(work, { timeoutMs: 2000 }),
+    ...rovoOffPins,
     ...config,
     assignablePeople: async () => [],
     assignVisit: async () => ({ ok: true }),
@@ -313,6 +319,7 @@ test('rovo trail: an empty stamp comes from the ticket history, named; a refused
     ...rovoDecide,
     getTechnicianStatus: async () => ({}),
     loadSite: async () => SITE,
+    loadReportFields: async (space) => space.visit.reportFields ?? {},
     NOT_SET_UP,
     ...spaces,
     ...coordinates,
@@ -333,10 +340,62 @@ test('rovo trail: an empty stamp comes from the ticket history, named; a refused
   assert.equal(refused.historyError, 'Jira answered 403 reading the change history.');
 });
 
-test('geo geocodePending bounds hung Geoapify fetch and stops remaining batch items on UPSTREAM_TIMEOUT', async () => {
+test('rovo trail: a space set up before its report fields were saved still answers with them, in one issue read', async () => {
+  const older = structuredClone(MGTECHDEMO_SPACES);
+  delete older[11924].visit.reportFields;
+  const learned = { workSummary: 'customfield_1', customerSignedOff: 'customfield_3' };
+  const reads = [];
+  const asked = [];
+  const rovo = backendModule('rovo-actions.js', {
+    api: {
+      asUser: () => ({
+        requestJira: async (path) => {
+          const text = String(path);
+          reads.push(text);
+          const reply = text.startsWith('/forms/') ? { status: 404, body: {} } : text.includes('/changelog') ? { status: 200, body: { isLast: true, values: [{ created: '2026-12-07T10:00:00.000+0530', items: [{ fieldId: 'customfield_3', toString: 'Yes' }] }] } }
+            : text.includes('/properties/') ? { status: 404, body: {} }
+              : { status: 200, body: { key: 'FV-1', fields: { project: { id: '11924' }, status: { name: 'Visit Complete' }, customfield_1: 'Replaced the filter.' } } };
+          return { ok: reply.status < 400, status: reply.status, json: async () => reply.body };
+        }
+      })
+    },
+    NeedsAuthenticationError,
+    route,
+    requestJiraWithDeadline: request.requestJiraWithDeadline,
+    withRequestBudget: (work) => request.withRequestBudget(work, { timeoutMs: 2000 }),
+    ...rovoOffPins,
+    ...config,
+    loadSite: async () => ({ ...SITE, spaces: older }),
+    loadReportFields: async (space) => { asked.push(space.id); return learned; },
+    NOT_SET_UP,
+    ...spaces,
+    ...coordinates,
+    ...dispatchGrid,
+    ...rovoDecide,
+    ...rovoAnswers,
+    console: { log() {}, error() {} }
+  }, ['rovoVisitTrail']);
+
+  const trail = await rovo.rovoVisitTrail({ issueKey: 'FV-1' }, {});
+  assert.equal(trail.error, undefined, trail.error);
+  assert.deepEqual(asked, ['11924']);
+  assert.equal(trail.completion.workSummary, 'Replaced the filter.');
+  assert.equal(trail.completion.customerSignedOff, 'Yes');
+  assert.deepEqual(trail.fromTicketHistory, ['customerSignedOff']);
+  assert.deepEqual(trail.fieldsNotSetUp, ['customerSignOffName', 'revisitRequired', 'feedbackCallDate', 'feedbackLoggedBy']);
+  const issueReads = reads.filter((path) => /\/issue\/FV-1\?fields=/.test(path));
+  assert.equal(issueReads.length, 2, 'the space, then the trail: no extra Jira read');
+  assert.match(issueReads[1], /fields=\*all&expand=names$/);
+  assert.equal(reads.filter((path) => path.startsWith('/forms/')).length, 1, 'no forms on the visit: only the list is read');
+});
+
+test('geo geocodePending bounds hung Geoapify fetch and stops remaining batch items on UPSTREAM_TIMEOUT', async (t) => {
+  // Mock timers: Geoapify's 18 s limit is reached without waiting for it.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
   const prevKey = process.env.GEOAPIFY_API_KEY;
   process.env.GEOAPIFY_API_KEY = 'fixture-key';
-  let fetchCalls = 0, fetchSignal;
+  let fetchCalls = 0, fetchSignal, reply;
   try {
     const geo = backendModule('geo.js', {
       api: {
@@ -351,19 +410,30 @@ test('geo geocodePending bounds hung Geoapify fetch and stops remaining batch it
       ...config,
       geocodeWithOla: async () => [],
       ...geocoding,
+      ...safeError,
       console: { error() {} }
     }, ['geocodePending', 'WAITING']);
 
-    const reply = await geo.geocodePending([
+    const pending = geo.geocodePending([
       { key: 'FV-1', address: '12 MG Road, Bengaluru 560001', locationStatus: geo.WAITING },
       { key: 'FV-2', address: '34 Indiranagar, Bengaluru 560038', locationStatus: geo.WAITING }
-    ], 5);
+    ], 5).then((value) => { reply = value; });
+
+    await settle();
+    t.mock.timers.tick(17999);
+    await settle();
+    assert.equal(reply, undefined, 'Geoapify has its full 18 s');
+    assert.equal(fetchSignal.aborted, false);
+    t.mock.timers.tick(1);
+    await pending;
 
     assert.equal(fetchCalls, 1);
     assert.equal(fetchSignal.aborted, true);
     assert.equal(reply.results.length, 1);
     assert.equal(reply.results[0].issueKey, 'FV-1');
     assert.equal(reply.results[0].success, false);
+    assert.equal(reply.results[0].retryable, true);
+    assert.deepEqual([reply.processed, reply.remaining], [1, 1]);
     assert.equal(reply.tickets[1].locationStatus, geo.WAITING);
   } finally {
     if (prevKey === undefined) delete process.env.GEOAPIFY_API_KEY;
@@ -496,6 +566,7 @@ test('index queue-page resolvers rethrow NeedsAuthenticationError untouched inst
       RUN_REFUSAL: 'refused',
       subscribeToken: async () => ({}),
       ...rovoDecide,
+      ...safeError,
       console: { error() {} },
       ...overrides
     }, ['handler']);

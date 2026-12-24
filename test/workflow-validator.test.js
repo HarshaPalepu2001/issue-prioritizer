@@ -7,7 +7,8 @@ import {
 import { MGTECHDEMO_SPACES, MGTECHDEMO_VISIT_SPACES as VISIT_SPACES } from './fixtures/mgtechdemo-settings.js';
 import {
   APP, DISPATCHER, F, FV, ISSUE_KEY, NOW, STATUS, SUBMITTED_CHECKLIST, TECH,
-  endCapture, fieldsBeforeComplete, fieldsBeforeEnd, fieldsBeforeStart, startCapture,
+  endCapture, fieldsBeforeComplete, fieldsBeforeEnd, fieldsBeforeStart, frozenTrip, ISSUE_ID, northOf, PIN, pinDestination, pinnedFieldsBeforeEnd,
+  pinnedFieldsBeforeStart, startCapture,
 } from './visit-fixtures.js';
 
 /** Fake dependencies that count what the validator asked for. */
@@ -216,6 +217,45 @@ test('logs never carry coordinates', async () => {
   const { deps, calls } = fakeDeps({ fields: fieldsBeforeEnd(), capture: endCapture({ latitude: 12.9716, longitude: 77.5946 }) });
   await createWorkflowValidator(deps)(event(STATUS.EN_ROUTE, STATUS.IN_PROGRESS, APP));
   assert.ok(!JSON.stringify(calls.logs).includes('12.97'), 'a coordinate reached the logs');
+});
+
+// --- visits under the two-map check -----------------------------------------
+
+test('the pin is read for Start and End trip only, by the issue\'s id, creation time and stage', async () => {
+  const asked = [];
+  const getPin = async (input) => { asked.push(input); return null; };
+  const getIssue = (fields) => async (key) => ({ id: ISSUE_ID, key, fields });
+  const run = async (from, to, fields, capture) => {
+    const { deps } = fakeDeps({ capture, getPin, getIssue: getIssue(fields) });
+    return (await createWorkflowValidator(deps)(event(from, to, APP))).result;
+  };
+  assert.equal(await run(STATUS.ASSIGNED, STATUS.EN_ROUTE, fieldsBeforeStart({ created: 'then' }), startCapture()), true, 'null: an older visit, as before');
+  assert.equal(await run(STATUS.EN_ROUTE, STATUS.IN_PROGRESS, fieldsBeforeEnd({ created: 'then' }), endCapture()), true);
+  assert.equal(await run(STATUS.IN_PROGRESS, STATUS.VISIT_COMPLETE, fieldsBeforeComplete(), null), true);
+  assert.deepEqual(asked, [{ issueId: ISSUE_ID, created: 'then', action: 'start' }, { issueId: ISSUE_ID, created: 'then', action: 'end' }]);
+});
+
+test('a pin or trip record that cannot be read refuses with "could not check"', async () => {
+  const capture = endCapture({ ...northOf(PIN, 10), siteExact: true });
+  for (const getPin of [async () => { throw new Error('storage down'); }, async () => ({}), async () => ({ destination: null, trip: null })]) {
+    const { deps } = fakeDeps({ capture, getPin, getIssue: async (key) => ({ id: ISSUE_ID, key, fields: pinnedFieldsBeforeEnd(10) }) });
+    const answer = await createWorkflowValidator(deps)(event(STATUS.EN_ROUTE, STATUS.IN_PROGRESS, APP));
+    assert.equal(answer.result, false);
+  }
+  const { deps } = fakeDeps({ capture, getPin: async () => { throw new Error('storage down'); }, getIssue: async (key) => ({ id: ISSUE_ID, key, fields: pinnedFieldsBeforeEnd(10) }) });
+  assert.deepEqual(await createWorkflowValidator(deps)(event(STATUS.EN_ROUTE, STATUS.IN_PROGRESS, APP)), { result: false, errorMessage: COULD_NOT_CHECK });
+});
+
+test('coordinates or an address typed on the Start trip screen are checked against the pin too', async () => {
+  const capture = startCapture();
+  const pin = { destination: pinDestination(), trip: frozenTrip('exact', { startedAt: capture.capturedAt }) };
+  const run = async (modifiedFields) => {
+    const { deps } = fakeDeps({ capture, getPin: async () => pin, getIssue: async (key) => ({ id: ISSUE_ID, key, fields: pinnedFieldsBeforeStart() }) });
+    return (await createWorkflowValidator(deps)({ ...event(STATUS.ASSIGNED, STATUS.EN_ROUTE, APP), modifiedFields })).result;
+  };
+  assert.equal(await run(undefined), true);
+  assert.equal(await run({ [F.siteCoordinates]: '12.600000, 77.600000' }), false);
+  assert.equal(await run({ [FV.addressField]: 'Elsewhere, Testpur' }), false);
 });
 
 // --- helpers ----------------------------------------------------------------

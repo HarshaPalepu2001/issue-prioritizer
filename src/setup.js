@@ -20,7 +20,7 @@ import { kvs } from '@forge/kvs';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { getAppUrl } from './atlassian-auth.js';
 import { publishTechnicianLink, shareUrl } from './front-door.js';
-import { checkSettings, SETTINGS_KEY, withSlaFields, withSpace } from './lib/settings-check.js';
+import { checkSettings, SETTINGS_KEY, SETUP_RUN_PREFIX, withSlaFields, withSpace } from './lib/settings-check.js';
 import { saveSettings, SettingsError } from './settings.js';
 import {
   appIdsFrom,
@@ -35,7 +35,6 @@ import {
   StepError
 } from './lib/setup-run.js';
 
-const RUN_PREFIX = 'setup:run:';
 const LATEST_KEY = 'setup:latest';
 // One step call works for at most this long, inside Forge's 25 s.
 const STEP_BUDGET_MS = 18000;
@@ -115,8 +114,8 @@ export function createSetupHandlers(overrides = {}) {
     if (answer.body?.permissions?.ADMINISTER?.havePermission !== true) throw new SetupRefusal(NOT_ADMIN, 403);
   }
 
-  const readRun = (runId) => store.get(`${RUN_PREFIX}${runId}`);
-  const writeRun = (run) => store.set(`${RUN_PREFIX}${run.runId}`, run);
+  const readRun = (runId) => store.get(`${SETUP_RUN_PREFIX}${runId}`);
+  const writeRun = (run) => store.set(`${SETUP_RUN_PREFIX}${run.runId}`, run);
   const pageRun = (run) => {
     if (!run) return null;
     const { lease, ...rest } = run;
@@ -273,7 +272,7 @@ export function createSetupHandlers(overrides = {}) {
       if (isFinished(latest)) throw new SetupRefusal('That setup is already finished.', 409);
       if (latest.ids?.projectId) throw new SetupRefusal(`Jira already has the space "${latest.inputs?.name}". Continue its setup instead.`, 409);
       await store.delete(LATEST_KEY);
-      await store.delete(`${RUN_PREFIX}${runId}`);
+      await store.delete(`${SETUP_RUN_PREFIX}${runId}`);
       return { discarded: true };
     },
 

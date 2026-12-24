@@ -106,13 +106,16 @@ function fakeStorage(initial = {}) {
  *   storage   localStorage contents ({ key: string })
  *   respond   (url, init) => a Promise of { status, body } for each fetch;
  *             by default every request stays unanswered
+ *   popup     what window.open gives back: a window, or null when the browser
+ *             blocks it
+ *   clipboard navigator.clipboard, or null for a browser without one
  *
  * Returns the browser's parts for the test to look at: `requests` (every
- * fetch, in order), `byId(id)`, `localStorage`, `serviceWorker` (its
- * `registered` calls and `send(message)`), and `settle()` to let pending
- * promise callbacks run.
+ * fetch, in order), `opened` (every address given to window.open),
+ * `byId(id)`, `localStorage`, `serviceWorker` (its `registered` calls and
+ * `send(message)`), and `settle()` to let pending promise callbacks run.
  */
-export function openPage({ storage = {}, respond = () => new Promise(() => {}), path = '/x1/tok', native = null, geolocation = null, locks = null, fileReader = null } = {}) {
+export function openPage({ storage = {}, respond = () => new Promise(() => {}), path = '/x1/tok', native = null, geolocation = null, locks = null, fileReader = null, popup = () => ({ closed: false, opener: {} }), clipboard = null } = {}) {
   const elements = new Map();
   let document;
   const makeNode = (tag, text) => { const node = new FakeNode(tag, text); node.ownerDocument = document; return node; };
@@ -189,12 +192,17 @@ export function openPage({ storage = {}, respond = () => new Promise(() => {}), 
   } : null;
   const timers = new Map();
   let timerSequence = 0;
+  const opened = [];
   const globals = {
-    window: { requestAnimationFrame: (callback) => callback(), ...(nativeBridge ? { FieldTripNative: nativeBridge } : {}) },
+    window: {
+      requestAnimationFrame: (callback) => callback(),
+      open: (url) => { opened.push(url); return popup(url); },
+      ...(nativeBridge ? { FieldTripNative: nativeBridge } : {})
+    },
     document,
     location,
     history: { replaceState() {} },
-    navigator: { serviceWorker, ...(geolocation ? { geolocation } : {}), ...(locks ? { locks } : {}) },
+    navigator: { serviceWorker, ...(geolocation ? { geolocation } : {}), ...(locks ? { locks } : {}), ...(clipboard ? { clipboard } : {}) },
     localStorage,
     sessionStorage,
     fetch,
@@ -211,6 +219,7 @@ export function openPage({ storage = {}, respond = () => new Promise(() => {}), 
 
   return {
     requests,
+    opened,
     nativeCalls,
     byId,
     localStorage,

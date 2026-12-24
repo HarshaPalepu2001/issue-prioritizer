@@ -7,7 +7,7 @@ const session = { accountId: 'technician', cloudId: 'site' };
 function jira(fetch, policy) {
   return backendModule('user-jira.js', { api: { fetch }, getUserAccessToken: async () => 'fixture-token', jiraApiBase,
     requestWithDeadline: (fn, url, opts) => http.requestWithDeadline(fn, url, opts, policy)
-  }, ['getIssueFields', 'addComment', 'transitionIssue', 'saveIssueForm']);
+  }, ['getIssue', 'getIssueFields', 'addComment', 'transitionIssue', 'saveIssueForm']);
 }
 test('actual Jira GET retries one rate limit and retains technician authorization', async () => {
   let calls = 0, waits = [];
@@ -19,6 +19,14 @@ test('actual Jira GET retries one rate limit and retains technician authorizatio
   }, { sleep: async ms => waits.push(ms) });
   assert.deepEqual(await api.getIssueFields(session, 'FV-1', ['assignee', 'project']), { assignee: { accountId: 'technician' } });
   assert.equal(calls, 2); assert.deepEqual(waits, [1000]);
+});
+test('getIssue reads the issue id with its fields, as the technician', async () => {
+  const api = jira(async (url, options) => {
+    assert.match(url, /\/issue\/FV-1\?fields=assignee%2Cstatus$/);
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    return { status: 200, ok: true, text: async () => JSON.stringify({ id: 10001, key: 'FV-1', fields: { assignee: null } }) };
+  });
+  assert.deepEqual(await api.getIssue(session, 'FV-1', ['assignee', 'status']), { id: '10001', fields: { assignee: null } });
 });
 test('actual Jira note writes timeout without retry and report uncertain outcome', async () => {
   let calls = 0;

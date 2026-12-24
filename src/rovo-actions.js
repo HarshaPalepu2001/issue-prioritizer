@@ -1,8 +1,8 @@
 // Field Trip's Rovo actions (manifest.yml `action` modules):
 //   - the tools of the Field Trip Dispatcher agent (rovo:agent), opened from
 //     the manager page's "Brief me" and "Ask Dispatcher" buttons;
-//   - the read-only ones also offered to Field Visit Auditor, a Rovo Studio
-//     agent, through the app's rovo:mcp module.
+//   - the read-only ones are also the tools of the Field Trip Auditor agent,
+//     and offered to other Rovo agents through the app's rovo:mcp module.
 // Design: docs/manager-screen-design.md (sections 6 and 7).
 //
 // Rules:
@@ -15,8 +15,10 @@
 //     actions that use them (needs attention, candidates, technician day,
 //     assign) answer only in spaces where the person may browse AND assign
 //     visits, as the page does (src/dispatch.js dispatchSpaces). The audit
-//     tools (visit trail, period summary) read Jira only, so Jira's browse
-//     permission is enough.
+//     tools (visit trail, period summary) read Jira, so Jira's browse
+//     permission is enough. The one record of the app's own they use says how
+//     exact the pin was and how far the arrival, no place, and is read only
+//     once Jira has shown this person the visit.
 //   - The numbers are the manager page's own (src/dispatch.js), so Rovo and
 //     the page never disagree. Rovo explains and recommends; it never works
 //     out its own distances, times or counts.
@@ -31,19 +33,32 @@
 //   get-visit-candidates  1 issue read + one manager page load
 //   get-technician-day    1 permission check per space, 1 people search,
 //                         1 visit search, 1 storage read
-//   assign-visit          2 issue reads + the page's Assign (2–4 Jira calls)
-//   get-visit-trail       2 issue reads + 3 issue property reads
+//   assign-visit          2 issue reads + the page's Assign (2–4 Jira calls);
+//                         1 storage read more on a new visit while the
+//                         two-map check is on
+//   get-visit-trail       2 issue reads (the second with every field) + 1
+//                         forms list + 1 per form (at most MOST_FORMS)
+//                         + 3 issue property reads + 1 page of
+//                         history per 100 changes; while the two-map check
+//                         is on, 1 storage read, 2 on a visit under it;
+//                         in a space set up before 24 Dec 2026, 1 storage
+//                         query per 10 set ups (src/settings.js
+//                         loadReportFields)
 //   get-period-summary    1 search per 100 visits, at most PERIOD_ISSUE_LIMIT
 
 import api, { NeedsAuthenticationError, route } from '@forge/api';
 import { requestJiraWithDeadline, withRequestBudget } from './lib/request.js';
 import { MAX_TICKETS } from './config.js';
-import { loadSite } from './settings.js';
+import { loadReportFields, loadSite } from './settings.js';
 import { NOT_SET_UP } from './lib/settings-check.js';
 import { assignablePeople, assignVisit, dispatchSpaces, loadDecideBrief, loadDispatchGrid, searchVisits } from './dispatch.js';
 import { getRun, RUN_REFUSAL, saveBrief, savePicks } from './rovo-runs.js';
 import { acceptPicks, parsePicks } from './lib/rovo-decide.js';
 import { getTechnicianStatus } from './sessions.js';
+import { readTripPin } from './trip-destination.js';
+import { readPin } from './visit-destination.js';
+import { projectDestination } from './lib/visit-destination.js';
+import { failureLabel } from './lib/safe-error.js';
 import { allSpaces, spaceById, spaceByKey } from './spaces.js';
 import { parseCoordinates } from './lib/coordinates.js';
 import { dispatchStatuses, regionFor } from './lib/dispatch-grid.js';
@@ -60,7 +75,7 @@ import {
   technicianDayAnswer,
   historyValues,
   trailAnswer,
-  trailFields
+  trailFieldIds
 } from './lib/rovo-answers.js';
 
 const ASK_FOR_KEY = 'Name the visit by its key, for example FV-23.';
@@ -128,6 +143,42 @@ async function readHistory(issueKey) {
   }
 }
 
+const FORMS_HEADERS = { Accept: 'application/json', 'X-ExperimentalApi': 'opt-in' };
+const MOST_FORMS = 5;
+
+/**
+ * The visit's forms with their answers, as the person asking: { forms } or
+ * { forms: [], error }. Never throws: the trail answers without them.
+ */
+async function readForms(issueKey) {
+  const read = async (path) => {
+    const response = await requestJiraWithDeadline(api.asUser(), path, { headers: FORMS_HEADERS });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`Jira answered ${response.status}`);
+    return response.json();
+  };
+  try {
+    const list = await read(route`/forms/issue/${issueKey}/form`);
+    if (!Array.isArray(list)) return { forms: [] };
+    const forms = await Promise.all(list.slice(0, MOST_FORMS).map(({ id }) => read(route`/forms/issue/${issueKey}/form/${id}`)));
+    return { forms: forms.filter(Boolean), ...(list.length > MOST_FORMS ? { error: `Only ${MOST_FORMS} of ${list.length} forms were read.` } : {}) };
+  } catch (error) {
+    return { forms: [], error: `Could not read the forms: ${error?.message || error}` };
+  }
+}
+
+/** Everything on the visit this person may see, with the fields' names. */
+async function readWholeIssue(issueKey) {
+  const response = await requestJiraWithDeadline(
+    api.asUser(),
+    route`/rest/api/3/issue/${issueKey}?fields=*all&expand=names`,
+    { headers: { Accept: 'application/json' } }
+  );
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Jira answered ${response.status} reading ${issueKey}.`);
+  return response.json();
+}
+
 /** An issue property read as the person asking; null when it isn't set. */
 async function readProperty(issueKey, propertyKey) {
   const response = await requestJiraWithDeadline(
@@ -138,6 +189,39 @@ async function readProperty(issueKey, propertyKey) {
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Jira answered ${response.status} reading ${issueKey} ${propertyKey}.`);
   return (await response.json()).value ?? null;
+}
+
+/**
+ * The frozen trip of a visit under the two-map check, for trailAnswer: null
+ * on every other visit, { error } when it could not be read (the rest of the
+ * trail still answers).
+ */
+async function readFrozenTrip(issueId, created) {
+  try {
+    const pin = await readTripPin({ issueId, created });
+    return pin && { trip: pin.trip };
+  } catch (error) {
+    console.error('Reading the frozen trip for the audit trail failed:', failureLabel(error));
+    return { error: 'Field Trip could not read how this arrival was checked. Ask again in a moment.' };
+  }
+}
+
+/**
+ * Where a visit is, for its region: the projected pin of a visit under the
+ * two-map check, Site Coordinates on any other. Null while there is no pin,
+ * or it could not be read: then no region is filled in, and the assignment
+ * goes on.
+ */
+async function sitePointOf(issue, siteField) {
+  try {
+    const { policy, destination } = await readPin({ issueId: issue.id, created: issue.fields?.created });
+    if (policy === 'legacy') return parseCoordinates(issue.fields?.[siteField]);
+    const { latitude, longitude } = projectDestination(destination);
+    return latitude === null ? null : { latitude, longitude };
+  } catch (error) {
+    console.error('Reading the pin for the visit region failed:', failureLabel(error));
+    return null;
+  }
 }
 
 /** The visit's project, status and space, or an error answer. */
@@ -332,11 +416,12 @@ export async function rovoAssignVisit(payload, context) {
     if (found.error) return { ok: false, ...found };
     const { space } = found;
     const regions = space.visit.regions;
-    const fields = [space.visit.fields.siteCoordinates, regions?.field].filter(Boolean);
-    const issue = fields.length ? await readIssue(issueKey, fields) : null;
+    const siteField = space.visit.fields.siteCoordinates;
+    const fields = [siteField, regions?.field].filter(Boolean);
+    const issue = fields.length ? await readIssue(issueKey, ['created', ...fields]) : null;
     const chosen = regions?.field ? issue?.fields?.[regions.field]?.value : null;
-    const sitePoint = parseCoordinates(issue?.fields?.[space.visit.fields.siteCoordinates]);
-    const region = chosen || regionFor(sitePoint, regions?.centres || []);
+    const centres = regions?.centres || [];
+    const region = chosen || (issue && centres.length ? regionFor(await sitePointOf(issue, siteField), centres) : null);
 
     // As in the widget and the panel: refused if the technician has started a trip meanwhile.
     const result = await assignVisit(issueKey, accountId, {}, region, { expectedAssignee, notOnTrip: true }, site);
@@ -351,20 +436,23 @@ export async function rovoVisitTrail(payload, context) {
     const issueKey = issueKeyFrom(payload);
     if (!issueKey) return { error: ASK_FOR_KEY };
 
-    const found = await visitFor(issueKey, site.spaces);
+    const found = await visitFor(issueKey, site.spaces, ['created']);
     if (found.error) return found;
-    const { space } = found;
+    const reportFields = await loadReportFields(found.space);
+    const space = { ...found.space, visit: { ...found.space.visit, reportFields } };
 
-    const [issue, start, end, refusals, past] = await Promise.all([
-      readIssue(issueKey, trailFields(space)),
+    const [issue, start, end, refusals, past, frozen, forms] = await Promise.all([
+      readWholeIssue(issueKey),
       readProperty(issueKey, 'fieldtrip.capture.start'),
       readProperty(issueKey, 'fieldtrip.capture.end'),
       readProperty(issueKey, 'fieldtrip.refusals'),
-      readHistory(issueKey)
+      readHistory(issueKey),
+      readFrozenTrip(found.issue.id, found.issue.fields.created),
+      readForms(issueKey)
     ]);
     if (!issue) return { error: `${issueKey} was not found, or you can't see it.` };
-    const history = past.histories ? historyValues(past.histories, Object.values(space?.visit?.fields || {})) : null;
-    const trail = trailAnswer({ issue, space, capture: { start, end }, refusals, history });
+    const history = past.histories ? historyValues(past.histories, Object.values(trailFieldIds(space))) : null;
+    const trail = trailAnswer({ issue, space, capture: { start, end }, refusals, history, frozen, histories: past.histories, forms, timeZone: site.timeZone });
     return past.error ? { ...trail, historyError: past.error } : trail;
   });
 }

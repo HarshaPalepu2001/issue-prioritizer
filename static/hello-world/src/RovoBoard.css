@@ -11,6 +11,7 @@
 /* Field Trip panel: the approximate-pin warning above the rest. */
 .rb-pin { padding-bottom: 0; }
 .rb-pin .flag { margin: 0; }
+.rb-pin .flag + .flag, .rb-pin .flag + .btn { margin-top: 8px; }
 
 .rb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 10px; border-bottom: 2px solid var(--border); }
 .rb-actions { display: inline-flex; gap: 8px; margin-left: auto; }

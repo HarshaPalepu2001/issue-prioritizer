@@ -65,6 +65,15 @@ test('matchRoute recognises sign-in and API routes', () => {
   assert.deepEqual(matchRoute('POST', '/api/jobs/DIST-7/arrive'), { name: 'arriveJob', issueKey: 'DIST-7' });
 });
 
+test('matchRoute knows where a visit\'s Navigate asks, by GET and with a valid key only', () => {
+  assert.deepEqual(matchRoute('GET', '/api/jobs/FV-12/navigation'), { name: 'jobNavigation', issueKey: 'FV-12' });
+  assert.deepEqual(matchRoute('GET', '/api/jobs/FV-12/navigation/'), { name: 'jobNavigation', issueKey: 'FV-12' });
+  assert.equal(matchRoute('POST', '/api/jobs/FV-12/navigation').name, 'methodNotAllowed');
+  for (const path of ['/api/jobs/fv-12/navigation', '/api/jobs/FV-12/../FV-13/navigation', '/api/jobs/FV-12/navigation/x', '/api/jobs/navigation']) {
+    assert.equal(matchRoute('GET', path).name, 'notFound', path);
+  }
+});
+
 test('matchRoute rejects wrong methods, unknown paths and bad keys', () => {
   assert.equal(matchRoute('POST', '/api/me').name, 'methodNotAllowed');
   assert.equal(matchRoute('GET', '/api/location').name, 'methodNotAllowed');

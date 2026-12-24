@@ -30,6 +30,7 @@
 // Jira data is never interpolated into this HTML.
 
 import { BROWSER_TRIP_CLIENT_JS } from './lib/browser-trip-client.js';
+import { DIRECTIONS_URL_JS } from './lib/directions.js';
 
 export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 <html lang="en">
@@ -418,6 +419,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   };
 
   var createBrowserTripClient = (${BROWSER_TRIP_CLIENT_JS});
+  // The only way to a Google Maps route for a visit that asks first
+  // (src/lib/directions.js). mapsUrl below is for older visits and plain jobs.
+  var directionsUrl = (${DIRECTIONS_URL_JS});
   var browserTrips = null;
   window.__fieldTripWrapperVersion = 1;
   var nativeBridge = window.FieldTripNative || null;
@@ -425,6 +429,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var nativeTripLoaded = false;
   var nativeSequence = 0;
   var nativeRequests = {};
+  // Whether this page may ask where Navigate goes. An Android app from before
+  // that question refuses it, so there the server is not told that we can.
+  var canAskDirections = !nativeBridge;
   if (nativeBridge) nativeBridge.onmessage = function (event) {
     var reply;
     try { reply = JSON.parse(event.data); } catch (e) { return; }
@@ -453,6 +460,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     project: null,
     watchId: null, lastFix: null, lastKept: null, moving: false,
     pending: [], lastSentAt: 0, sending: false, offline: false,
+    // The tap on Navigate that is being checked, if any (navigateTo).
+    navigating: null,
     wakeLock: null, nearCounts: {}, activeKey: null, hiddenAt: 0, sheetOpen: false, sheetReturn: null,
     // Opening: the list saved on this phone shows (savedAt is when it was
     // saved) until the server answers; fresh = the server's job list
@@ -744,6 +753,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     state.onDuty = false;
     state.savedAt = null;
     state.staleNote = '';
+    state.navigating = null;
     write(localStorage, STORE.session, null);
     write(localStorage, STORE.day, null);
     show($('signedIn'), false);
@@ -911,18 +921,33 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     }
   }
 
+  // An older copy of this page would send a new visit's pin to Google Maps,
+  // so the jobs it reads leave those visits out. The whole list goes beside
+  // them, marked with the time of the save it belongs to.
   function saveDay(part, value) {
     var saved = readSavedDay(true) || {};
     saved[part] = value;
-    if (part === 'jobs') saved.jobsAt = new Date().toISOString();
+    if (part === 'jobs') {
+      saved.jobsAt = new Date().toISOString();
+      delete saved.allJobs;
+      if ((value.jobs || []).some(asksFirst)) {
+        saved.allJobs = { savedAt: saved.jobsAt, jobs: value.jobs };
+        saved.jobs = Object.assign({}, value, { jobs: value.jobs.filter(function (job) { return !asksFirst(job); }) });
+      }
+    }
     write(localStorage, STORE.day, JSON.stringify(saved));
+  }
+
+  function savedJobs(saved) {
+    var all = saved.allJobs;
+    return all && all.savedAt === saved.jobsAt ? Object.assign({}, saved.jobs, { jobs: all.jobs }) : saved.jobs;
   }
 
   function showSavedDay(saved) {
     state.savedAt = saved.jobsAt || null;
     state.staleNote = 'updating…';
     takeMe(saved.me);
-    takeJobs(saved.jobs);
+    takeJobs(savedJobs(saved));
     renderAll();
   }
 
@@ -1243,8 +1268,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   // ── Jobs ──────────────────────────────────────────────────────────────
-  // The address as the customer entered it; the dispatcher sees the same.
-  function addressOf(job) { return job.address || job.formattedAddress || ''; }
+  // The address as the customer entered it; the dispatcher sees the same. A
+  // map's name for it stands in on older visits and plain jobs only.
+  function addressOf(job) { return job.address || (!asksFirst(job) && job.formattedAddress) || ''; }
 
   // How close the pin (and so Navigate and every distance) is to the door.
   var PRECISION_TEXT = {
@@ -1253,7 +1279,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     area: 'area only, not the building',
     uncertain: 'approximate, the maps could not confirm it'
   };
-  function exactPin(job) { return !job.locationPrecision || job.locationPrecision === 'exact'; }
+  // A visit under the two-map check always says; silence is not exact.
+  function exactPin(job) { return job.locationPrecision === 'exact' || (!job.locationPrecision && !asksFirst(job)); }
+
+  // What is wrong with the pin of such a visit, in the server's words
+  // (lib/pin-text.js), or '' when it is exact.
+  function pinWarning(job) {
+    return asksFirst(job) && !(hasCoordinates(job) && exactPin(job)) ? job.locationStatus || 'No location' : '';
+  }
 
   // Distance and drive time from the technician, worded exactly as on the
   // dispatcher's queue page.
@@ -1318,6 +1351,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       if (Number.isFinite(intent.fix.accuracy) && intent.fix.accuracy >= 0) params.push('acc=' + encodeURIComponent(Math.round(intent.fix.accuracy)));
       if (intent.fix.recordedAt) params.push('at=' + encodeURIComponent(intent.fix.recordedAt));
     }
+    if (canAskDirections) params.push('nav=2');
 
     // Remember what the list looked like, to say what the dispatcher changed.
     var before = {};
@@ -1342,7 +1376,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       removed = removed.filter(function (job) { return !doneKeys[job.key]; });
       var moved = state.jobs.filter(function (job) {
         var old = before[job.key];
-        return old && (addressOf(old) !== addressOf(job) || old.latitude !== job.latitude || old.longitude !== job.longitude);
+        return old && (addressOf(old) !== addressOf(job) || old.latitude !== job.latitude || old.longitude !== job.longitude ||
+          old.revision !== job.revision || old.source !== job.source);
       });
 
       var news = [];
@@ -1592,12 +1627,14 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       var risk = riskOf(job);
       if (risk.tone) notes.push({ text: risk.text, tone: risk.tone });
     }
-    if (!hasCoordinates(job)) notes.push({ text: job.locationStatus || 'No location', tone: 'warn' });
+    if (pinWarning(job)) notes.push({ text: pinWarning(job), tone: 'warn' });
+    else if (!hasCoordinates(job)) notes.push({ text: job.locationStatus || 'No location', tone: 'warn' });
     return notes;
   }
 
   // Lozenges on the opened row: only what needs attention before the
   // visit (the SLA, a doubtful pin). Priority and urgency live in Details.
+  // The pin of a visit under the two-map check gets a sentence (openRow).
   function lozengesOf(job, active) {
     var list = [];
     var sla = soonestSla(job);
@@ -1609,17 +1646,144 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       var text = cls === 'paused' ? sla.name + ' paused' : (left <= 0 ? sla.name + ' breached' : sla.name + ' ' + durationText(left));
       list.push({ text: text, tone: cls === 'ok' || cls === 'paused' ? '' : cls });
     }
+    if (asksFirst(job)) return list;
     if (!hasCoordinates(job)) list.push({ text: job.locationStatus || 'No location', tone: 'warn' });
     else if (!exactPin(job)) list.push({ text: 'Approximate pin', tone: 'warn' });
     return list;
   }
 
-  // Navigate goes to the same pin every distance is measured to (and that the
-  // dispatcher's "View on map" shows). Without a pin, Google Maps is given
-  // the address as entered.
+  // Older visits and plain jobs: Navigate goes to the same pin every distance
+  // is measured to (and that the dispatcher's "View on map" shows). Without a
+  // pin, Google Maps is given the address as entered.
   function mapsUrl(job) {
     var destination = hasCoordinates(job) ? job.latitude + ',' + job.longitude : job.address;
     return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination) + '&travelmode=driving';
+  }
+
+  // A visit under the two-map check: its distances are measured to the pin,
+  // but Navigate goes to the address on the request (or to a pin dispatch
+  // confirmed), and only the server knows whether that still stands.
+  function asksFirst(job) { return Boolean(job.pinPolicy) && job.pinPolicy !== 'legacy'; }
+
+  // Navigate, wherever it is offered. onOpened runs once Maps was opened.
+  // Null for a row with nowhere to go (lib/directions.js standIn).
+  function navigateAction(job, className, hasIcon, onOpened) {
+    var label = document.createTextNode('Navigate');
+    var content = [hasIcon ? icon('navigate') : null, label];
+    if (!asksFirst(job)) {
+      if (!hasCoordinates(job) && job.address === '') return null;
+      return el('a', { className: className, href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer', onclick: onOpened || null }, content);
+    }
+    return el('button', { type: 'button', className: className, disabled: !job.canNavigate, onclick: function () {
+      navigateTo(job, function (text) { label.textContent = text; }, onOpened);
+    } }, content);
+  }
+
+  var DIRECTIONS_LINK_MS = 60000;   // a link not followed by then is checked again
+  var MAPS_OPENS_MS = 3000;         // the Android app leaves this page sooner than that
+
+  // One tap on Navigate: ask where to go, then go there. One at a time. An
+  // answer for another edit of the address than the card shows opens nothing.
+  function navigateTo(job, setLabel, onOpened) {
+    if (state.navigating || !job.canNavigate) return;
+    var check = { session: sessionGeneration, sheet: sheetGeneration, inSheet: state.sheetOpen };
+    state.navigating = check;
+    setLabel('Checking…');
+    api('GET', '/api/jobs/' + job.key + '/navigation').then(function (target) {
+      if (target.revision === job.revision) { openDirections(job, target, check, onOpened); return; }
+      if (check.inSheet && sheetMatches(check.sheet)) closeSheet();
+      banner('warn', 'The customer address has changed. Check it, then tap Navigate again.');
+      loadJobs();
+    }).catch(function (error) {
+      if (error.stale || !sessionMatches(check.session)) return;
+      // A browser without a connection only says "Failed to fetch".
+      var message = error.name === 'TypeError' ? 'The address could not be checked. Check your connection, then tap Navigate again.' : error.message;
+      if (check.inSheet && sheetMatches(check.sheet)) setSheetText(message, true);
+      else banner('error', message);
+      if (error.status === 404 || error.status === 409) loadJobs();
+    }).then(function () {
+      if (state.navigating === check) state.navigating = null;
+      setLabel('Navigate');
+    });
+  }
+
+  function openDirections(job, target, check, onOpened) {
+    var url = directionsUrl(target);
+    if (!url) {
+      if (['address', 'manual'].indexOf(target.kind) === -1 || typeof target.value !== 'string' || !target.value.trim()) {
+        throw new Error('We could not read where this visit is. Refresh, then tap Navigate again.');
+      }
+      showUnlessBusy(job, check, function () { openCopyAddressSheet(job, target.value); });
+      return;
+    }
+    function offerLink() { showUnlessBusy(job, check, function () { openDirectionsSheet(job, url); }); }
+    function wentThere() { if (onOpened && check.inSheet && sheetMatches(check.sheet)) onOpened(); }
+    if (nativeBridge) {
+      // The app hands the link to Maps and this page stays as it is.
+      var leftAt = state.hiddenAt;
+      location.href = url;
+      wentThere();
+      setTimeout(function () {
+        if (!document.hidden && state.hiddenAt === leftAt && sessionMatches(check.session)) offerLink();
+      }, MAPS_OPENS_MS);
+      return;
+    }
+    // Some browsers (iPhone) only open a window from the tap itself, and the
+    // check came in between.
+    var opened = null;
+    try { opened = window.open(url, '_blank'); } catch (e) { /* blocked */ }
+    if (!opened || opened.closed) { offerLink(); return; }
+    try { opened.opener = null; } catch (e) { /* already another site's */ }
+    wentThere();
+  }
+
+  // Never over something the technician has opened since the tap.
+  function showUnlessBusy(job, check, showSheet) {
+    if (sheetGeneration === check.sheet || !state.sheetOpen) showSheet();
+    else banner('warn', 'Directions to ' + job.key + ' are ready. Close this, then tap Navigate again.');
+  }
+
+  function openDirectionsSheet(job, url) {
+    var askedAt = Date.now();
+    openSheet([el('span', { className: 'key', textContent: job.key })], 'Directions are ready', 'If Google Maps did not open, tap below.', [
+      el('div', { className: 'row-actions' }, [
+        el('a', { className: 'btn primary', href: url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open Google Maps', onclick: function (event) {
+          if (Date.now() - askedAt <= DIRECTIONS_LINK_MS) { closeSheet(); return; }
+          event.preventDefault();
+          navigateTo(job, function () {});
+        } }),
+        el('button', { type: 'button', className: 'btn subtle', textContent: 'Close', onclick: closeSheet })
+      ])
+    ]);
+  }
+
+  // Google Maps takes links of a limited length. The address is never cut
+  // short and no pin goes in its place: the technician pastes it.
+  function openCopyAddressSheet(job, address) {
+    var box = el('textarea', { readOnly: true, rows: 5, value: address });
+    box.setAttribute('aria-label', 'Customer address');
+    var copy = el('button', { type: 'button', className: 'btn primary', textContent: 'Copy address' });
+    var sheet = openSheet([el('span', { className: 'key', textContent: job.key })], 'Copy the address',
+      'It is too long for a Google Maps link. Copy it, then paste it in Google Maps.', [
+        el('div', { className: 'field' }, [box]),
+        el('div', { className: 'row-actions' }, [copy, el('button', { type: 'button', className: 'btn subtle', textContent: 'Close', onclick: closeSheet })])
+      ]);
+    copy.onclick = function () {
+      copyFrom(box).then(function () {
+        if (sheetMatches(sheet)) setSheetText('Copied. Paste it in Google Maps.', false);
+      }, function () {
+        if (sheetMatches(sheet)) setSheetText('Hold the address to select and copy it.', true);
+      });
+    };
+  }
+
+  function copyFrom(box) {
+    var modern = navigator.clipboard ? navigator.clipboard.writeText(box.value) : Promise.reject(new Error('No clipboard'));
+    return modern.catch(function () {
+      box.focus();
+      box.select();
+      if (!document.execCommand('copy')) throw new Error('Not copied');
+    });
   }
 
   // The pin as Jira stores Site Coordinates: "lat, lng", 6 decimals.
@@ -1910,7 +2074,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       el('div', { className: 'main' }, [
         el('button', { type: 'button', className: 'title', textContent: job.summary, onclick: function () { openDetailsSheet(job); } }),
         el('div', { className: 'meta', textContent: job.key + ' · ' + addressOf(job) }),
-        travel ? el('div', { className: 'meta num', textContent: travel }) : null
+        travel ? el('div', { className: 'meta num', textContent: travel }) : null,
+        !active && pinWarning(job) ? el('div', { className: 'meta notes' }, [el('span', { className: 'tone-warn', textContent: pinWarning(job) })]) : null
       ]),
       el('span', { className: 'measure num' + (measure.tone ? ' tone-' + measure.tone : ''), textContent: measure.text }),
       el('div', { className: 'more' }, [
@@ -1943,12 +2108,19 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     // The pin itself, never the map service's name for it: that name is
     // whatever place it matched (often a business the customer never
     // wrote), and Google calls the same point something else again.
-    if (hasCoordinates(job)) {
+    if (hasCoordinates(job) && asksFirst(job)) {
+      // What End trip measures to. Directions go to the address (navigateTo).
+      fact('Arrival pin', el('span', {}, [
+        el('a', { href: pinUrl(job), target: '_blank', rel: 'noopener noreferrer', textContent: coordinatesText(job) }),
+        exactPin(job) ? ' (End trip works within 50 m of it)' : ' (approximate: End trip records how far you are)'
+      ]));
+    } else if (hasCoordinates(job)) {
       fact('Pinned at', el('span', {}, [
         el('a', { href: pinUrl(job), target: '_blank', rel: 'noopener noreferrer', textContent: coordinatesText(job) }),
         ' (' + (PRECISION_TEXT[job.locationPrecision] || PRECISION_TEXT.area) + ')'
       ]));
     }
+    fact('Pin check', pinWarning(job));
     fact('Distance', travelText(job) ? travelText(job) + ' from you' : null);
     fact('Arrive', arrival ? 'About ' + timeText(arrival) + ', following this order' : null);
     fact('Priority', job.priority);
@@ -1973,7 +2145,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       el('p', { className: 'desc', textContent: job.description || 'No description was given.' }),
       facts,
       el('div', { className: 'row-actions' }, (active
-        ? [el('a', { className: 'btn primary', href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer' }, [icon('navigate'), 'Navigate'])]
+        ? [navigateAction(job, 'btn primary', true)]
         : travelActions(job, true)).concat([
         el('button', { type: 'button', className: 'btn', textContent: 'Add note', onclick: function () { openNoteSheet(job); } }),
         el('button', { type: 'button', className: 'btn', textContent: 'Update status', onclick: function () { openStatusSheet(job, false); } }),
@@ -2000,16 +2172,27 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     return trip.owned !== false && trip.issueKey === job.key && (trip.phase === 'starting' || (trip.phase === 'interrupted' && !trip.startCapture));
   }
 
+  // Off without a pin to measure the trip to: the server refuses it too
+  // (lib/visit-rules.js).
+  function startButton(job, className, start) {
+    var blocked = asksFirst(job) && !job.canStart;
+    return el('button', { type: 'button', className: className, textContent: 'Start trip', disabled: blocked, onclick: function () { if (!blocked) start(); } });
+  }
+
+  // What End trip measures, on a visit under the two-map check.
+  function pinRule(job) {
+    if (exactPin(job)) return 'It only works within ' + ((job.trip && job.trip.arrivalRadiusM) || 50) + ' m of the customer pin.';
+    return job.locationPrecision ? 'The pin is approximate, so Jira records how far you are from it.' : '';
+  }
+
   function travelActions(job, filled) {
     var primary = filled ? ' primary' : '';
     if (nativeBridge || browserTrips) {
-      var nav = function (isPrimary) {
-        return el('a', { className: 'btn' + (isPrimary ? primary : ''), href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer', textContent: 'Navigate' });
-      };
+      var nav = function (isPrimary) { return navigateAction(job, 'btn' + (isPrimary ? primary : ''), false); };
       if (job.visit) {
         var tripAction = job.trip && job.trip.action;
         if (tripAction === 'start') {
-          return [el('button', { type: 'button', className: 'btn' + primary, textContent: 'Start trip', onclick: function () { wrapperTrip(job, 'tripStart'); } }), nav(false)];
+          return [startButton(job, 'btn' + primary, function () { wrapperTrip(job, 'tripStart'); }), nav(false)];
         }
         if (tripAction === 'end') {
           if (hasOpenTrip(job)) {
@@ -2029,15 +2212,13 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         el('button', { type: 'button', className: 'btn', textContent: "I've arrived", onclick: function () { confirmArrival(job, false); } })];
     }
 
-    var navigate = function (isPrimary) {
-      return el('a', { className: 'btn' + (isPrimary ? primary : ''), href: mapsUrl(job), target: '_blank', rel: 'noopener noreferrer' }, [icon('navigate'), 'Navigate']);
-    };
+    var navigate = function (isPrimary) { return navigateAction(job, 'btn' + (isPrimary ? primary : ''), true); };
     if (!job.visit) {
       return [navigate(true), el('button', { type: 'button', className: 'btn', textContent: 'I\'ve arrived', onclick: function () { confirmArrival(job, false); } })];
     }
     var trip = job.trip && job.trip.action;
     if (trip === 'start') {
-      return [el('button', { type: 'button', className: 'btn' + primary, textContent: 'Start trip', onclick: function () { openTripSheet(job, false); } }), navigate(false)];
+      return [startButton(job, 'btn' + primary, function () { openTripSheet(job, false); }), navigate(false)];
     }
     if (trip === 'end') {
       return [navigate(true), el('button', { type: 'button', className: 'btn', textContent: 'End trip', onclick: function () { openTripSheet(job, false); } })];
@@ -2106,7 +2287,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     sheet = openSheet([el('span', { className: 'key', textContent: job.key })], label + '?', addressOf(job), [
       el('p', { textContent: starting || command === 'tripResume'
         ? (nativeBridge ? 'Your location will be shared with Jira during this trip, including while you use Maps or lock your phone.' : 'Keep this page open and active to share location with Jira during the trip. The Android app can continue in the background.')
-        : 'Jira will record the end of your trip and location sharing will stop. Existing arrival checks still apply.' }),
+        : 'Jira will record the end of your trip and location sharing will stop. ' + (asksFirst(job) ? pinRule(job) : 'Existing arrival checks still apply.') }),
       button
     ]);
     button.onclick = function () {
@@ -2186,6 +2367,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
       : (automatic ? 'You look to be at ' + job.key + '. End trip?' : 'End your trip at ' + job.key + '?');
     var rule = starting
       ? 'Tap this when you leave for the customer. Jira records the time, where you are and the road distance to the customer.'
+      : asksFirst(job) ? 'Tap this at the customer\'s door. ' + pinRule(job)
       : exactPin(job)
         ? 'Tap this at the customer\'s door: it only works within ' + (trip.arrivalRadiusM || 50) + ' m of the customer address.'
         : 'Tap this at the customer\'s door. The pin is approximate, so Jira records how far you are from it.';
@@ -2225,7 +2407,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
           setActive(job.key);
           state.arrivedAt = reply.recordedAt || new Date().toISOString();
           closeSheet();
-          banner('ok', 'Trip ended on ' + job.key + (typeof reply.arrivalDistanceM === 'number' ? ': ' + reply.arrivalDistanceM + ' m from the customer.' : '.'), 6000);
+          var from = !asksFirst(job) ? 'customer' : reply.siteExact ? 'customer pin' : 'approximate pin';
+          banner('ok', 'Trip ended on ' + job.key + (typeof reply.arrivalDistanceM === 'number' ? ': ' + reply.arrivalDistanceM + ' m from the ' + from + '.' : '.'), 6000);
         }
         return loadJobs();
       }).catch(function (error) {
@@ -2240,20 +2423,20 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     };
   }
 
-  // After Start trip: say what was recorded and offer the way there. The
-  // map opens from this tap, so the browser does not block it as a popup.
+  // After Start trip: say what was recorded and offer the way there. For an
+  // older visit that is the point the server measured to; a visit that asks
+  // first asks here too, whatever coordinates the reply has.
   function tripStarted(job, reply) {
     var route = reply.route;
     var facts = 'Trip started at ' + timeText(new Date(reply.recordedAt || Date.now())) +
       (route ? ': ' + route.distanceKm.toFixed(1) + ' km by road to the customer.' : '.');
     var site = reply.site && typeof reply.site.latitude === 'number' ? reply.site : null;
-    var destination = site ? site.latitude + ',' + site.longitude : addressOf(job);
-    var url = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(destination) + '&travelmode=driving';
+    var place = asksFirst(job) ? job : (site || { address: addressOf(job) });
 
     openSheet([el('span', { className: 'key', textContent: job.key })], 'On your way to ' + job.key, facts, [
       el('p', { className: 'desc', textContent: 'Tap End trip when you reach the customer\'s door.' }),
       el('div', { className: 'row-actions' }, [
-        el('a', { className: 'btn primary', href: url, target: '_blank', rel: 'noopener noreferrer', onclick: closeSheet }, [icon('navigate'), 'Navigate']),
+        navigateAction(place, 'btn primary', true, closeSheet),
         el('button', { type: 'button', className: 'btn subtle', textContent: 'Close', onclick: closeSheet })
       ])
     ]);
@@ -3191,6 +3374,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   if (nativeBridge) {
     nativeCall('session').then(function (session) {
       if (session.version !== 1) { banner('error', 'Update Field Trip to use this page.'); return; }
+      canAskDirections = session.visitNavigation === true;
       nativeSignedIn = session.signedIn === true; start();
     }).catch(function (error) { banner('error', error.message); });
     setInterval(function () { if (!document.hidden && nativeSignedIn) refreshNativeTrip(); }, 15000);

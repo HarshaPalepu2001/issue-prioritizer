@@ -9,13 +9,37 @@ export const DESCRIPTION_MAX_CHARS = 2000;
 // inside the Forge function time limit and the Geoapify free-tier rate limit.
 export const GEOCODING_BATCH_SIZE = 5;
 
-// Customer addresses are only searched for in this country (ISO 3166-1
-// alpha-2, lower case), so an Indian address is never matched to a street of
-// the same name abroad. Set to null to search worldwide.
-export const GEOCODING_COUNTRY = 'in';
-
 // The most tickets fetched from Jira in one call.
 export const MAX_TICKETS = 100;
+
+// ── The two-map address check (src/visit-destination.js) ──────────────────
+// Which field visits get it, for every site this deployment serves:
+//   FIELD_TRIP_PIN_ACTIVATED_AT  visits created at or after this instant.
+//                                Not set: off, and every visit works as before.
+//   FIELD_TRIP_PIN_PAUSED_AT     while set, visits created at or after this
+//                                instant stay on the older lookup. Visits
+//                                already on the new one keep it.
+// Both are full instants with a zone, such as 2027-01-15T00:00:00Z; one that
+// is not counts as not set (activation) or as "nobody new" (pause). Forge
+// applies a variable at the next deploy.
+//
+// Once a visit was created after the activation instant, never clear or move
+// it: visits under way would change rules in the middle. To stop, set the
+// pause. Choose an instant after the deploy that carries it, or visits made in
+// between start on the older lookup and change over.
+//
+// Read on each use, like every other variable here: Forge does not say that
+// variables are there yet when a file loads.
+export const pinRollout = () => ({
+  activatedAt: process.env.FIELD_TRIP_PIN_ACTIVATED_AT,
+  pausedAt: process.env.FIELD_TRIP_PIN_PAUSED_AT
+});
+
+// ── Dispatching ───────────────────────────────────────────────────────────
+// What Jira must allow someone to dispatch a space's visits: the manager
+// page asks it of whoever opens it (src/dispatch.js), a corrected pin of
+// whoever set it (src/pin-permissions.js).
+export const DISPATCH_PERMISSIONS = ['BROWSE_PROJECTS', 'ASSIGN_ISSUES'];
 
 // ── Sign in with Atlassian (OAuth 2.0, 3LO) ────────────────────────────────
 // Create an OAuth 2.0 integration in the Atlassian developer console, add

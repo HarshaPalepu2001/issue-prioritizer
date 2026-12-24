@@ -5,8 +5,10 @@
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { requestJiraWithDeadline, withRequestBudget } from './lib/request.js';
-import { APP_ACCOUNT_KEY, captureKey, visitSettingsKey } from './field-visit-config.js';
+import { captureKey, visitSettingsKey } from './field-visit-config.js';
+import { getAppAccountId } from './app-account.js';
 import { loadSpaces } from './settings.js';
+import { readTripPin } from './trip-destination.js';
 import { createWorkflowValidator } from './lib/workflow-validator.js';
 
 /** Throws with the status code when Jira answers with an error. */
@@ -37,35 +39,6 @@ async function getSettings(projectId) {
   return (await kvs.get(visitSettingsKey(projectId))) ?? null;
 }
 
-// The app's accountId never changes: looked up once, kept in memory for
-// this instance and in storage for the next.
-let appAccountId = null;
-
-/**
- * The accountId Jira uses for this app when it acts as the app. Start trip
- * and End trip are only genuine when run by this account (from the web
- * trigger).
- */
-async function getAppAccountId() {
-  if (appAccountId) return appAccountId;
-
-  const stored = await kvs.get(APP_ACCOUNT_KEY);
-  if (stored) {
-    appAccountId = stored;
-    return stored;
-  }
-
-  const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/myself`, {
-    headers: { Accept: 'application/json' },
-  });
-  const me = await readJson(response, 'Reading the app account');
-  if (!me.accountId) throw new Error('The app account has no accountId');
-
-  await kvs.set(APP_ACCOUNT_KEY, me.accountId);
-  appAccountId = me.accountId;
-  return appAccountId;
-}
-
 /**
  * Forms on the issue, from the Jira Forms REST API
  * (GET /forms/issue/{key}/form → [{ id, name, submitted, lock, internal, … }]).
@@ -92,6 +65,7 @@ const validate = createWorkflowValidator({
   getCapture,
   getSettings,
   getAppAccountId,
+  getPin: (visit) => readTripPin(visit),
   getForms,
   now: () => Date.now(),
   log,

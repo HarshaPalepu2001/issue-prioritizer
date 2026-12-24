@@ -80,6 +80,8 @@
 .late { color: var(--danger-text); font-weight: 600; }
 .visit-line .avatar { width: 20px; height: 20px; font-size: 9px; }
 .visit-sub { font-size: 13px; line-height: 16px; color: var(--text-subtlest); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pin-note { font-size: 12px; line-height: 16px; color: var(--text-subtlest); }
+.pin-note.warn { color: var(--warning-text); }
 .needs { font-size: 11px; line-height: 16px; font-weight: 700; color: var(--text); background: var(--neutral-pressed); border-radius: 3px; padding: 0 4px; }
 .ask-rovo { display: block; font: inherit; font-size: 12px; line-height: 16px; font-weight: 500; margin: 2px 0 0; padding: 0; border: 0; background: none; color: var(--brand); cursor: pointer; white-space: nowrap; }
 .ask-rovo:hover { text-decoration: underline; text-underline-offset: 3px; }

@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invoke, realtime, router } from '@forge/bridge';
+import { arrivalWords } from './pinWords';
+
+const openMap = ({ latitude, longitude }) => router.open(`https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`);
 
 // Push invalidations contain no coordinates. Each read checks Jira access.
 export default function LiveTrip() {
@@ -33,13 +36,18 @@ export default function LiveTrip() {
     return () => { alive = false; subscription?.unsubscribe(); clearTimeout(renew); clearInterval(clock); document.removeEventListener('visibilitychange', visible); };
   }, []);
   const point = trip?.latest;
+  // After End trip on a visit under the two-map check: where they were, not where they are.
+  const arrival = trip?.arrival;
   const fresh = trip?.phase === 'active' && point && Date.now() - Date.parse(point.recordedAt) <= 60000;
   const status = !trip ? message : trip.phase === 'ended' ? 'Trip ended' : trip.phase === 'interrupted' ? 'Sharing stopped' : fresh ? 'Sharing location' : 'Location update overdue';
   return <div style={{ padding: 12, color: '#172B4D', fontFamily: 'system-ui' }}>
     <strong role="status">{status}</strong>
     {trip && <p>{trip.issueKey} · {trip.phase}</p>}
     {point && <><p>{fresh ? 'Latest' : 'Last recorded'}: {new Date(point.recordedAt).toLocaleString()} · ±{Math.round(point.accuracy)} m</p>
-      <button onClick={() => router.open(`https://www.google.com/maps/search/?api=1&query=${point.latitude},${point.longitude}`)}>View recorded position</button></>}
+      <button onClick={() => openMap(point)}>View recorded position</button></>}
+    {arrival && <><p>Last known arrival: {new Date(arrival.recordedAt).toLocaleString()} · ±{Math.round(arrival.accuracy)} m</p>
+      <p>{arrivalWords(trip)}</p>
+      <button onClick={() => openMap(arrival)}>View arrival position</button></>}
     <button onClick={() => reload.current()}>Refresh</button>
   </div>;
 }

@@ -12,6 +12,7 @@
 //   visit:active:<projectId>:<accountId>  issue keys registered before Start trip
 //   visit:site:<issueKey>              { address, coordinates } Site Coordinates the app wrote
 //   visit:settings:<projectId>         per-space thresholds (admin page, later)
+//   pintrip:<issueId>                  where a trip goes, frozen (src/trip-destination.js)
 //
 // Issue properties (visible to Jira, the Visit panel and Rovo):
 //   fieldtrip.capture.start|end        raw reading of each trip (forensics)
@@ -19,11 +20,14 @@
 
 import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
+import { failureLabel } from './lib/safe-error.js';
 import { kvs } from '@forge/kvs';
+import { randomUUID } from 'node:crypto';
 import { captureKey, visitFieldsToRead, visitSettingsKey, visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
 import {
   appendRefusal,
   createTripCapture,
+  createTripRecovery,
   panelSiteLocked,
   panelSitePrecision,
   siteCoordinateFieldIds,
@@ -31,18 +35,28 @@ import {
   sitePrecision
 } from './lib/trip-capture.js';
 import { assigneeToRestore, assignmentFields, currentAssignment } from './lib/assignment.js';
-import { fieldToRestore, siteLocked } from './lib/address-lock.js';
+import { fieldToRestore, pinIsOpen } from './lib/address-lock.js';
+import { changesOf, fieldText } from './lib/pin-publish.js';
+import { ensurePinFieldLock } from './pin-field-lock.js';
+import { getAppAccountId } from './app-account.js';
 import { proofStamp, stampsProofAt } from './lib/proof-stamp.js';
 import { effectiveSettings } from './lib/workflow-validator.js';
-import { isInServiceArea } from './lib/ola-maps.js';
+import { createRouteLookup } from './lib/road-route.js';
 import { parseCoordinates } from './lib/coordinates.js';
 import { fetchRoadDistance } from './ola-maps.js';
+import { fetchRoadDistance as fetchGeoapifyDistance } from './geoapify-route.js';
 import { ensureOk } from './jira.js';
 import { refreshJob } from './jobs.js';
 import { WAITING } from './geo.js';
+import { pinRolloutIsOn, readPin, withCurrentPin } from './visit-destination.js';
+import { dropTrip, readTripPin, saveTrip } from './trip-destination.js';
+import { noteFacts } from './pin-metrics.js';
+import { viewerPinRights } from './pin-permissions.js';
+import { panelText } from './lib/pin-text.js';
+import { destinationPrecision } from './lib/visit-destination.js';
 
 // Attachments are only needed by Complete visit, not by the trips.
-const tripFields = (visitSpaces) => [...visitFieldsToRead(visitSpaces).filter((id) => id !== 'attachment'), 'created', 'creator'].join(',');
+const tripFields = (visitSpaces) => [...visitFieldsToRead(visitSpaces).filter((id) => id !== 'attachment'), 'creator'].join(',');
 const CAPTURE_TTL = { value: 10, unit: 'MINUTES' };
 const LOCK_TTL = { value: 60, unit: 'SECONDS' };
 
@@ -175,21 +189,12 @@ async function updateRegisteredTrips(projectId, accountId, issueKey, starting) {
 }
 
 /**
- * Road route from the technician to the site. Null when there is no
- * driving route (or either point is outside the route service's area);
- * throws when the route service can't answer, so the phone can retry.
+ * Road route from the technician to the site: Ola Maps in India, Geoapify
+ * elsewhere (lib/road-route.js). Null when there is no driving route; throws
+ * when the route service can't answer, so the phone can retry.
  */
 async function getRoute(from, to) {
-  if (!process.env.OLA_MAPS_API_KEY) throw new Error('OLA_MAPS_API_KEY is not set.');
-  if (!isInServiceArea(from) || !isInServiceArea(to)) return null;
-
-  const road = await fetchRoadDistance(from, to);
-  if (!road) return null;
-  return {
-    ...road,
-    source: 'Ola Maps distance matrix',
-    site: { latitude: to.latitude, longitude: to.longitude }
-  };
+  return createRouteLookup({ ola: fetchRoadDistance, geoapify: fetchGeoapifyDistance })(from, to);
 }
 
 /** Every history entry of an issue (Jira pages them, 100 at a time). */
@@ -312,7 +317,8 @@ export async function lockSite(event, spaces) {
     const which = Object.keys(fields).map((fieldId) => (fieldId === space.addressField ? 'Site Address' : 'Site Coordinates'));
     console.warn('Site changed after Start trip; the value the trip started with was put back', { issueKey, fields: which });
   } catch (error) {
-    console.error(`Keeping the site of ${issueKey} failed:`, error?.message || error, error?.details || '');
+    // Jira's answer can repeat the address or the point it refused.
+    console.error(`Keeping the site of ${issueKey} failed:`, failureLabel(error));
   }
 }
 
@@ -376,8 +382,7 @@ export async function stampProof(event, spaces) {
   }
 }
 
-/** Start/End trip from the technician web app. */
-export const captureTrip = createTripCapture({
+const tripDeps = {
   getIssue: getVisitIssue,
   getSettings: async (projectId) => (await kvs.get(visitSettingsKey(projectId))) ?? null,
   getSitePin: async (issueKey) => (await kvs.get(siteKey(issueKey))) ?? null,
@@ -394,9 +399,23 @@ export const captureTrip = createTripCapture({
   registerStart: (projectId, accountId, issueKey) => updateRegisteredTrips(projectId, accountId, issueKey, true),
   unregisterEnd: (projectId, accountId, issueKey) => updateRegisteredTrips(projectId, accountId, issueKey, false),
   afterTrip: (issueKey, spaces) => refreshJob(issueKey, spaces),
+  refreshPin: (issueKey, spaces) => refreshJob(issueKey, spaces, { isAddressEdit: true }),
+  pinsAreOn: () => pinRolloutIsOn(),
+  getPin: ({ issueId, created, action }) => readTripPin({ issueId, created, withTrip: action === 'end' }),
+  withCurrentPin: (visit, work) => withCurrentPin(visit, work),
+  saveTrip: (trip) => saveTrip(trip),
+  dropTrip: (issueId) => dropTrip(issueId),
+  noteFacts: (issueId, factsOf) => noteFacts(issueId, factsOf),
+  newId: () => randomUUID(),
   now: () => Date.now(),
   log: console
-});
+};
+
+/** Start/End trip from the technician web app. */
+export const captureTrip = createTripCapture(tripDeps);
+
+/** The answer to a Start/End trip whose reply was lost, on a visit under the two-map check. */
+export const recoverTrip = createTripRecovery(tripDeps);
 
 /**
  * How exact a visit's Site Coordinates pin is, for the Field Trip panel on
@@ -404,16 +423,19 @@ export const captureTrip = createTripCapture({
  * 'uncertain', or null (no pin, or not a field visit); locked: the pin is
  * fixed since Start trip. Read as the viewer, so only someone who can see the
  * visit learns it; Jira's 404 for an issue they cannot see is null.
- *
- * Cost: one Jira read (project + the Site Coordinates fields) and one
- * storage read per panel open. Nothing is written.
+ * A visit under the two-map check has the precision of its published pin;
+ * what else stands in the field is unverified, so it has none. Until Start
+ * trip it also comes with `pin`, what the panel shows and offers:
+ *   { revision, runId, text, isWarning, canRetry }
+ * Only an outage needs a permission read for Retry. Edits go through Jira.
  */
 export async function readSitePrecision(issueKey, spaces) {
   const visitSpaces = visitSpacesFrom(spaces);
   const fieldIds = siteCoordinateFieldIds(visitSpaces);
+  const starts = Object.values(visitSpaces).map(space => space.fields.tripStartedAt).filter(Boolean);
   if (fieldIds.length === 0) return { precision: null, locked: false };
   const [response, marker] = await Promise.all([
-    requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}?fields=${['project', 'status', ...fieldIds].join(',')}`, {
+    requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}?fields=${['project', 'issuetype', 'status', 'created', ...fieldIds, ...starts].join(',')}&expand=editmeta`, {
       headers: { Accept: 'application/json' }
     }),
     kvs.get(siteKey(issueKey))
@@ -421,9 +443,30 @@ export async function readSitePrecision(issueKey, spaces) {
   if (response.status === 404) return { precision: null, locked: false };
   await ensureOk(response, `Loading ${issueKey}`);
   const issue = await response.json();
+  const visit = visitSpaceFor(issue.fields.project?.id, visitSpaces);
+  const isVisit = Boolean(visit);
+  // Existing trips may have no issue event after an upgrade. Use only the
+  // project and type Jira returned for this viewer, never client input.
+  if (isVisit && issue.fields.issuetype?.id) await ensurePinFieldLock({ issue }, spaces);
+  const { policy, destination, runId } = isVisit ? await readPin({ issueId: issue.id, created: issue.fields.created }) : { policy: 'legacy' };
+  const locked = panelSiteLocked({ fields: issue.fields, visitSpaces });
+  if (policy === 'legacy') return { precision: panelSitePrecision({ fields: issue.fields, visitSpaces, marker }), locked };
+  const precision = destinationPrecision(destination);
+  if (locked) return { precision, locked };
+
+  const canRetry = destination.state === 'unavailable' && (await viewerPinRights(issue.id)).canDispatch;
   return {
-    precision: panelSitePrecision({ fields: issue.fields, visitSpaces, marker }),
-    locked: panelSiteLocked({ fields: issue.fields, visitSpaces })
+    precision,
+    locked,
+    pin: {
+      revision: destination.revision,
+      runId,
+      ...panelText(destination),
+      ...(visit && issue.editmeta?.fields && !issue.editmeta.fields[visit.fields.siteCoordinates]
+        ? { editorHelp: 'Cannot edit Site Coordinates? Ask a Jira admin to check your edit permission and the visit’s Edit screen.' }
+        : {}),
+      canRetry
+    }
   };
 }
 
@@ -433,7 +476,9 @@ export async function readSitePrecision(issueKey, spaces) {
  * locateTickets and returns them with `siteCoordinates` as now stored and
  * `sitePrecision` (how exact that pin is: 'exact', 'street', 'area',
  * 'uncertain', or null). A failure on one visit is logged and leaves that
- * visit as it was.
+ * visit as it was. A visit under the two-map check is returned as it is, as
+ * is one nobody has told apart yet: its pin is published elsewhere
+ * (src/visit-destination.js).
  *
  * Cost: one storage read per visit ticket (also from Start trip on, to say
  * how exact the locked pin is), a Jira write only when the value changes
@@ -442,16 +487,29 @@ export async function readSitePrecision(issueKey, spaces) {
  */
 export async function syncSiteCoordinates(tickets, spaces) {
   const visitSpaces = visitSpacesFrom(spaces);
+  const isOlder = (ticket) => (ticket.pinPolicy ? ticket.pinPolicy === 'legacy' : !pinRolloutIsOn());
   return Promise.all(
     tickets.map(async (ticket) => {
       const space = visitSpaceFor(ticket.projectId, visitSpaces);
-      if (!space) return ticket;
+      if (!space || !isOlder(ticket)) return ticket;
 
       try {
         const current = ticket.siteCoordinatesText || null;
-        const marker = (await kvs.get(siteKey(ticket.key))) ?? null;
-        // From Start trip on the point the trip measures to stays put (lib/address-lock.js).
-        if (siteLocked(ticket.statusId, space)) return { ...ticket, sitePrecision: sitePrecision({ current, marker }) };
+        let marker = (await kvs.get(siteKey(ticket.key))) ?? null;
+        if (!pinIsOpen(ticket, space)) return { ...ticket, sitePrecision: sitePrecision({ current, marker }) };
+
+        // A successful Jira write can outlive a failed marker save. On a
+        // discrepancy, check the actual editor before inferring a manual pin.
+        if (current && current !== marker?.coordinates) {
+          const [last] = changesOf(await getHistories(ticket.key), space.fields.siteCoordinates);
+          if (last && fieldText(last.to) !== fieldText(current)) return ticket;
+          if (last?.editor === 'app' && last.by === await getAppAccountId()) {
+            marker = { address: marker?.address ?? null, coordinates: current };
+          } else if (last?.editor === 'person') {
+            marker = { address: ticket.address, coordinates: current, byHand: true };
+            await kvs.set(siteKey(ticket.key), marker);
+          }
+        }
 
         const update = siteCoordinatesUpdate({
           address: ticket.address,
@@ -472,7 +530,7 @@ export async function syncSiteCoordinates(tickets, spaces) {
           sitePrecision: sitePrecision({ current: update.value, marker: update.marker })
         };
       } catch (error) {
-        console.error(`Updating Site Coordinates on ${ticket.key} failed:`, error.message, error.details || '');
+        console.error(`Updating Site Coordinates on ${ticket.key} failed:`, failureLabel(error));
         return ticket;
       }
     })

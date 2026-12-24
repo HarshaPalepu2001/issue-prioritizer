@@ -12,7 +12,7 @@ function setup(options = {}) {
   const memory = new Map(), session = { accountId: 'asha', trackingDeviceId: 'browser-device-12345' };
   const server = createMobileTrips({ now: () => time, id: () => 'trip-browser-12345', lock: async () => true, unlock: async () => {},
     read: async () => trip, write: async (_, next) => { trip = structuredClone(next); },
-    issue: async () => ({ projectId: '11920', assigned: true }), capture: async () => ({ status: 200, body: {} }), history: async () => {} });
+    issue: async (_, key) => ({ projectId: '11920', assigned: true, done: Boolean(options.cancelled?.has(key)) }), capture: async () => ({ status: 200, body: {} }), history: async () => {} });
   const clientDeps = {
     request: async (method, path, body) => {
       if (fail) throw new Error('offline');
@@ -115,4 +115,24 @@ test('a tab that does not own the trip never resumes it', async () => {
   const other = createBrowserTripClient({ ...s.deps, acquire });
   const view = await other.status(true);
   assert.equal(view.trip.owned, false); assert.equal(s.state().phase, 'interrupted');
+});
+
+test('Start trip lets go of a trip whose visit was cancelled, and shares only for the new one', async () => {
+  for (const stopped of [false, true]) {
+    const cancelled = new Set(), s = setup({ cancelled }); await s.client.start('SJT-2');
+    if (stopped) { s.offline(true); await s.client.interrupt(); s.offline(false); }
+    cancelled.add('SJT-2');
+    await s.client.start('RST-2');
+    assert.equal(s.state().issueKey, 'RST-2'); assert.equal(s.state().phase, 'active'); assert.equal(s.hasWatch(), true);
+    s.time(NOW + 15000); s.fix(); await s.client.flush(); assert.equal(s.state().phase, 'active');
+  }
+});
+test('Start trip is still refused, and nothing is lost, while the other visit is En Route or Jira is out of reach', async () => {
+  const s = setup(); await s.client.start('SJT-2');
+  await assert.rejects(s.client.start('RST-2'), /End or release the current trip first/);
+  assert.equal(s.hasWatch(), true); assert.equal((await s.client.status(false)).trip.issueKey, 'SJT-2');
+  s.offline(true); await s.client.interrupt();
+  await assert.rejects(s.client.start('RST-2'), /offline/);
+  assert.equal((await s.client.status(false)).trip.issueKey, 'SJT-2');
+  s.offline(false); await s.client.flush(); assert.equal(s.state().phase, 'interrupted');
 });

@@ -116,3 +116,30 @@ test('a sign-out token failure keeps the session available for retry', async () 
   assert.equal((await api.handleApi({ name: 'signOut' }, {})).statusCode, 503);
   assert.equal(deleted, false);
 });
+test('Navigate needs a session, and passes on what the check said without storing it anywhere', async () => {
+  const asked = [];
+  const answer = { status: 200, body: { revision: '1-1', kind: 'address', value: 'Sample Residency' } };
+  const api = app({ readNavigation: async (input) => { asked.push(input); return answer; } });
+  const reply = await api.handleApi({ name: 'jobNavigation', issueKey: 'FV-1' }, { headers: {} });
+  assert.deepEqual([reply.statusCode, JSON.parse(reply.body), reply.headers['Cache-Control']], [200, answer.body, ['no-store']]);
+  assert.deepEqual(asked, [{ session, issueKey: 'FV-1', spaces: SITE.spaces }]);
+
+  const signedOut = app({ getSession: async () => null, readNavigation: async () => { throw new Error('must not be asked'); } });
+  assert.equal((await signedOut.handleApi({ name: 'jobNavigation', issueKey: 'FV-1' }, { headers: {} })).statusCode, 401);
+
+  const refused = app({ readNavigation: async () => ({ status: 409, body: { error: 'Tap again.', code: 'PIN_CHANGED' } }) });
+  const no = await refused.handleApi({ name: 'jobNavigation', issueKey: 'FV-1' }, { headers: {} });
+  assert.deepEqual([no.statusCode, JSON.parse(no.body)], [409, { error: 'Tap again.', code: 'PIN_CHANGED' }]);
+});
+test('a failed Navigate check logs neither an address nor a coordinate', async () => {
+  const lines = [];
+  const api = app({
+    console: { error: (...args) => lines.push(args.join(' ')), warn() {}, log() {} },
+    readNavigation: async () => { throw Object.assign(new Error('no route to Sample Residency 12.5, 77.5'), { status: 429, details: 'Sample Residency' }); }
+  });
+  const reply = await api.handleApi({ name: 'jobNavigation', issueKey: 'FV-1' }, { headers: {} });
+  assert.equal(reply.statusCode, 429);
+  assert.equal(JSON.parse(reply.body).code, 'RATE_LIMITED');
+  assert.ok(lines.length > 0);
+  assert.doesNotMatch(lines.join('\n') + reply.body, /Sample|12\.5|77\.5/);
+});

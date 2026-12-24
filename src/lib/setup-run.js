@@ -37,6 +37,7 @@ import {
   TEMPLATE_STATUSES,
   templateFor
 } from './fv-template.js';
+import { reportFieldsFromRun } from './settings-check.js';
 import { checkFinish, checkReadiness } from './setup-readiness.js';
 
 export const SETUP_STEPS = ['check', 'project', 'fields', 'statuses', 'screens', 'workflow', 'form', 'requestType', 'portalForm', 'people', 'settings', 'ready', 'finish'];
@@ -968,6 +969,7 @@ export function entryFromRun(run) {
         end: { fromStatus: status('enRoute'), transitionId: '31', toStatus: status('inProgress') }
       },
       fields: Object.fromEntries(visitFields.map((key) => [key, field(key)])),
+      reportFields: reportFieldsFromRun(run),
       reachedOption: { id: ids.fields.feedbackCallOutcome?.options?.Reached, value: 'Reached' },
       auditFlagOptions: { lowEndAccuracy: 'Low GPS accuracy at End trip' },
       checklistForm: tpl.CHECKLIST_FORM.name,

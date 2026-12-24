@@ -55,6 +55,13 @@ function uncertainWrite(error) {
   return error;
 }
 
+/**
+ * Forge asking the person to allow access, thrown by asUser() before anything
+ * is sent. Its caller must let it through as it is. Known by name, so nothing
+ * here imports Forge: @forge/api names it NEEDS_AUTHENTICATION_ERR.
+ */
+export const asksForAccess = (error) => error?.name === 'NEEDS_AUTHENTICATION_ERR' || error?.name === 'NeedsAuthenticationError';
+
 // Race even transports which ignore AbortSignal, and still signal cooperative
 // transports so an expired request does not occupy their socket indefinitely.
 async function bounded(work, controller, callerSignal, deadline, now, uncertain) {
@@ -69,7 +76,7 @@ async function bounded(work, controller, callerSignal, deadline, now, uncertain)
   });
   try { return await Promise.race([Promise.resolve().then(work), limit]); }
   catch (error) {
-    if (error?.name === 'NeedsAuthenticationError') throw error;
+    if (asksForAccess(error)) throw error;
     throw uncertain ? uncertainWrite(error) : error;
   }
   finally { clearTimeout(timer); callerSignal?.removeEventListener('abort', onAbort); }

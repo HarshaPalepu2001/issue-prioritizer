@@ -22,9 +22,26 @@ export const REQUIRED_VISIT_FIELDS = [
   'customerRating', 'visitCompletedAt', 'proofSubmittedAt', 'customerFeedback', 'auditFlags', 'auditNotes'
 ];
 
+/**
+ * Fields only the audit trail reads (src/rovo-actions.js), kept in
+ * `visit.reportFields`, apart from `visit.fields`: Start trip, End trip and
+ * the workflow check read every id in that one. Optional, since settings
+ * saved before 24 Dec 2026 have none (src/settings.js loadReportFields).
+ */
+export const REPORT_FIELDS = ['workSummary', 'customerSignOffName', 'customerSignedOff', 'revisitRequired', 'feedbackCallDate', 'feedbackLoggedBy'];
+
+/** App storage: each Set up run's record is under this prefix (src/setup.js). */
+export const SETUP_RUN_PREFIX = 'setup:run:';
+
 const STAGES = ['start', 'end', 'complete', 'close'];
 const FIELD_ID = /^customfield_\d+$/;
 const ID = /^\d+$/;
+
+/** The report fields' ids a Set up run made: { [key]: id }, only those it has. */
+export function reportFieldsFromRun(run) {
+  const made = run?.ids?.fields || {};
+  return Object.fromEntries(REPORT_FIELDS.map((key) => [key, made[key]?.id]).filter(([, id]) => FIELD_ID.test(id || '')));
+}
 
 function validTimeZone(timeZone) {
   if (typeof timeZone !== 'string' || !timeZone) return false;
@@ -58,6 +75,12 @@ function checkVisit(visit, where, errors) {
   }
   for (const key of REQUIRED_VISIT_FIELDS) {
     if (!FIELD_ID.test(visit.fields?.[key] || '')) errors.push(`${where}: visit field ${key} is missing`);
+  }
+  if (Array.isArray(visit.reportFields)) errors.push(`${where}: reportFields must be an object of field ids`);
+  else {
+    for (const [key, id] of Object.entries(visit.reportFields || {})) {
+      if (!FIELD_ID.test(id || '')) errors.push(`${where}: report field ${key} is not a custom field id`);
+    }
   }
   for (const list of ['jobDoneStatuses', 'assignableStatuses']) {
     if (!Array.isArray(visit[list]) || !visit[list].length || !visit[list].every((id) => ID.test(String(id)))) {

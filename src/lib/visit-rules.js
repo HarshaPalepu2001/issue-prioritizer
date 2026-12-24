@@ -6,8 +6,12 @@
 //
 // Each stage function takes a "visit" snapshot and returns a list of
 // failures; an empty list means the transition may go ahead.
-//   visit    { issueKey, executorId, appAccountId, now, fields, capture,
-//              forms, settings, space }  (built by lib/workflow-validator.js)
+//   visit    { issueId, issueKey, executorId, appAccountId, now, fields,
+//              capture, forms, settings, space, pin }
+//              (built by lib/workflow-validator.js). `pin`, only for a visit
+//              under the two-map check: { destination, trip }, its pin now
+//              and the trip as frozen at Start trip (src/trip-destination.js
+//              readTripPin). Without it the older rules apply
 //   failure  { check, message }
 //            check    short code for logs, the Visit panel and audit flags
 //            message  one sentence for the technician's phone
@@ -16,8 +20,13 @@
 // Cost: O(1) per stage, except Complete visit, which is O(attachments).
 // No Forge imports, so every rule is unit tested with plain Node.
 
+import { PIN_ARRIVAL_RADIUS_M } from '../field-visit-config.js';
+import { extractAddressText } from './address.js';
 import { haversineKm, isValidCoordinate } from './distance.js';
 import { formatCoordinates, parseCoordinates } from './coordinates.js';
+import { holdsPoint } from './pin-publish.js';
+import { isSameDestination, isTripOf, tripDestination } from './trip-snapshot.js';
+import { destinationText, navigationTarget } from './visit-destination.js';
 
 // A capture time this far in the future is still accepted (clock skew
 // between Forge instances); anything later is not trusted.
@@ -120,6 +129,45 @@ export function hasAuditFlag(value, option) {
 }
 
 // ---------------------------------------------------------------------------
+// Shared: where the trip goes, on a visit under the two-map check
+// ---------------------------------------------------------------------------
+
+const NO_SITE = 'Customer location is not set; ask the dispatcher.';
+export const PIN_CHANGED = { check: 'pin-changed', message: 'The customer address or pin has just changed. Refresh your jobs, then tap Start trip again.' };
+
+/** Start trip: the pin is published, Jira still holds it, and this very tap froze it. */
+function checkPinAtStart({ issueId, fields, capture, space, pin: { destination, trip } }) {
+  if (!navigationTarget(destination)) {
+    const isExplained = destination && !destination.point;
+    return [{ check: 'pin-not-ready', message: isExplained ? destinationText(destination) : NO_SITE }];
+  }
+  if (extractAddressText(fields[space.addressField]) !== destination.address || !holdsPoint(fields[space.fields.siteCoordinates], destination.point)) {
+    return [PIN_CHANGED];
+  }
+  const startedAt = timeOf(fields[space.fields.tripStartedAt]);
+  const isThisTap = isTripOf(trip, { issueId, accountId: capture.accountId, startedAt }) && trip.startedAt === capture.capturedAt;
+  if (!isThisTap || !isSameDestination(trip.destination, destination)) {
+    return [{ check: 'no-trip-record', message: 'Field Trip has no record of this Start trip; tap Start trip again.' }];
+  }
+  return [];
+}
+
+/** End trip: this trip's frozen record is there and says what the capture says. Nothing is guessed without it. */
+function checkPinAtEnd({ issueId, fields, capture, space, pin: { trip } }) {
+  const startedAt = timeOf(fields[space.fields.tripStartedAt]);
+  if (!isTripOf(trip, { issueId, startedAt }) || !navigationTarget(tripDestination(trip))) {
+    return [{ check: 'no-trip-record', message: 'Field Trip has no record of where this trip was going, so it cannot end it. Ask dispatch to cancel this visit and book it again.' }];
+  }
+  if (trip.accountId !== capture.accountId) {
+    return [{ check: 'other-technician', message: 'Another technician started this trip, so only they can end it. Ask dispatch.' }];
+  }
+  if (capture.siteExact !== (trip.destination.state === 'exact')) {
+    return [{ check: 'pin-mismatch', message: 'This End trip does not match the pin the trip started with; tap End trip again.' }];
+  }
+  return [];
+}
+
+// ---------------------------------------------------------------------------
 // Stage rules
 // ---------------------------------------------------------------------------
 
@@ -128,10 +176,13 @@ export function checkStartTrip(visit) {
   const captureFailures = checkCapture(visit, 'start');
   if (captureFailures.length) return captureFailures;
 
-  const { capture, fields, settings, space } = visit;
-  const site = parseCoordinates(fields[space.fields.siteCoordinates]);
+  const { capture, fields, settings, space, pin } = visit;
+  const pinFailures = pin ? checkPinAtStart(visit) : [];
+  if (pinFailures.length) return pinFailures;
+
+  const site = pin ? pin.destination.point : parseCoordinates(fields[space.fields.siteCoordinates]);
   if (!site) {
-    return [{ check: 'no-site', message: 'Customer location is not set; ask the dispatcher.' }];
+    return [{ check: 'no-site', message: NO_SITE }];
   }
 
   const failures = [];
@@ -177,15 +228,21 @@ export function checkStartTrip(visit) {
   return failures;
 }
 
-/** End trip: within the arrival radius of the customer. */
+/**
+ * End trip: within the arrival radius of the customer. On a visit under the
+ * two-map check that is 50 m from the frozen pin, and only when it is exact.
+ */
 export function checkEndTrip(visit) {
   const captureFailures = checkCapture(visit, 'end');
   if (captureFailures.length) return captureFailures;
 
-  const { capture, fields, settings, space } = visit;
-  const site = parseCoordinates(fields[space.fields.siteCoordinates]);
+  const { capture, fields, settings, space, pin } = visit;
+  const pinFailures = pin ? checkPinAtEnd(visit) : [];
+  if (pinFailures.length) return pinFailures;
+
+  const site = pin ? pin.trip.destination.point : parseCoordinates(fields[space.fields.siteCoordinates]);
   if (!site) {
-    return [{ check: 'no-site', message: 'Customer location is not set; ask the dispatcher.' }];
+    return [{ check: 'no-site', message: NO_SITE }];
   }
 
   const failures = [];
@@ -212,9 +269,15 @@ export function checkEndTrip(visit) {
   // when the pin was exact at End trip (capture.siteExact, set by the app;
   // a capture without it is checked): a technician must be able to end the
   // trip at the real door when the pin is only approximate (Harsha, 21 Dec).
-  // Arrival Distance still records how far apart they were.
+  // Arrival Distance still records how far apart they were. Unrounded.
   const away = metresBetween(capture, site);
-  if (capture.siteExact !== false && away > settings.arrivalRadiusM) {
+  if (pin && pin.trip.destination.state === 'exact' && away > PIN_ARRIVAL_RADIUS_M) {
+    failures.push({
+      check: 'too-far',
+      message: `You are ${Math.ceil(away)} m from the customer pin and must be within ${PIN_ARRIVAL_RADIUS_M} m to end the trip; Google Maps may lead to a different point than the pin.`,
+    });
+  }
+  if (!pin && capture.siteExact !== false && away > settings.arrivalRadiusM) {
     failures.push({
       check: 'too-far',
       message: `You must be within ${settings.arrivalRadiusM} m of the customer address to end the trip. You are ${Math.ceil(away)} m away.`,

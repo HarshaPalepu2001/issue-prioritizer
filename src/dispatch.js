@@ -32,11 +32,12 @@
 
 import api, { NeedsAuthenticationError, route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
-import { MAX_TICKETS, OLA_MAPS_SETTINGS } from './config.js';
+import { DISPATCH_PERMISSIONS, MAX_TICKETS, OLA_MAPS_SETTINGS } from './config.js';
 import { ensureOk } from './jira.js';
 import { readCachedJobs } from './jobs.js';
 import { readRegisteredTrips } from './visit-jira.js';
 import { locateTickets } from './geo.js';
+import { withDestinations } from './visit-destination.js';
 import { fetchPairs } from './ola-maps.js';
 import { learnTraffic } from './traffic.js';
 import { getDuty, listTechnicianLocations } from './sessions.js';
@@ -99,12 +100,12 @@ async function postAsUser(path, body, action) {
 async function viewerCanDispatch(space) {
   const response = await requestJiraWithDeadline(
     api.asUser(),
-    route`/rest/api/3/mypermissions?projectId=${space.id}&permissions=BROWSE_PROJECTS,ASSIGN_ISSUES`,
+    route`/rest/api/3/mypermissions?projectId=${space.id}&permissions=${DISPATCH_PERMISSIONS.join(',')}`,
     { headers: { Accept: 'application/json' } }
   );
   if (!response.ok) return false;
   const { permissions = {} } = await response.json();
-  return permissions.BROWSE_PROJECTS?.havePermission === true && permissions.ASSIGN_ISSUES?.havePermission === true;
+  return DISPATCH_PERMISSIONS.every((name) => permissions[name]?.havePermission === true);
 }
 
 /**
@@ -349,6 +350,20 @@ export async function loadVisitDispatch(issueKey, site) {
 }
 
 /**
+ * The visits with the point each is measured to (lib/dispatch-grid.js
+ * visitPoint). A visit under the two-map check has it, or none yet, from its
+ * own record; what Jira's Site Coordinates say counts only for the others,
+ * and those without any use the geocode of their address (cached, plus a few
+ * new ones per load, as on the queue page).
+ */
+async function placeVisits(visits, spaces) {
+  const rows = await withDestinations(visits, spaces);
+  const unplaced = rows.filter((ticket) => !ticket.siteCoordinates);
+  const placed = new Map((await locateTickets(unplaced, undefined, { spaces })).map((ticket) => [ticket.key, ticket]));
+  return rows.map((ticket) => placed.get(ticket.key) || ticket);
+}
+
+/**
  * The reads the manager page and a Rovo run share, for one space, as the
  * viewer: waiting and committed visits (placed on the map), the people the
  * viewer may assign, and the technicians on duty with fresh positions and
@@ -382,13 +397,9 @@ async function readSpace(space, { visitKey = null } = {}, site) {
   // Each technician's open visits, counted only from a complete read.
   const openVisits = openVisitCounts(committedRead.tickets, statuses, committedRead.complete);
 
-  // Rows without Site Coordinates use the geocode of their address (cached,
-  // plus a few new ones per load, as on the queue page).
-  const unplaced = [...waiting, ...assigned].filter((ticket) => !ticket.siteCoordinates);
-  const placed = new Map((await locateTickets(unplaced)).map((ticket) => [ticket.key, ticket]));
-  const withPlace = (ticket) => placed.get(ticket.key) || ticket;
-  const waitingRows = waiting.map(withPlace);
-  const assignedRows = assigned.map(withPlace);
+  const rows = await placeVisits([...waiting, ...assigned], site.spaces);
+  const waitingRows = rows.slice(0, waiting.length);
+  const assignedRows = rows.slice(waiting.length);
 
   // Technicians the app knows who may be assigned here; the plan uses those
   // on duty (a position is only there while they are on duty,

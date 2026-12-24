@@ -92,7 +92,9 @@ test('project search pages: every page is read; a bad answer cannot loop', () =>
   assert.equal(nextPageStart(null, 0), null);
 });
 
-test('doorChoices: each site with its links; sites without one left out', () => {
+// One card per site (Harsha, 21 Dec: "it should be per site"), so a site with
+// two installations (development and production) is not shown twice.
+test('doorChoices: one card per site; sites without a link left out', () => {
   const resources = [site('11111111-aaaa', 'kb5k'), site('22222222-bbbb', 'mgtechdemo'), site('33333333-cccc', 'none')];
   const links = new Map([
     ['11111111-aaaa', [{ link: PROD, spaces: ['Field Visits'] }]],
@@ -100,10 +102,26 @@ test('doorChoices: each site with its links; sites without one left out', () => 
   ]);
   assert.deepEqual(doorChoices(resources, links), [
     { site: 'kb5k', siteUrl: 'https://kb5k.atlassian.net', link: PROD, spaces: ['Field Visits'] },
-    { site: 'mgtechdemo', siteUrl: 'https://mgtechdemo.atlassian.net', link: DEV, spaces: ['Field Visits', 'Customer Visit'] },
-    { site: 'mgtechdemo', siteUrl: 'https://mgtechdemo.atlassian.net', link: PROD, spaces: ['X'] }
+    { site: 'mgtechdemo', siteUrl: 'https://mgtechdemo.atlassian.net', link: DEV, spaces: ['Field Visits', 'Customer Visit'] }
   ]);
   assert.deepEqual(doorChoices([], links), []);
+});
+
+test('doorChoices: a site with several links goes to the door\'s own link, naming only the spaces it opens', () => {
+  const links = new Map([['22222222-bbbb', [{ link: DEV, spaces: ['Technician Trips', 'Technician Customer', 'More'] }, { link: PROD, spaces: ['Field Visits'] }]]]);
+  assert.deepEqual(doorChoices([site('22222222-bbbb', 'mgtechdemo')], links, PROD), [
+    { site: 'mgtechdemo', siteUrl: 'https://mgtechdemo.atlassian.net', link: PROD, spaces: ['Field Visits'] }
+  ]);
+});
+
+test('doorChoices: without the door\'s own link, the link with the most spaces; a tie goes the same way every time', () => {
+  const A = `https://${APP}.hello.atlassian.net/x1/AAAAAAAAAAAA`;
+  const B = `https://${APP}.hello.atlassian.net/x1/BBBBBBBBBBBB`;
+  const one = site('22222222-bbbb', 'mgtechdemo');
+  const pick = (entries, own) => doorChoices([one], new Map([['22222222-bbbb', entries]]), own)[0].link;
+  assert.equal(pick([{ link: A, spaces: ['x'] }, { link: B, spaces: ['y', 'z'] }], PROD), B, 'the door\'s link is not on this site');
+  assert.equal(pick([{ link: B, spaces: ['y'] }, { link: A, spaces: ['x'] }]), A);
+  assert.equal(pick([{ link: A, spaces: ['x'] }, { link: B, spaces: ['y'] }]), A, 'order of the answer does not matter');
 });
 
 test('encodeChoices: short keys in base64url, at most 5 space names each', () => {

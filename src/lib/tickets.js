@@ -92,6 +92,11 @@ export function isOpenJob(ticket, spaces) {
   return Boolean(ticket?.assignee?.accountId) && isOpenTicket(ticket, spaces);
 }
 
+/** True when a ticket is in a space set up for field visits (a plain job is not). */
+export function isFieldVisit(ticket, spaces) {
+  return Boolean(spaceById(ticket?.projectId, spaces)?.visit);
+}
+
 /**
  * True when a field visit's site is kept located (Site Coordinates from its
  * address): a ticket of a space with field visits, with an address, and not
@@ -99,7 +104,7 @@ export function isOpenJob(ticket, spaces) {
  * the site is located from creation on, before anyone is assigned.
  */
 export function isOpenVisit(ticket, spaces) {
-  return Boolean(spaceById(ticket?.projectId, spaces)?.visit) && isOpenTicket(ticket, spaces);
+  return isFieldVisit(ticket, spaces) && isOpenTicket(ticket, spaces);
 }
 
 /** With an address, not done, and not at a status where its space's jobs are over. */
@@ -145,10 +150,14 @@ export function toTicket(issue, spaces, descriptionMaxChars) {
   const visitFields = space.visit?.fields;
 
   return {
-    id: issue.id,
+    // As text: the visit's records are stored under it, and it outlives a
+    // move or a project key change (the issue key does not).
+    id: issue.id == null ? null : String(issue.id),
     key: issue.key,
     projectId: space.id,
     space: space.key,
+    // The space's country (Set up): the address lookup tries it first.
+    country: space.country ?? null,
     summary: fields.summary || 'No summary',
     description: adfToText(fields.description, descriptionMaxChars),
     address: extractAddressText(fields[space.addressField]),
@@ -165,6 +174,7 @@ export function toTicket(issue, spaces, descriptionMaxChars) {
       : null,
     customer: toCustomer(fields.reporter),
     slas: space.slaFields.map((sla) => summarizeSla(fields[sla.id], sla.name)).filter(Boolean),
+    // Never changes in Jira: decides which rules a visit is under.
     created: fields.created || null,
     dueDate: fields.duedate || null,
     // Field visit spaces only: the site point the 50 m rule measures to

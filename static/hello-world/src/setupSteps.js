@@ -105,7 +105,7 @@ export function canStartOver(run) {
 /** What the start screen offers for the site's latest run. */
 export function startActions(run) {
   if (run && !isFinished(run)) return { primary: 'resume', label: 'Continue setup', summary: false, startOver: canStartOver(run) };
-  if (run) return { primary: 'start', label: 'Set up another space', summary: true, startOver: false };
+  if (run) return { primary: 'start', label: 'Set up new space', summary: true, startOver: false };
   return { primary: 'start', label: 'Set up', summary: false, startOver: false };
 }
 

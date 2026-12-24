@@ -17,6 +17,7 @@
 import React, { useEffect, useState } from 'react';
 import { invoke, router } from '@forge/bridge';
 import QrCode from './QrCode';
+import { nearestWords, pinWords, positionWords } from './pinWords';
 import './App.css';
 
 const REFRESH_EVERY_MS = 60000;
@@ -50,8 +51,8 @@ function durationText(ms) {
 }
 
 /**
- * Open a point on Google Maps in a new tab: the same map, and for customers
- * the same pin, that the technician's Navigate button goes to.
+ * Look at a point on Google Maps, in a new tab. Not directions: on a visit
+ * under the two-map check Navigate goes to the address on the request.
  */
 function openMap(latitude, longitude) {
   router.open(`https://www.google.com/maps/search/?api=1&query=${latitude},${longitude}`);
@@ -60,18 +61,6 @@ function openMap(latitude, longitude) {
 function openIssue(key) {
   router.open(`/browse/${key}`);
 }
-
-// How close a customer's pin is to the door (see src/lib/geocoding.js).
-// Worded as in the technician app (src/technician-page.js PRECISION_TEXT).
-export const PRECISION_TEXT = {
-  exact: 'exact address',
-  street: 'street only, not the building',
-  area: 'area only, not the building',
-  uncertain: 'approximate, the maps could not confirm it'
-};
-
-// How to get an exact pin, shown under any location that is not exact.
-export const EXACT_PIN_HINT = 'For an exact pin, add the building or house number to Site Address, or type the exact "lat, lng" in Site Coordinates.';
 
 /** Distance and drive time, worded exactly as in the technician app. */
 function travelText(travel) {
@@ -218,7 +207,7 @@ function TechnicianDays({ technicians }) {
   return (
     <ul className="days">
       {technicians.map((technician) => {
-        const hasPosition = Number.isFinite(technician.latitude) && Number.isFinite(technician.longitude);
+        const position = positionWords(technician, timeText);
         const done = (technician.doneToday || []).length;
         const total = done + Math.max(technician.openJobs || 0, technician.currentJob ? 1 : 0);
 
@@ -245,14 +234,12 @@ function TechnicianDays({ technicians }) {
             </div>
             <div className="doing"><Doing technician={technician} /></div>
             <div className="where">
-              {hasPosition ? (
-                <button type="button" className="btn" onClick={() => openMap(technician.latitude, technician.longitude)}>
-                  View on map{technician.accuracy != null ? ` · ±${Math.round(technician.accuracy)} m` : ''}
-                </button>
+              {position ? (
+                <button type="button" className="btn" onClick={() => openMap(position.latitude, position.longitude)}>{position.button}</button>
               ) : (
                 <span className="subtlest">{technician.onDuty ? 'No position yet' : 'Hidden off duty'}</span>
               )}
-              <div className="subtlest small">Seen {timeAgo(technician.receivedAt)}</div>
+              <div className="subtlest small">{position?.note || `Seen ${timeAgo(technician.receivedAt)}`}</div>
             </div>
           </li>
         );
@@ -312,8 +299,8 @@ function Requests({ tickets }) {
             <tbody>
               {shown.map((ticket) => {
                 const sla = ticket.isResolved ? null : slaSummary(ticket.slas);
-                const located = ticket.latitude != null && ticket.longitude != null;
-                const approximate = located && ticket.locationPrecision && ticket.locationPrecision !== 'exact';
+                const pin = pinWords(ticket);
+                const pinTone = pin.isWarning ? 'warn-text' : 'subtlest';
 
                 return (
                   <tr key={ticket.id}>
@@ -327,18 +314,18 @@ function Requests({ tickets }) {
                     </td>
                     <td className="address">
                       <div>{ticket.address || 'Address unavailable'}</div>
-                      {located ? (
+                      {pin.hasPin ? (
                         <div className="small">
                           <button type="button" className="link" onClick={() => openMap(ticket.latitude, ticket.longitude)}>View pin</button>
-                          <span className={approximate ? 'warn-text' : 'subtlest'}>
-                            {' '}· {PRECISION_TEXT[ticket.locationPrecision] || PRECISION_TEXT.area}
+                          <span className={pinTone}>
+                            {' '}· {pin.text}
                           </span>
-                          {approximate ? <div className="subtlest">{EXACT_PIN_HINT}</div> : null}
+                          {pin.hint ? <div className="subtlest">{pin.hint}</div> : null}
                         </div>
                       ) : (
-                        <div className="small warn-text">
-                          {ticket.locationStatus}
-                          {ticket.address && ticket.locationStatus !== 'Waiting for geocoding' ? <div className="subtlest">{EXACT_PIN_HINT}</div> : null}
+                        <div className={`small ${pinTone}`}>
+                          {pin.text}
+                          {pin.hint ? <div className="subtlest">{pin.hint}</div> : null}
                         </div>
                       )}
                     </td>
@@ -356,7 +343,7 @@ function Requests({ tickets }) {
                         <>
                           <span className="person"><Avatar name={ticket.nearestTechnician.displayName} />{ticket.nearestTechnician.displayName}</span>
                           <div className="subtlest small num">
-                            {travelText(ticket.nearestTechnician)} · seen {timeAgo(ticket.nearestTechnician.receivedAt)}
+                            {travelText(ticket.nearestTechnician)} · seen {timeAgo(ticket.nearestTechnician.receivedAt)}{nearestWords(ticket.nearestTechnician)}
                           </div>
                         </>
                       ) : (
@@ -462,10 +449,15 @@ function App() {
         if (!geoResult?.success) {
           setGeoMessage(geoResult?.message || 'Address conversion could not be completed.');
         } else {
-          const converted = (geoResult.results || []).filter((item) => item.success).length;
+          const results = geoResult.results || [];
+          const converted = results.filter((item) => item.success).length;
+          // The map did not answer: that says nothing about the address.
+          const unanswered = results.filter((item) => item.retryable).length;
           setGeoMessage(
             `Checked ${geoResult.processed} address(es): ${converted} pinned, ` +
-              `${geoResult.processed - converted} not found. ${geoResult.remaining} left for the next check.`
+              `${geoResult.processed - converted - unanswered} not found. ` +
+              (unanswered ? `${unanswered} got no answer from the map and will be tried again. ` : '') +
+              `${geoResult.remaining} left for the next check.`
           );
 
           const refreshed = await invoke('getProjectTickets');

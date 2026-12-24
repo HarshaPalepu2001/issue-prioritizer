@@ -5,14 +5,15 @@
 // Storage key: `geo:<issueKey>` →
 //   { address, status: 'geocoded' | 'uncertain' | 'no_match', geocoderVersion,
 //     updatedAt, and for 'geocoded': source, latitude, longitude,
-//     formattedAddress, postcode, confidence, precision; for 'uncertain': pinCode,
-//     guessAddress, guessPostcode }
+//     formattedAddress, postcode, countryCode, confidence, precision; for
+//     'uncertain': postcode, reason, guessAddress, guessPostcode }
 //
-// Each address is checked against its PIN code (lib/geocoding.js). Geoapify
-// is asked first; Ola Maps too unless Geoapify found the exact building in
-// the right PIN code. The most precise match in the PIN code wins. A match
-// only in another PIN code is saved as 'uncertain' and its coordinates are
-// not used.
+// Each address is checked against its postcode (lib/geocoding.js). Geoapify
+// searches the whole world, the space's country first; Ola Maps (India only)
+// is asked too for an India space or a match in India. The most precise
+// match in the postcode wins; a Geoapify building is exact only at
+// confidence 0.9 or more. An address with no postcode, or a match not in
+// its postcode, is saved as 'uncertain' and its coordinates are not used.
 //
 // The saved point is the customer's location everywhere: distances on the
 // queue page and in the technician app, the dispatcher's map link and the
@@ -20,21 +21,31 @@
 // The saved `address` is compared with the ticket's current address, so an
 // edited address is geocoded again automatically.
 //
+// Field visits under the two-map check (src/visit-destination.js) never get
+// here: they have their pin, or none yet, from there, and `geo:` is neither
+// read nor written for them.
+//
 // Typical use:
-//   const located = await attachLocations(tickets);    // read cache
+//   const located = await attachLocations(tickets, { spaces }); // read cache
 //   const { tickets: updated } = await geocodePending(located); // fill gaps
 
 import api from '@forge/api';
 import { kvs } from '@forge/kvs';
 import { requestWithDeadline } from './lib/request.js';
-import { GEOCODING_BATCH_SIZE, GEOCODING_COUNTRY } from './config.js';
+import { failureLabel } from './lib/safe-error.js';
+import { GEOCODING_BATCH_SIZE } from './config.js';
 import { geocodeWithOla } from './ola-maps.js';
+import { withDestinations } from './visit-destination.js';
 import {
+  addressPostcode,
+  buildGeoapifySearchUrl,
   checkHouseNumber,
   checkLandmark,
   chooseLocation,
-  extractPinCode,
-  parseGeoapifyResult
+  GEOAPIFY_REQUEST_POLICY,
+  locationStatusText,
+  parseGeoapifyResponse,
+  shouldAskOla
 } from './lib/geocoding.js';
 
 export const WAITING = 'Waiting for geocoding';
@@ -53,55 +64,72 @@ export const WAITING = 'Waiting for geocoding';
 // approximate Site Coordinates pin (Harsha, 21 Dec). A match only in another
 // PIN code keeps no point. 9: a match nothing checks against a PIN code
 // (none on the address or on the match) is precision 'uncertain', an
-// approximate pin, never exact (Harsha, 21 Dec).
-const GEOCODER_VERSION = 9;
+// approximate pin, never exact (Harsha, 21 Dec). 10: any country — the
+// whole world is searched, the space's country first; postcodes of any
+// country are checked; a match with no postcode to check counts only in the
+// space's country; Ola only for an India space or a match in India (GW-2,
+// Harsha, 22 Dec). 11: exact only for a Geoapify building at confidence 0.9
+// or more; no pin without a postcode on both sides (Harsha, 22 Dec, after
+// the live check).
+const GEOCODER_VERSION = 11;
 
-/** Ask Geoapify for an address. Returns its best match (parseGeoapifyResult) or null. */
-async function geocodeWithGeoapify(address) {
+/**
+ * An error the queue page and the log may show: our words only. `retryable`:
+ * the address and the set-up are fine, so the next run may succeed.
+ */
+const lookupError = (message, retryable, extra = {}) => Object.assign(new Error(message), { isLookupError: true, retryable }, extra);
+
+/**
+ * Ask Geoapify for an address, the space's `country` first.
+ * Returns parseGeoapifyResponse: { match, parsedPostcode }. Its errors never
+ * hold Geoapify's answer or the URL (it carries the key and the address).
+ */
+async function geocodeWithGeoapify(address, country) {
   // The key is a Forge environment variable:
   //   forge variables set --encrypt GEOAPIFY_API_KEY <key>
   const apiKey = process.env.GEOAPIFY_API_KEY;
 
   if (!apiKey) {
-    throw new Error('GEOAPIFY_API_KEY is missing. Check your Forge environment variables.');
+    throw lookupError('GEOAPIFY_API_KEY is missing. Check your Forge environment variables.', false);
   }
 
-  const url = new URL('https://api.geoapify.com/v1/geocode/search');
-  url.searchParams.set('text', address);
-  url.searchParams.set('format', 'json');
-  url.searchParams.set('limit', '1');
-  url.searchParams.set('lang', 'en');
-  if (GEOCODING_COUNTRY) {
-    url.searchParams.set('filter', `countrycode:${GEOCODING_COUNTRY}`);
+  const url = buildGeoapifySearchUrl({ address, country, apiKey });
+  let response, data;
+  try {
+    response = await requestWithDeadline(api.fetch.bind(api), url, {}, GEOAPIFY_REQUEST_POLICY);
+    data = response.ok ? await response.json() : null;
+  } catch (error) {
+    const code = ['RATE_LIMITED', 'UPSTREAM_TIMEOUT'].includes(error?.code) ? error.code : undefined;
+    throw lookupError(code === 'UPSTREAM_TIMEOUT' ? 'Geoapify did not answer in time.' : 'Geoapify could not be reached.', true, { code });
   }
-  url.searchParams.set('apiKey', apiKey);
-
-  const response = await requestWithDeadline(api.fetch.bind(api), url.toString());
 
   if (!response.ok) {
-    throw new Error(`Geoapify returned ${response.status}: ${await response.text()}`);
+    throw lookupError(`Geoapify returned ${response.status}.`, response.status >= 500, { status: response.status });
   }
 
-  return parseGeoapifyResult(await response.json(), address);
+  return parseGeoapifyResponse(data, address);
 }
 
 /**
- * Find one address, checked against its PIN code (see lib/geocoding.js):
- * Geoapify and Ola Maps both, every time: a PIN-matched exact Geoapify
- * building can still be the wrong building, and only a second map shows it
- * (chooseLocation rule 0). Cost: one Geoapify and one Ola call per new or
- * changed address. Returns the record to save: status
- * 'geocoded', 'uncertain' or 'no_match'.
+ * Find one address, checked against its postcode (see lib/geocoding.js).
+ * `country` is the space's country (ISO alpha-2, lower case) or null.
+ * Geoapify always; Ola Maps (India only) for an India space or a match in
+ * India: a postcode-matched exact building can still be the wrong building,
+ * and only a second map shows it (chooseLocation rule 0). Cost: one Geoapify
+ * call per new or changed address, plus one Ola call when India is
+ * possible. Returns the record to save: status 'geocoded', 'uncertain' or
+ * 'no_match'.
  */
-async function geocodeAddress(address) {
-  const pinCode = extractPinCode(address);
+async function geocodeAddress(address, country) {
   // A "building" match with a house number the customer did not write is
   // the wrong building: it counts as street level only.
   const check = (match) => checkLandmark(address, checkHouseNumber(address, match));
-  const geoapify = check(await geocodeWithGeoapify(address));
+  const { match, parsedPostcode } = await geocodeWithGeoapify(address, country);
+  const geoapify = check(match);
+  const postcode = addressPostcode(address, parsedPostcode);
 
-  const ola = (await geocodeWithOla(address)).map(check);
-  return chooseLocation(pinCode, geoapify, ola);
+  const ola = shouldAskOla(match, country) ? (await geocodeWithOla(address)).map(check) : [];
+  return chooseLocation(postcode, geoapify, ola);
 }
 
 function bestPointOf(locationStatus, saved) {
@@ -122,15 +150,8 @@ function applySaved(ticket, saved) {
     locationStatus = 'No address';
   } else if (saved?.status === 'no_match') {
     locationStatus = 'Address not found';
-  } else if (saved?.status === 'uncertain' && saved.reason === 'maps-disagree') {
-    locationStatus = `Location uncertain: Geoapify and Ola Maps place this address ${saved.apartM} m apart`;
   } else if (saved?.status === 'uncertain') {
-    // Found, but only in another PIN code: probably the wrong place, so its
-    // coordinates are not used. Say where it landed so someone can fix the
-    // address.
-    locationStatus = saved.guessPostcode
-      ? `Location uncertain: best match is in PIN ${saved.guessPostcode}, not ${saved.pinCode}`
-      : `Location uncertain: no match in PIN ${saved.pinCode}`;
+    locationStatus = locationStatusText(saved, ticket.country);
   } else if (Number.isFinite(saved?.latitude) && Number.isFinite(saved?.longitude)) {
     locationStatus = 'Geocoded';
   }
@@ -149,14 +170,28 @@ function applySaved(ticket, saved) {
   };
 }
 
+async function readSaved(issueKey) {
+  try {
+    return await kvs.get(`geo:${issueKey}`);
+  } catch (error) {
+    throw lookupError('The saved map pins could not be read.', true, { code: error?.code });
+  }
+}
+
+/** True for a visit whose pin comes from the two-map check, or that nobody could tell apart yet. */
+const hasOwnPin = (ticket) => Boolean(ticket.pinPolicy) && ticket.pinPolicy !== 'legacy';
+
 /**
  * Add the cached coordinates to each ticket: `latitude`, `longitude`,
  * `formattedAddress` and a readable `locationStatus`. Reads run in parallel.
+ * `spaces`: this site's settings, to tell field visits from plain jobs;
+ * `verify` and `written`: see visit-destination.js withDestinations.
  */
-export async function attachLocations(tickets) {
+export async function attachLocations(tickets, { spaces, verify, written } = {}) {
   return Promise.all(
-    tickets.map(async (ticket) => {
-      const saved = ticket.address ? await kvs.get(`geo:${ticket.key}`) : null;
+    (await withDestinations(tickets, spaces, { verify, written })).map(async (ticket) => {
+      if (hasOwnPin(ticket)) return ticket;
+      const saved = ticket.address ? await readSaved(ticket.key) : null;
 
       // Ignore a cached result for an address that has since been edited, or
       // one saved under older geocoding rules (see GEOCODER_VERSION).
@@ -171,10 +206,14 @@ export async function attachLocations(tickets) {
  * address is new or changed). Expects tickets from attachLocations().
  * Returns `{ processed, remaining, results, tickets }`, where `tickets` is
  * the input list with the newly geocoded coordinates filled in.
+ *
+ * `processed` counts the addresses really asked about: a timeout ends the
+ * run, and the ones after it stay in `remaining`. A failed one has
+ * `retryable` in its result: true when the next run may find it.
  */
 export async function geocodePending(locatedTickets, batchSize = GEOCODING_BATCH_SIZE) {
   const pending = locatedTickets.filter(
-    (ticket) => ticket.address && ticket.locationStatus === WAITING
+    (ticket) => ticket.address && ticket.locationStatus === WAITING && !hasOwnPin(ticket)
   );
   const batch = pending.slice(0, batchSize);
   const results = [];
@@ -183,7 +222,7 @@ export async function geocodePending(locatedTickets, batchSize = GEOCODING_BATCH
   // One at a time, to respect Geoapify's rate limit.
   for (const ticket of batch) {
     try {
-      const found = await geocodeAddress(ticket.address);
+      const found = await geocodeAddress(ticket.address, ticket.country ?? null);
       const record = { address: ticket.address, geocoderVersion: GEOCODER_VERSION, ...found };
 
       await kvs.set(`geo:${ticket.key}`, { ...record, updatedAt: new Date().toISOString() });
@@ -205,15 +244,20 @@ export async function geocodePending(locatedTickets, batchSize = GEOCODING_BATCH
           : { issueKey: ticket.key, success: false, message: updated.locationStatus }
       );
     } catch (error) {
-      console.error(`Geocoding failed for ${ticket.key}:`, error?.message || error);
-      results.push({ issueKey: ticket.key, success: false, message: error.message });
+      console.error(`Geocoding failed for ${ticket.key}:`, error?.isLookupError ? error.message : failureLabel(error));
+      results.push({
+        issueKey: ticket.key,
+        success: false,
+        message: error?.isLookupError ? error.message : 'The map pin could not be saved.',
+        retryable: error?.retryable !== false
+      });
       if (error?.code === 'UPSTREAM_TIMEOUT') break;
     }
   }
 
   return {
-    processed: batch.length,
-    remaining: Math.max(0, pending.length - batch.length),
+    processed: results.length,
+    remaining: pending.length - results.length,
     results,
     tickets: locatedTickets.map((ticket) => updatedByKey.get(ticket.key) || ticket)
   };
@@ -222,15 +266,16 @@ export async function geocodePending(locatedTickets, batchSize = GEOCODING_BATCH
 /**
  * Read cached coordinates for tickets and geocode any that are still waiting
  * (up to `batchSize`). Geocoding errors are logged, not thrown, so a
- * Geoapify outage never blocks the job list.
+ * Geoapify outage never blocks the job list. `pins`: attachLocations's
+ * second argument.
  */
-export async function locateTickets(tickets, batchSize = GEOCODING_BATCH_SIZE) {
-  const located = await attachLocations(tickets);
+export async function locateTickets(tickets, batchSize = GEOCODING_BATCH_SIZE, pins = {}) {
+  const located = await attachLocations(tickets, pins);
 
   try {
     return (await geocodePending(located, batchSize)).tickets;
   } catch (error) {
-    console.error('Geocoding failed:', error);
+    console.error('Geocoding failed:', failureLabel(error));
     return located;
   }
 }

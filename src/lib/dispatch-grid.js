@@ -226,7 +226,8 @@ export function openVisitCounts(tickets, statuses, complete) {
  * The point distances are measured to: the visit's Site Coordinates when the
  * app has written them, else the cached geocode of its address (unassigned
  * visits get Site Coordinates only once they have a technician). Null when
- * neither is usable.
+ * neither is usable. On a visit under the two-map check both are its
+ * projected pin (lib/visit-destination.js withDestination), or both null.
  */
 export function visitPoint(ticket) {
   const site = ticket?.siteCoordinates;
@@ -344,7 +345,9 @@ function pinOnRow(ranked, pinnedId, onRow) {
  *   centres             the space's region centres, or none
  * Returns { waiting, assigned }, rows of
  *   { key, summary, address, created, slas, region, located, assignee,
- *     suggested, needs, options }
+ *     suggested, needs, options, pinNote }
+ *   pinNote    on a visit under the two-map check whose pin is not exact:
+ *              { text, fix, isWarning } (lib/pin-text.js dispatcherText)
  *   suggested  accountId the plan proposes, or null
  *   needs      why the plan leaves the visit to the manager, or null:
  *              'location' no site location, 'nobody' nobody on duty,
@@ -352,7 +355,9 @@ function pinOnRow(ranked, pinnedId, onRow) {
  *              already has a visit
  *   options    the nearest technicians, nearest first, at most
  *              plan.shown: { accountId, displayName, km, minutes, byRoad,
- *              state, busyWith, mine }. The suggested technician (waiting
+ *              state, busyWith, mine }, with `fromApproximate` when they
+ *              are measured from the approximate pin of the visit they
+ *              ended last. The suggested technician (waiting
  *              rows) or the assignee (assigned rows) is always among the
  *              first plan.onRow. busyWith is the other visit already waiting
  *              for that technician (assigned, or suggested by this plan).
@@ -413,6 +418,7 @@ export function buildPlan({
       slas: ticket.slas || [],
       region: ticket.region || regionFor(point, centres),
       located: Boolean(point),
+      ...(ticket.pinNote && ticket.sitePrecision !== 'exact' ? { pinNote: ticket.pinNote } : {}),
       assignee: ticket.assignee ? { accountId: ticket.assignee.accountId, displayName: ticket.assignee.displayName } : null,
       suggested,
       needs,
@@ -428,7 +434,8 @@ export function buildPlan({
           seenAt: tech.seenAt || null,
           state: states.get(tech.accountId) || null,
           busyWith: held && held !== ticket.key ? held : null,
-          mine: tech.accountId === assigneeId
+          mine: tech.accountId === assigneeId,
+          ...(tech.positionApproximate ? { fromApproximate: true } : {})
         };
       })
     };

@@ -5,6 +5,7 @@
 import { DEFAULT_VISIT_SETTINGS } from '../src/field-visit-config.js';
 import { MGTECHDEMO_VISIT_SPACES as VISIT_SPACES } from './fixtures/mgtechdemo-settings.js';
 import { formatCoordinates } from '../src/lib/coordinates.js';
+import { haversineKm } from '../src/lib/distance.js';
 
 export const FV = VISIT_SPACES[11924];
 export const F = FV.fields;
@@ -126,4 +127,67 @@ export function visit(overrides = {}) {
     space: FV,
     ...overrides,
   };
+}
+
+// ── A visit under the two-map check ───────────────────────────────────────
+// A made-up address and pin, with the destination as published and the trip
+// as Start trip froze it (src/lib/trip-snapshot.js).
+
+export const ISSUE_ID = '10009';
+export const TRIP_ID = 'trip-fixture-0001';
+export const PIN = { latitude: 12.5, longitude: 77.5 };
+export const PIN_ADDRESS = 'Sample Residency, 12 Example Road, Demo Nagar, Testpur, Karnataka 560999';
+export const PIN_STARTED_AT = NOW - 30 * 60_000;
+
+/** 'exact', 'approximate' or 'manual' (exact, set by a person), or a state without a pin. */
+export function pinDestination(kind = 'exact', overrides = {}) {
+  const hasPin = ['exact', 'approximate', 'manual'].includes(kind);
+  return {
+    issueId: ISSUE_ID, revision: '13631-501', address: PIN_ADDRESS,
+    state: kind === 'manual' ? 'exact' : kind,
+    source: hasPin ? (kind === 'manual' ? 'manual' : 'geoapify') : null,
+    point: hasPin ? { ...PIN } : null,
+    reason: hasPin ? 'maps-agree' : 'more-attempts', apartM: hasPin ? 4 : null,
+    ...overrides
+  };
+}
+
+/** What Start trip froze. `kind` as above; `destination` replaces it whole. */
+export function frozenTrip(kind = 'exact', overrides = {}) {
+  const { issueId, ...destination } = pinDestination(kind);
+  return {
+    schema: 1, issueId, issueKey: ISSUE_KEY, tripId: TRIP_ID, accountId: TECH, startedAt: PIN_STARTED_AT, status: 'started',
+    destination, readings: {}, ...overrides
+  };
+}
+
+/** The point `metres` north of another, as near below that as a number gets. */
+export function northOf(point, metres) {
+  let latitude = point.latitude + (metres / 6_371_000) * (180 / Math.PI);
+  while (haversineKm(point, { ...point, latitude }) * 1000 > metres) latitude -= 1e-14;
+  return { latitude, longitude: point.longitude };
+}
+
+/** Jira's fields right before End trip of a visit `metres` from its pin. */
+export function pinnedFieldsBeforeEnd(metres, overrides = {}) {
+  return fieldsBeforeEnd({
+    created: iso(NOW - 3 * 60 * 60_000),
+    [FV.addressField]: PIN_ADDRESS,
+    [F.siteCoordinates]: formatCoordinates(PIN),
+    [F.tripStartedAt]: iso(PIN_STARTED_AT),
+    [F.tripEndCoordinates]: formatCoordinates(northOf(PIN, metres)),
+    [F.arrivalDistance]: Math.round(metres),
+    ...overrides
+  });
+}
+
+/** Jira's fields right before Start trip of a visit with a published pin. */
+export function pinnedFieldsBeforeStart(overrides = {}) {
+  return fieldsBeforeStart({
+    created: iso(NOW - 3 * 60 * 60_000),
+    [FV.addressField]: PIN_ADDRESS,
+    [F.siteCoordinates]: formatCoordinates(PIN),
+    [F.tripStartedAt]: iso(NOW - 5_000),
+    ...overrides
+  });
 }

@@ -128,9 +128,14 @@ export const BROWSER_TRIP_CLIENT_JS = String.raw`function createBrowserTripClien
   }
   async function start(issueKey) {
     if (busy) throw new Error('A trip action is still being checked.');
-    await lease(); busy = true; const epoch = ++generation, previous = trip; let sent = false;
+    await lease(); busy = true; const epoch = ++generation, previous = trip, stopPending = pendingStop; let sent = false;
     try {
-      if (trip && ['active', 'ending', 'interrupted'].indexOf(trip.phase) !== -1 && !startIntent) throw new Error('End or release the current trip first.');
+      if (trip && ['active', 'ending', 'interrupted'].indexOf(trip.phase) !== -1 && !startIntent) {
+        // The server releases a trip whose visit was cancelled or moved on.
+        const current = await request('GET', '/api/mobile/trip');
+        if (current.trip && ['active', 'ending', 'interrupted', 'starting'].indexOf(current.trip.phase) !== -1) throw new Error('End or release the current trip first.');
+        accept(current); stopWatch(); endIntent = null; pendingStop = false;
+      }
       startIntent = startIntent || { operationId: id(), issueKey: issueKey, deviceId: deps.deviceId };
       if (startIntent.issueKey !== issueKey) throw new Error('Resolve the pending Start trip first.');
       trip = { issueKey: issueKey, phase: 'starting', owned: true }; persist();
@@ -141,7 +146,7 @@ export const BROWSER_TRIP_CLIENT_JS = String.raw`function createBrowserTripClien
       if (generation !== epoch || !visible()) return await pauseAccepted(result);
       accept(result); startIntent = null; endIntent = null; persist(); startWatch(); return result;
     } catch (error) {
-      if (!sent || (error.data && !error.data.retryable && ['CAPTURE_REFUSED', 'INVALID_REQUEST', 'ISSUE_CHANGED', 'ACTIVE_TRIP'].indexOf(error.data.code) !== -1)) { startIntent = null; trip = previous; pendingStop = false; }
+      if (!sent || (error.data && !error.data.retryable && ['CAPTURE_REFUSED', 'INVALID_REQUEST', 'ISSUE_CHANGED', 'ACTIVE_TRIP'].indexOf(error.data.code) !== -1)) { startIntent = null; trip = previous; pendingStop = stopPending; }
       else {
         try {
           const result = await request('GET', '/api/mobile/trip');

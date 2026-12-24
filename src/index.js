@@ -29,6 +29,7 @@ import { getAppUrl } from './atlassian-auth.js';
 import { shareUrl } from './front-door.js';
 import { spaceByKey } from './spaces.js';
 import { loadSite, loadSpaces } from './settings.js';
+import { ensurePinFieldLock } from './pin-field-lock.js';
 import { handleIssueEvent } from './jobs.js';
 import { lockSite, readSitePrecision, stampAssignment, stampProof } from './visit-jira.js';
 import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
@@ -37,6 +38,8 @@ import { forDispatcher } from './lib/technician-status.js';
 import { assignVisit, dispatchSpaces, loadAssignForm, loadDispatchGrid, loadVisitDispatch } from './dispatch.js';
 import { getLiveTrip } from './live-trip.js';
 import { withRequestBudget } from './lib/request.js';
+import { confirmManualPin, PinBusyError, PinRefusal, retryPinLookup } from './visit-destination.js';
+import { failureLabel, safeMessage } from './lib/safe-error.js';
 import { createRun, getRun, latestRun, readPicks, RUN_REFUSAL, subscribeToken } from './rovo-runs.js';
 import { runVisits } from './lib/rovo-decide.js';
 import { createSetupHandlers, SetupRefusal } from './setup.js';
@@ -58,7 +61,9 @@ function withNearestTechnician(tickets, technicians, travelMatrix = null) {
             distanceKm: nearest.distanceKm,
             travelMinutes: nearest.travelMinutes,
             byRoad: nearest.byRoad,
-            receivedAt: nearest.receivedAt
+            receivedAt: nearest.receivedAt,
+            // Measured from the approximate pin of the visit they ended last.
+            ...(nearest.positionApproximate ? { fromApproximate: true } : {})
           }
         : null
     };
@@ -80,7 +85,7 @@ resolver.define('getProjectTickets', (req) =>
       const projectKey = queueProjectKey(req);
       const { spaces, timeZone } = await loadSite();
       const [tickets, technicians] = await Promise.all([
-        getTickets({ projectKey }, spaces).then(attachLocations),
+        getTickets({ projectKey }, spaces).then((list) => attachLocations(list, { spaces })),
         listTechnicianLocations({ projectId: spaceByKey(projectKey, spaces)?.id ?? null, space: spaceByKey(projectKey, spaces), timeZone })
       ]);
 
@@ -111,8 +116,8 @@ resolver.define('getProjectTickets', (req) =>
       };
     } catch (error) {
       if (error instanceof NeedsAuthenticationError) throw error;
-      console.error('Error retrieving Jira tickets:', error, error.details || '');
-      return { success: false, message: error.message || 'Could not retrieve Jira tickets.', tickets: [] };
+      console.error('Error retrieving Jira tickets:', failureLabel(error));
+      return { success: false, message: safeMessage(error, 'Could not retrieve Jira tickets.'), tickets: [] };
     }
   })
 );
@@ -121,13 +126,14 @@ resolver.define('getProjectTickets', (req) =>
 resolver.define('geocodePendingTickets', (req) =>
   withRequestBudget(async () => {
     try {
-      const located = await attachLocations(await getTickets({ projectKey: queueProjectKey(req) }, await loadSpaces()));
+      const spaces = await loadSpaces();
+      const located = await attachLocations(await getTickets({ projectKey: queueProjectKey(req) }, spaces), { spaces });
       const { processed, remaining, results } = await geocodePending(located);
       return { success: true, processed, remaining, results };
     } catch (error) {
       if (error instanceof NeedsAuthenticationError) throw error;
-      console.error('Geocoding process failed:', error);
-      return { success: false, message: error.message || 'Geocoding failed.', processed: 0, remaining: 0, results: [] };
+      console.error('Geocoding process failed:', failureLabel(error));
+      return { success: false, message: safeMessage(error, 'Geocoding failed.'), processed: 0, remaining: 0, results: [] };
     }
   })
 );
@@ -177,10 +183,13 @@ export const handler = resolver.getDefinitions();
 // passed on untouched so Forge can show its "Allow access" prompt.
 const managerResolver = new Resolver();
 
-/** Turn a failure into the page's error message, except a consent request. */
+/**
+ * Turn a failure into the page's error message, except a consent request.
+ * The log gets a label only: Jira's answer can repeat a site's address.
+ */
 function pageError(error, action) {
   if (error instanceof NeedsAuthenticationError) throw error;
-  console.error(`${action} failed:`, error, error.details || '');
+  console.error(`${action} failed:`, failureLabel(error));
   return { success: false, message: error.message || `${action} failed.` };
 }
 
@@ -241,6 +250,9 @@ managerResolver.define('assignVisit', (req) =>
 //                     viewer may not assign it or it can't be assigned now)
 //   getLiveTrip       the technician's trip location (src/live-trip.js)
 //   getSitePin        how exact the visit's Site Coordinates pin is
+//   confirmSitePin    set or confirm that pin ({ revision, coordinates })
+//   retryPinLookup    look the address up again ({ revision, runId })
+// Who is asking comes from Forge too (context.accountId), never the payload.
 const panelIssueKey = (req) => req.context?.extension?.issue?.key || null;
 
 managerResolver.define('getVisitDispatch', (req) =>
@@ -266,6 +278,32 @@ managerResolver.define('getSitePin', (req) =>
     }
   })
 );
+
+/** Run a pin change on the panel's own visit, as the person Forge says is looking at it. */
+const changesPin = (change, action) => (req) =>
+  withRequestBudget(async () => {
+    const issueId = req.context?.extension?.issue?.id;
+    const actor = req.context?.accountId;
+    if (!issueId || !actor) return { success: false, message: 'Open this on a visit.' };
+    try {
+      await change({ actor, issueId: String(issueId) }, req.payload || {});
+      return { success: true };
+    } catch (error) {
+      if (error instanceof NeedsAuthenticationError) throw error;
+      if (error instanceof PinRefusal || error instanceof PinBusyError) return { success: false, message: error.message };
+      console.error(`${action} of visit ${issueId} failed:`, failureLabel(error));
+      return { success: false, message: safeMessage(error, 'Field Trip could not finish this. Refresh the visit and try again.') };
+    }
+  });
+
+managerResolver.define('confirmSitePin', changesPin(
+  (who, { revision, coordinates }) => confirmManualPin({ ...who, revision, coordinates }),
+  'Confirming the pin'
+));
+managerResolver.define('retryPinLookup', changesPin(
+  (who, { revision, runId }) => retryPinLookup({ ...who, revision, failedRunId: runId }),
+  'Retrying the address lookup'
+));
 
 managerResolver.define('getLiveTrip', (req) => withRequestBudget(() => getLiveTrip(req)));
 
@@ -356,6 +394,7 @@ export async function issueEvents(event) {
     await handleIssueEvent(event, spaces);
     await stampAssignment(event, spaces);
     await stampProof(event, spaces);
+    if (event.eventType !== 'avi:jira:deleted:issue') await ensurePinFieldLock(event, spaces);
   });
 }
 

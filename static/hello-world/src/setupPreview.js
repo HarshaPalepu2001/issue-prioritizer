@@ -99,7 +99,7 @@ function fakeServer() {
               ]
             },
             {
-              id: 'slas', label: 'SLAs', ok: false, detail: `SLAs not as Field Trip needs: ${key} Time to dispatch (missing), ${key} Time to start trip (missing), ${key} Time to arrive on site (missing), ${key} Time to resolution (missing), ${key} Time to collect feedback (missing), ${key} On-site time (missing).`,
+              id: 'slas', label: 'SLAs', ok: false, detail: `SLAs not as Field Trip needs: ${key} Time to dispatch (missing), ${key} Time to start trip (missing), ${key} Time to arrive on site (missing), ${key} Resolution time (missing), ${key} Time to collect feedback (missing), ${key} On-site time (missing).`,
               link: { label: 'Open SLAs', path: `/jira/servicedesk/projects/${key}/settings/sla` },
               rovo: { skill: '/manage-sla', prompt: `/manage-sla In the Jira Service Management space ${key} (${run.inputs.name}), build all 6 of these SLAs in parallel right now (emit all 6 Confirm actions together in this single response, do not wait between them): Each SLA name must start with the space key, ${key}, exactly as written. For any SLA whose name (or the same name without "${key} " in front) already exists, update its settings to match instead of adding a duplicate. Issue all 6 SLA tool calls in parallel in this same response without waiting; if any item fails, apply the rest and report what could not be set.\n- ${key} Time to dispatch — Start: Issue created | Pause: none | Stop: any of ${key} Assigned, ${key} Cancelled | Goal: 2 h | Calendar: Sample 9-5 Calendar\n- ${key} Time to start trip — Start: ${key} Assigned | Pause: none | Stop: any of ${key} En Route, ${key} Cancelled | Goal: 1 h | Calendar: Sample 9-5 Calendar` },
             }

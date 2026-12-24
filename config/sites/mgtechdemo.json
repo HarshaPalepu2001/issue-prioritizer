@@ -99,6 +99,14 @@
           "auditFlags": "customfield_13682",
           "auditNotes": "customfield_13683"
         },
+        "reportFields": {
+          "workSummary": "customfield_13659",
+          "customerSignOffName": "customfield_13660",
+          "customerSignedOff": "customfield_13661",
+          "revisitRequired": "customfield_13662",
+          "feedbackCallDate": "customfield_13663",
+          "feedbackLoggedBy": "customfield_13681"
+        },
         "reachedOption": {
           "id": "19268",
           "value": "Reached"

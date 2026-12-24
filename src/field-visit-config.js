@@ -32,14 +32,21 @@ export const DEFAULT_VISIT_SETTINGS = {
 };
 
 /**
+ * End trip of a visit under the two-map check whose pin is exact: within
+ * this many metres of it, inclusive. Fixed, so no space's setting and no
+ * saved one changes it. Older visits use arrivalRadiusM.
+ */
+export const PIN_ARRIVAL_RADIUS_M = 50;
+
+/**
  * The field visit spaces: every space in the settings that has a `visit`
- * setup, keyed by project id, flattened to { key, id, ...visit } so the
- * rules read `space.fields`, `space.stages`, `space.trips` directly.
+ * setup, keyed by project id, flattened to { key, id, addressField, ...visit }
+ * so the rules read `space.fields`, `space.stages`, `space.trips` directly.
  */
 export function visitSpacesFrom(spaces) {
   const result = {};
   for (const space of Object.values(spaces || {})) {
-    if (space.visit) result[space.id] = { id: space.id, key: space.key, ...space.visit };
+    if (space.visit) result[space.id] = { id: space.id, key: space.key, addressField: space.addressField ?? null, ...space.visit };
   }
   return result;
 }
@@ -58,13 +65,15 @@ export function checkedStatusIds(spaces) {
 }
 
 /**
- * Fields to read from the issue: the project (to find the space) plus every
- * visit field of every space. One REST call whatever the space; Jira ignores
- * ids that don't apply. Spaces are few, so the list stays short.
+ * Fields to read from the issue: the project (to find the space), the
+ * creation time and each space's address (to check the visit's destination),
+ * plus every visit field of every space. One REST call whatever the space;
+ * Jira ignores ids that don't apply. Spaces are few, so the list stays short.
  */
 export function visitFieldsToRead(spaces) {
-  const ids = new Set(['project', 'status', 'assignee', 'attachment']);
+  const ids = new Set(['project', 'status', 'assignee', 'attachment', 'created']);
   for (const space of Object.values(spaces || {})) {
+    if (space.addressField) ids.add(space.addressField);
     for (const id of Object.values(space.fields)) ids.add(id);
   }
   return [...ids];
@@ -90,8 +99,13 @@ export function visitFieldsToRead(spaces) {
  *     capturedAt: 1764842400000,            // server time, epoch ms
  *     latitude: 12.9716, longitude: 77.5946, // from the phone
  *     accuracy: 18,                         // metres
- *     route: { distanceKm: 6.1 }            // start only; null if none
+ *     route: { distanceKm: 6.1 },           // start only; null if none
+ *     siteExact: true,                      // end only: the pin was exact
+ *     operationId: '<id of this tap>'       // when the phone sent one
  *   }
+ *
+ * On a visit under the two-map check the record is not believed about the
+ * pin: the validator compares it with the frozen trip (lib/trip-snapshot.js).
  *
  * The fields written must match it: Trip Start/End Coordinates =
  * formatCoordinates(record), Field Technician = accountId, Arrival Distance

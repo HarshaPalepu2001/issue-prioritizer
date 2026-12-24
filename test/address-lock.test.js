@@ -1,7 +1,7 @@
 // Site Address is fixed from Start trip on (Harsha, 20 Dec): lib/address-lock.js.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addressToRestore, fieldToRestore, siteLocked } from '../src/lib/address-lock.js';
+import { addressToRestore, fieldToRestore, pinIsOpen, siteLocked } from '../src/lib/address-lock.js';
 
 const FIELD = 'customfield_13636';
 const OPEN = '1';
@@ -99,4 +99,19 @@ test('Site Coordinates: cleared after Start trip is put back; put back asks for 
 test('Site Coordinates: an address edit does not count as a pin edit, and the other way round', () => {
   assert.equal(restorePin([status(2, ASSIGNED, EN_ROUTE), address(3, 'B', 'C')]), undefined);
   assert.equal(restore([status(2, ASSIGNED, EN_ROUTE), pin(3, '1, 2', '3, 4')]), undefined);
+});
+
+// The two-map check asks more strictly than siteLocked whether a pin may
+// still be written: a space without assignable statuses is not a free pass.
+test('a pin may change only while the visit is known not to have started', () => {
+  const trips = { start: { fromStatus: ASSIGNED, toStatus: EN_ROUTE }, end: { fromStatus: EN_ROUTE, toStatus: '10005' } };
+  const isOpen = (statusId, space = { ...SPACE, trips }, statusCategory = 'indeterminate') => pinIsOpen({ statusId, statusCategory }, space);
+  assert.deepEqual([isOpen(OPEN), isOpen(ASSIGNED), isOpen(Number(ASSIGNED))], [true, true, true]);
+  assert.deepEqual([isOpen(EN_ROUTE), isOpen('10005'), isOpen('10006')], [false, false, false]);
+  assert.equal(isOpen(ASSIGNED, undefined, 'done'), false);
+  for (const unknown of [null, undefined, '']) assert.equal(isOpen(unknown), false);
+  assert.deepEqual([isOpen(ASSIGNED, { trips }), isOpen(EN_ROUTE, { trips }), isOpen(Number(EN_ROUTE), { trips }), isOpen('10005', { trips })], [true, false, false, false]);
+  assert.equal(isOpen(ASSIGNED, null), false);
+  assert.equal(pinIsOpen({ statusId: ASSIGNED, tripStartedAt: at(2) }, SPACE), false);
+  assert.equal(siteLocked(EN_ROUTE, { trips }), true, 'legacy visits also lock even without an assignable status list');
 });

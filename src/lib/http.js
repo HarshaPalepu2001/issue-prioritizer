@@ -38,6 +38,9 @@ export function errorResponse(statusCode, message) {
   return jsonResponse(statusCode, { error: message });
 }
 
+/** What a technician reads about a job that is not theirs, or that they may not see: the two sound the same. */
+export const NOT_YOUR_JOB = 'This job is not on your list any more. Refresh your jobs.';
+
 /** Build the HTML response for the technician page. */
 export function htmlResponse(html) {
   return {
@@ -165,6 +168,11 @@ const ROUTES = [
     method: 'GET',
     pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/transitions$`),
     name: 'listTransitions'
+  },
+  {
+    method: 'GET',
+    pattern: new RegExp(`^/api/jobs/${ISSUE_KEY}/navigation$`),
+    name: 'jobNavigation'
   },
   {
     method: 'POST',

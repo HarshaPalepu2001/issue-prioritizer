@@ -83,10 +83,15 @@ export async function getTransitions(session, issueKey) {
   }));
 }
 
-/** Some fields of the issue, as the technician sees them. */
-export async function getIssueFields(session, issueKey, fieldIds) {
+/** The issue's id and some of its fields, as the technician sees them: { id, fields }. */
+export async function getIssue(session, issueKey, fieldIds) {
   const data = await userJira(session, `${issuePath(issueKey)}?fields=${encodeURIComponent(fieldIds.join(','))}`);
-  return data.fields || {};
+  return { id: String(data.id ?? ''), fields: data.fields || {} };
+}
+
+/** getIssue, the fields only. */
+export async function getIssueFields(session, issueKey, fieldIds) {
+  return (await getIssue(session, issueKey, fieldIds)).fields;
 }
 
 /**

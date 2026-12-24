@@ -1,6 +1,8 @@
 // Trip state is serialized by authenticated technician. Native identity is
 // bound to a verifier-authenticated session; a client-supplied ID is never
 // proof of ownership. Effects/storage live in the Forge adapter.
+import { isValidCoordinate } from './distance.js';
+
 const ID = /^[A-Za-z0-9_-]{12,100}$/;
 const KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
 const ok = (body) => ({ status: 200, body });
@@ -9,9 +11,35 @@ const OPEN = new Set(['starting', 'active', 'ending', 'interrupted']);
 
 export function tripView(trip, now = Date.now()) {
   if (!trip) return null;
+  // `distanceChecks` is for the reliability numbers only (src/pin-metrics.js).
+  const { distanceChecks, ...shown } = trip;
   const latest = ['starting', 'rejected'].includes(trip.phase) ? null : trip.latest;
   const ageMs = latest ? Math.max(0, now - Date.parse(latest.recordedAt)) : null;
-  return { ...trip, latest, ageMs, fresh: trip.phase === 'active' && ageMs !== null && ageMs <= 60000 };
+  return { ...shown, latest, ageMs, fresh: trip.phase === 'active' && ageMs !== null && ageMs <= 60000 };
+}
+/**
+ * Where the technician was at End trip: their own saved reading, as a last
+ * known arrival. Never a live position, and never the visit's pin in its
+ * place: null without the whole reading. Null on a visit from before the
+ * two-map check too (its End trip has no `pinState`, lib/trip-capture.js).
+ */
+export function arrivalView(endCapture) {
+  const { pinState, point } = endCapture ?? {};
+  if (!pinState || !isValidCoordinate(point?.latitude, point?.longitude)) return null;
+  if (!Number.isFinite(point.accuracy) || !Number.isFinite(Date.parse(point.recordedAt))) return null;
+  return { kind: 'arrival', recordedAt: point.recordedAt, accuracy: point.accuracy, latitude: point.latitude, longitude: point.longitude };
+}
+/**
+ * Where dispatch measures from after a trip: the site it ended at, not the
+ * arrival, marked when that site is an approximate pin. The arrival goes
+ * along to be shown apart from it. Null while there is no ended trip.
+ */
+export function endedPosition(trip) {
+  const { site, pinState } = (trip?.phase === 'ended' && trip.endCapture) || {};
+  if (!site) return null;
+  const arrival = arrivalView(trip.endCapture);
+  return { ...site, accuracy: null, recordedAt: trip.endedAt, receivedAt: trip.endedAt, kind: 'site',
+    ...(pinState === 'approximate' ? { isApproximate: true } : {}), ...(arrival ? { arrival } : {}) };
 }
 /** A project match alone is insufficient: issue security and its current
  * assignee/status must also allow this viewer to use the native position. */
@@ -21,8 +49,7 @@ export function positionForIssue(trip, issue, { projectId, enRouteStatus = null,
   if (trip.phase === 'active' && tripView(trip, now).fresh && (!enRouteStatus || String(issue.fields?.status?.id) === String(enRouteStatus))) {
     return { ...trip.latest, receivedAt: trip.latest.recordedAt, kind: 'gps' };
   }
-  if (trip.phase === 'ended' && trip.endCapture?.site) return { ...trip.endCapture.site, accuracy: null, recordedAt: trip.endedAt, receivedAt: trip.endedAt, kind: 'site' };
-  return null;
+  return endedPosition(trip);
 }
 function validPoint(point, now, fresh = false) {
   const time = Date.parse(point?.recordedAt);
@@ -47,10 +74,23 @@ export function createMobileTrips(deps) {
         }
         return ok({ trip: view, owned: owned(), ...extra });
       };
-      if (action === 'get') return reply();
+      // An open trip whose visit was cancelled, closed, reassigned or moved on
+      // in Jira is over: released, so it cannot block the next one. One Jira
+      // read, only while a trip is open. Not when Jira gives no answer, nor
+      // while a Start or End trip is still being settled.
+      const releaseIfMovedOn = async () => {
+        if (!['active', 'interrupted'].includes(trip?.phase) || !trip.startCapture || trip.endOperation) return;
+        let issue;
+        try { issue = await deps.issue(session, trip.issueKey, spaces); } catch { return; }
+        if (!issue || (issue.assigned && !issue.done && issue.trackingAllowed !== false)) return;
+        trip.phase = 'abandoned'; trip.endedAt = new Date(now).toISOString(); trip.reason = 'issue-changed';
+        await deps.write(accountId, trip);
+      };
+      if (action === 'get') { await releaseIfMovedOn(); return reply(); }
       if (!deviceIdentity || body.deviceId !== deviceIdentity || !ID.test(body.deviceId || '')) return fail(403, 'Sign in on this device before sharing location.', 'DEVICE_MISMATCH');
       if (action === 'start') {
         if (!ID.test(body.operationId || '') || !KEY.test(body.issueKey || '') || !validPoint(body.reading, now, true)) return fail(400, 'Start trip needs a fresh, genuine location and operation ID.');
+        if (trip?.startOperation !== body.operationId) await releaseIfMovedOn();
         const receipt = trip?.startOperation === body.operationId ? trip : await deps.readOperation?.(accountId, body.operationId);
         if (receipt) {
           if (receipt.deviceId !== deviceIdentity || receipt.issueKey !== body.issueKey) return fail(403, 'This Start trip operation belongs to another device.', 'DEVICE_MISMATCH');
@@ -135,7 +175,12 @@ export function createMobileTrips(deps) {
         await deps.write(accountId, trip);
         const captured = await deps.capture(session, trip, 'end', body.reading, spaces);
         if (captured.status !== 200) {
-          if (captured.status < 500) { trip.phase = trip.endFromPhase || 'interrupted'; delete trip.endOperation; delete trip.endFromPhase; await deps.write(accountId, trip); }
+          if (captured.status < 500) {
+            trip.phase = trip.endFromPhase || 'interrupted'; delete trip.endOperation; delete trip.endFromPhase;
+            // This tap is over; the next one learns that it was not the first at the 50 m check.
+            if (captured.isDistanceChecked) trip.distanceChecks = (trip.distanceChecks ?? 0) + 1;
+            await deps.write(accountId, trip);
+          }
           return fail(captured.status, captured.body.error || 'Jira did not accept End trip.', captured.status < 500 ? 'CAPTURE_REFUSED' : 'TEMPORARY', captured.status >= 500);
         }
         trip.phase = 'ended'; trip.endedAt = new Date(now).toISOString(); trip.latest = captured.body.point || body.reading; trip.endCapture = captured.body;

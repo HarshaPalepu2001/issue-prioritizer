@@ -1,7 +1,7 @@
-// What Field Trip's Rovo actions hand to Rovo (the Field Trip Dispatcher
-// agent, and Field Visit Auditor through rovo:mcp). Facts made by code:
-// Rovo explains and recommends from them, and never works out its own
-// distances, times or counts (docs/manager-screen-design.md).
+// What Field Trip's Rovo actions hand to Rovo (the app's own agents, Field
+// Trip Dispatcher and Field Trip Auditor). Facts made by code: Rovo explains
+// and recommends from them, and never works out its own distances, times or
+// counts (docs/manager-screen-design.md).
 //
 // Never a coordinate. Technicians' positions stay on the server (the
 // manager page gets distances and times only, src/dispatch.js), and a Rovo
@@ -11,9 +11,16 @@
 // No Forge imports: unit tested with plain Node.
 
 import { adfToText } from './adf.js';
+import { REPORT_FIELDS } from './settings-check.js';
 import { summarizeSla } from './sla.js';
 import { localDate } from './technician-status.js';
 import { jqlField } from './tickets.js';
+import { isSameMoment, isTripOf, tripDestination } from './trip-snapshot.js';
+import { attachmentFacts, changeFacts, commentFacts, formFacts, otherFields, slaClockFacts } from './visit-evidence.js';
+import { visitExceptions } from './visit-exceptions.js';
+import { navigationTarget } from './visit-destination.js';
+import { metresBetween, timeOf } from './visit-rules.js';
+import { PIN_ARRIVAL_RADIUS_M } from '../field-visit-config.js';
 
 export const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 
@@ -35,11 +42,21 @@ export function stateText(state) {
   return 'free';
 }
 
-/** Why the plan leaves a visit to the manager (buildPlan row.needs). */
-export function needsText(needs, reachKm) {
+const BY_ROAD = 'Ola Maps road route, asked just now';
+
+/** How a distance on the grid was measured (buildPlan option), and from what when that is not where they are. */
+export function measuredByText({ byRoad, fromApproximate }) {
+  return `${byRoad ? BY_ROAD : 'road estimate'}${fromApproximate ? ', from the approximate pin of their last visit' : ''}`;
+}
+
+/**
+ * Why the plan leaves a visit to the manager (buildPlan row.needs).
+ * `pinNote`: the row's, when the visit is under the two-map check.
+ */
+export function needsText(needs, reachKm, pinNote = null) {
   switch (needs) {
     case 'location':
-      return 'The site has no location yet, so there are no distances.';
+      return pinNote ? [pinNote.text, pinNote.fix].filter(Boolean).join(' ') : 'The site has no location yet, so there are no distances.';
     case 'nobody':
       return 'Nobody is on duty.';
     case 'far':
@@ -81,12 +98,14 @@ export function candidatesAnswer(grid, issueKey) {
       // Field Trip refuses if someone changed the visit in the meantime.
       assigneeAccountId: row.assignee?.accountId || 'none',
       stage: waiting ? 'waiting for a technician' : 'assigned, trip not started',
-      slaClocks: (row.slas || []).map(({ name, state, dueAt }) => ({ name, state, dueAt: dueAt || null }))
+      slaClocks: (row.slas || []).map(({ name, state, dueAt }) => ({ name, state, dueAt: dueAt || null })),
+      // Why its distances are to an approximate pin, or there are none.
+      ...(row.pinNote ? { siteNote: row.pinNote.text } : {})
     },
     // The manager page's own suggestion: the nearest technician on duty who
     // has no other visit waiting, the longest-waiting visit choosing first.
     pageSuggestion: suggested ? { name: suggested.displayName, accountId: suggested.accountId } : null,
-    needsManager: needsText(row.needs, grid.reachKm),
+    needsManager: needsText(row.needs, grid.reachKm, row.pinNote),
     // Logged-in technicians only, nearest first. Logged-off technicians have
     // no position and are never listed.
     technicians: options.map((option) => ({
@@ -94,7 +113,7 @@ export function candidatesAnswer(grid, issueKey) {
       accountId: option.accountId,
       roadKm: option.km,
       roadMinutes: option.minutes,
-      measuredBy: option.byRoad ? 'Ola Maps road route, asked just now' : 'road estimate',
+      measuredBy: measuredByText(option),
       now: stateText(option.state),
       alreadyWaitingForThem: option.busyWith || null,
       isAssignee: option.mine === true
@@ -177,19 +196,70 @@ export function historyValues(histories, fieldIds) {
 const isEmpty = (value) => value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
 
 /**
- * A visit's audit trail for Field Visit Auditor: the visit's stamps as
+ * How a visit's arrival was judged, on a visit under the two-map check:
+ *   precision     'exact' or 'approximate': the pin as Start trip froze it
+ *   setByPerson   true when a dispatcher set that pin, false when the maps did
+ *   limitApplied  whether End trip had to be within `limitM` of it: only of
+ *                 an exact pin
+ *   distanceM, gpsAccuracyM   End trip's reading: how far from the pin, and
+ *                 how good the phone's fix was. Null until the trip has ended
+ * Null while no trip has started. From the frozen trip only (src/
+ * trip-destination.js), and only if it is of the trip on the ticket;
+ * otherwise every fact is null: not recorded. Never where anything is.
+ * `startedAt` and `endedAt` are the ticket's stamps; `error` says why the
+ * frozen trip could not be read.
+ */
+function arrivalFacts({ trip, issueId, startedAt, endedAt, error }) {
+  if (!startedAt) return null;
+  const facts = { precision: null, setByPerson: null, limitApplied: null, distanceM: null, gpsAccuracyM: null, limitM: PIN_ARRIVAL_RADIUS_M };
+  if (error) return { ...facts, error };
+  if (!isTripOf(trip, { issueId, startedAt: timeOf(startedAt) }) || !navigationTarget(tripDestination(trip))) return facts;
+
+  const { state, source, point } = trip.destination;
+  const reading = trip.readings?.end;
+  // A reading that Jira then refused is not an arrival.
+  const hasArrived = Boolean(reading) && isSameMoment(Date.parse(reading.capturedAt), timeOf(endedAt));
+  return {
+    ...facts,
+    precision: state,
+    setByPerson: source === 'manual',
+    limitApplied: state === 'exact',
+    ...(hasArrived ? { distanceM: round(metresBetween(reading, point)), gpsAccuracyM: round(reading.accuracy) } : {})
+  };
+}
+
+/**
+ * On a visit from before the two-map check: whether the pin its arrival was
+ * measured to was 'exact' or 'approximate', as End trip judged it (`end` is
+ * the property fieldtrip.capture.end). The 50 m rule was only for an exact
+ * one. Null when that was not kept, or the reading is not this arrival's.
+ */
+function arrivalPin(end, endedAt) {
+  if (typeof end?.siteExact !== 'boolean' || !isSameMoment(Date.parse(end.capturedAt), timeOf(endedAt))) return null;
+  return end.siteExact ? 'exact' : 'approximate';
+}
+
+/**
+ * A visit's audit trail for Field Trip Auditor: the visit's stamps as
  * Jira holds them, the two trip readings and the refused trip taps.
  *   issue      GET /issue/{key} with the space's visit fields
  *   space      its entry in src/spaces.js
  *   capture    { start, end } issue properties fieldtrip.capture.*
  *   refusals   issue property fieldtrip.refusals ({ count, entries })
  *   history    historyValues(...) of the ticket's change history, or null
+ *   frozen     { trip } or { error }: the frozen trip of a visit under the
+ *              two-map check, for `arrivalCheck`; null on every other visit,
+ *              whose trail has no such key but `trip.arrivalPin`
  * A stamp that is empty on the ticket but has a value in its history is
- * given from history and named in `fromTicketHistory`.
+ * given from history and named in `fromTicketHistory`. A report field this
+ * space has no id for (src/settings.js loadReportFields) is named in
+ * `fieldsNotSetUp`: it was not read, which is not the same as empty.
+ * `exceptions` is the finished list for Rovo to repeat, its times in
+ * `timeZone` (src/lib/visit-exceptions.js).
  */
-export function trailAnswer({ issue, space, capture = {}, refusals = null, history = null }) {
+export function trailAnswer({ issue, space, capture = {}, refusals = null, history = null, frozen = null, histories = null, forms = {}, timeZone = null }) {
   const fields = issue?.fields || {};
-  const ids = space?.visit?.fields || {};
+  const ids = trailFieldIds(space);
   const fromTicketHistory = [];
   const field = (name) => {
     if (!ids[name]) return null;
@@ -223,8 +293,17 @@ export function trailAnswer({ issue, space, capture = {}, refusals = null, histo
       proofSubmittedAt: field('proofSubmittedAt'),
       closedAt: fields.resolutiondate || null,
       feedbackCallOutcome: field('feedbackCallOutcome'),
+      feedbackCallDate: field('feedbackCallDate'),
+      feedbackLoggedBy: field('feedbackLoggedBy'),
       customerRating: field('customerRating'),
       customerFeedback: ids.customerFeedback ? adfToText(fields[ids.customerFeedback], 1000) || null : null
+    },
+    // What the technician filled in on Complete visit.
+    completion: {
+      workSummary: ids.workSummary ? adfToText(fields[ids.workSummary], 1000) || null : null,
+      customerSignOffName: field('customerSignOffName'),
+      customerSignedOff: field('customerSignedOff'),
+      revisitRequired: field('revisitRequired')
     },
     audit: {
       flags: ids.auditFlags ? plain(fields[ids.auditFlags]) || [] : [],
@@ -250,14 +329,49 @@ export function trailAnswer({ issue, space, capture = {}, refusals = null, histo
       }))
     }
   };
+  if (frozen) {
+    const { tripStartedAt: startedAt, tripEndedAt: endedAt } = answer.timeline;
+    answer.arrivalCheck = arrivalFacts({ ...frozen, issueId: issue?.id, startedAt, endedAt });
+  } else {
+    answer.trip.arrivalPin = arrivalPin(capture.end, answer.timeline.tripEndedAt);
+  }
+  // Everything else on the visit, for what the records show together.
+  const others = otherFields(issue, [...trailFields(space), space?.addressField]);
+  answer.evidence = {
+    attachments: attachmentFacts(fields.attachment, answer.timeline),
+    // Rovo and Forge can't look inside a Jira attachment (24 Dec 2026).
+    attachmentContentsRead: false,
+    otherFields: others.fields,
+    placesLeftOut: others.placesLeftOut,
+    forms: formFacts(forms.forms),
+    ...(forms.error ? { formsError: forms.error } : {}),
+    comments: commentFacts(fields.comment),
+    changes: changeFacts(histories),
+    slaClocks: slaClockFacts(fields)
+  };
   // Filled in as the answer above was built.
   answer.fromTicketHistory = fromTicketHistory;
+  // Named, since Rovo filled an empty one from the evidence (FV-10, 24 Dec).
+  answer.emptyTimes = Object.keys(answer.timeline).filter((name) => /(At|Date)$/.test(name) && isEmpty(answer.timeline[name]));
+  answer.fieldsNotSetUp = REPORT_FIELDS.filter((name) => !ids[name]);
+  const { stages, trips, reachedOption } = space?.visit || {};
+  const statusId = fields.status?.id;
+  const outcome = ids.feedbackCallOutcome ? fields[ids.feedbackCallOutcome] : null;
+  answer.exceptions = visitExceptions(answer, {
+    stage: stages?.[statusId] ?? (statusId && statusId === trips?.start?.fromStatus ? 'assigned' : null),
+    isSetUp: (name) => name === 'closedAt' || Boolean(ids[name]),
+    customerReached: Boolean(reachedOption) && ((outcome?.id && outcome.id === reachedOption.id) || answer.timeline.feedbackCallOutcome === reachedOption.value),
+    timeZone
+  });
   return answer;
 }
 
-/** The Jira fields trailAnswer reads for a space. */
+/** The ids the audit trail knows a space's fields by. */
+export const trailFieldIds = (space) => ({ ...space?.visit?.fields, ...space?.visit?.reportFields });
+
+/** The Jira fields the eight answers use in a space: not repeated in `evidence.otherFields`. */
 export function trailFields(space) {
-  const ids = space?.visit?.fields || {};
+  const ids = trailFieldIds(space);
   const wanted = [
     'technicianAssignedAt',
     'dispatchedBy',
@@ -276,7 +390,8 @@ export function trailFields(space) {
     'travelTime',
     'arrivalDistance',
     'tripStartGpsAccuracy',
-    'tripEndGpsAccuracy'
+    'tripEndGpsAccuracy',
+    ...REPORT_FIELDS
   ];
   return ['summary', 'status', 'assignee', 'created', 'resolutiondate', ...wanted.map((name) => ids[name]).filter(Boolean)];
 }
@@ -309,8 +424,6 @@ function clocksAtRisk(slas, now) {
     .filter(({ sla, minutesLeft }) => sla.state === 'breached' || (minutesLeft !== null && minutesLeft <= SLA_SOON_MINUTES));
 }
 
-const BY_ROAD = 'Ola Maps road route, asked just now';
-
 /**
  * The Dispatcher's "what needs me now", from the manager page's grid
  * (src/dispatch.js loadDispatchGrid) for one space: the page's own rows and
@@ -338,7 +451,7 @@ export function needsAttentionAnswer(grid, now = Date.now()) {
       region: row.region || null,
       waitingSince: row.created || null,
       waitingMinutes: minutesBetween(row.created, now),
-      why: needsText(row.needs, grid.reachKm),
+      why: needsText(row.needs, grid.reachKm, row.pinNote),
       slaClocks: slaClocks(row.slas)
     }));
 
@@ -370,7 +483,7 @@ export function needsAttentionAnswer(grid, now = Date.now()) {
         suggested: option.displayName || null,
         roadKm: option.km ?? null,
         roadMinutes: option.minutes ?? null,
-        measuredBy: option.byRoad ? BY_ROAD : 'road estimate'
+        measuredBy: measuredByText(option)
       };
     });
 

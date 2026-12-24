@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TECHNICIAN_PAGE_HTML } from '../src/technician-page.js';
+import { DIRECTIONS_URL_JS, MAX_DIRECTIONS_URL } from '../src/lib/directions.js';
+
+// The very text the page runs (its Content-Security-Policy allows no file of its own).
+const directionsUrl = new Function(`return (${DIRECTIONS_URL_JS})`)();
 
 test('technician page script is valid JavaScript and never uses innerHTML', () => {
   const match = /<script>([\s\S]*?)<\/script>/.exec(TECHNICIAN_PAGE_HTML);
@@ -74,4 +78,47 @@ test('start and end day copy reflects Decision 8 (live location only during a tr
 
   assert.doesNotMatch(TECHNICIAN_PAGE_HTML, /Shares your location while this page is open/);
   assert.doesNotMatch(TECHNICIAN_PAGE_HTML, /Ending the day stops sharing your location/);
+});
+
+// ── Directions for visits under the two-map check ─────────────────────────
+
+const ADDRESSES = [
+  'Sample Residency, 12 Example Road, Testpur 560999',
+  'Flat #4 & 5, "Sample" C++ Park, 50% Gate?, a=b',
+  "Shop 7, Demo's Arcade\nBehind Trial Hall\r\nTestpur 560999",
+  'नमूना भवन, १२ उदाहरण मार्ग, परीक्षापुर',
+  'Example House \u{1F3E0} / East\\West; lane:2'
+];
+
+test('the page runs the tested directions builder and has no other for these visits', () => {
+  assert.ok(TECHNICIAN_PAGE_HTML.includes(`var directionsUrl = (${DIRECTIONS_URL_JS});`));
+  assert.equal(TECHNICIAN_PAGE_HTML.split('google.com/maps/dir/').length - 1, 2, 'this one, and the older visits\' own');
+  assert.doesNotMatch(DIRECTIONS_URL_JS, /`|\$\{/);
+});
+
+test('a directions link carries the whole address and nothing else', () => {
+  for (const address of ADDRESSES) {
+    const url = new URL(directionsUrl({ revision: '1-1', kind: 'address', value: address }));
+    assert.equal(url.origin + url.pathname, 'https://www.google.com/maps/dir/');
+    assert.deepEqual(url.searchParams.getAll('destination'), [address]);
+    assert.equal(url.searchParams.get('travelmode'), 'driving');
+    assert.equal(url.searchParams.get('api'), '1');
+    assert.equal(url.searchParams.has('origin'), false);
+    assert.deepEqual([[...url.searchParams.keys()].sort(), url.hash], [['api', 'destination', 'travelmode'], '']);
+  }
+  const manualTarget = { revision: '1-1', kind: 'manual', value: '12.500000, 77.500000' };
+  assert.equal(new URL(directionsUrl(manualTarget)).searchParams.get('destination'), manualTarget.value);
+});
+
+test('a link of 2,048 characters is a link; of 2,049 it is none, never a shorter address', () => {
+  const room = MAX_DIRECTIONS_URL - directionsUrl({ kind: 'address', value: 'a' }).length;
+  assert.equal(MAX_DIRECTIONS_URL, 2048);
+  assert.equal(directionsUrl({ kind: 'address', value: 'a'.repeat(room + 1) }).length, 2048);
+  assert.equal(directionsUrl({ kind: 'address', value: 'a'.repeat(room + 2) }), null);
+});
+
+test('no link without a destination this page knows', () => {
+  for (const target of [null, undefined, {}, { kind: 'address' }, { kind: 'address', value: '  ' }, { kind: 'address', value: 12 }, { kind: 'site', value: 'x' }, { value: 'x' }, { kind: 'address', value: '\ud800' }]) {
+    assert.equal(directionsUrl(target), null);
+  }
 });

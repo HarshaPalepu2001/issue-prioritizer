@@ -5,10 +5,10 @@ import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { kvs } from '@forge/kvs';
 import { randomUUID } from 'node:crypto';
-import { createMobileTrips, tripView } from './lib/mobile-trips.js';
+import { arrivalView, createMobileTrips, tripView } from './lib/mobile-trips.js';
 import { getIssueFields } from './user-jira.js';
 import { spaceById } from './spaces.js';
-import { captureTrip } from './visit-jira.js';
+import { captureTrip, recoverTrip } from './visit-jira.js';
 import { updateTechnicianStatus } from './sessions.js';
 import { publishGlobal, signRealtimeToken } from '@forge/realtime';
 import { hashToken } from './lib/tokens.js';
@@ -87,9 +87,17 @@ const deps = {
       const recordedAt = new Date().toISOString();
       return { status: 200, body: { recordedAt } };
     }
+    // A visit under the two-map check is settled from its frozen trip.
+    const recover = async () => {
+      const recovered = await recoverTrip({ accountId: session.accountId, issueKey: trip.issueKey, action, trackingTripId: trip.id, spaces, earlierChecks: trip.distanceChecks });
+      if (recovered?.status === 200) await rememberArrival(recovered.body.recordedAt);
+      return recovered;
+    };
     // If Jira committed before an invocation/HTTP response was lost, only
     // this exact trip's forensic record can reconcile that success.
     if (String(issue.status?.id) === step.toStatus) {
+      const recovered = await recover();
+      if (recovered) return recovered;
       const response = await requestJiraWithDeadline(api.asApp(), route`/rest/api/3/issue/${trip.issueKey}/properties/${`fieldtrip.capture.${action}`}`);
       if (!response.ok) return { status: 503, body: { error: 'Jira has moved the issue, but its capture evidence is temporarily unavailable. Check this trip again.' } };
       const proof = response.ok ? (await response.json()).value : null;
@@ -105,16 +113,25 @@ const deps = {
       return { status: 409, body: { error: 'The issue changed outside this trip. Refresh and resolve it.' } };
     }
     const result = await captureTrip({ accountId: session.accountId, issueKey: trip.issueKey, action, reading, spaces,
+      operationId: action === 'start' ? trip.startOperation : trip.endOperation,
+      ...(action === 'end' ? { tripStartedAt: trip.startCapture?.recordedAt, earlierChecks: trip.distanceChecks } : {}),
       device: { captureSource: session.nativeDeviceId ? 'android' : 'web', trackingTripId: trip.id, deviceTime: Date.parse(reading.recordedAt) } });
-    if (result.status === 200) { if (action === 'end') result.body.site = site; await rememberArrival(result.body.recordedAt); }
-    return result;
+    if (result.status === 200) { if (action === 'end') result.body.site ??= site; await rememberArrival(result.body.recordedAt); }
+    // Jira moved after the look above: an earlier attempt came through late.
+    return result.body.alreadyDone ? ((await recover()) ?? result) : result;
   },
   history: (session, trip, points) => kvs.set(`mobiletrail:${session.accountId}:${trip.id}:${points[points.length - 1].sequence}`,
     { issueKey: trip.issueKey, projectId: trip.projectId, points }, { ttl: { value: 90, unit: 'DAYS' } })
 };
 export const handleMobileTrip = createMobileTrips(deps);
 
-/** Exact trip location is read only after project-manager and issue access. */
+/**
+ * Exact trip location is read only after project-manager and issue access.
+ * After End trip on a visit under the two-map check there is no `latest`:
+ * the reading that counted is `arrival` (lib/mobile-trips.js arrivalView),
+ * with `arrivalDistanceM` from the pin and whether that `isApproximate`.
+ * Like the lists, only while the visit is still that technician's.
+ */
 export async function readIssueTrip(issueKey, spaces) {
   if (!/^[A-Z][A-Z0-9_]+-\d+$/.test(issueKey || '')) throw new Error('Unexpected issue.');
   const response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}?fields=project,assignee,status`);
@@ -135,5 +152,11 @@ export async function readIssueTrip(issueKey, spaces) {
     trip.phase = 'abandoned'; trip.fresh = false;
   }
   const { deviceId, startOperation, endOperation, startCapture, endCapture, ...visible } = trip;
-  return visible;
+  if (trip.phase !== 'ended' || !endCapture?.pinState) return visible;
+  const arrival = trip.accountId === fields.assignee?.accountId ? arrivalView(endCapture) : null;
+  return {
+    ...visible, latest: null, arrival,
+    arrivalDistanceM: arrival ? endCapture.arrivalDistanceM ?? null : null,
+    isApproximate: endCapture.pinState === 'approximate'
+  };
 }

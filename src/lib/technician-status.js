@@ -5,7 +5,9 @@
 //   duty     { onDuty, dayStartedAt, dayEndedAt }  written only by "start my
 //            day" and "end my day"
 //   position { latitude, longitude, accuracy, recordedAt, receivedAt }
-//            written only by location uploads and arrivals
+//            written only by location uploads and arrivals. After a trip,
+//            lib/mobile-trips.js endedPosition: the visit's site, with
+//            `isApproximate` and the technician's `arrival` where known
 //   jobs     { nextJob, currentJob, openJobs }  written by job actions
 //
 // A technician's live position is shared only while they are on duty, and
@@ -92,7 +94,10 @@ export function combineStatus({ accountId, displayName, duty, position, jobs, no
           longitude: position.longitude,
           accuracy: position.accuracy ?? null,
           recordedAt: position.recordedAt || null,
-          ...(position.kind ? { positionKind: position.kind } : {})
+          ...(position.kind ? { positionKind: position.kind } : {}),
+          ...(position.isApproximate ? { positionApproximate: true } : {}),
+          // Last known, not live: shown and hidden with the position.
+          ...(position.arrival ? { arrival: position.arrival } : {})
         }
       : HIDDEN_POSITION),
     // "Last seen": the latest time we heard from them. A time only, never a place.
@@ -103,5 +108,7 @@ export function combineStatus({ accountId, displayName, duty, position, jobs, no
 /** A technician status record as the dispatcher view may show it. */
 export function forDispatcher(status) {
   if (!status) return status;
-  return status.onDuty === true || status.positionKind === 'gps' ? status : { ...status, ...HIDDEN_POSITION };
+  if (status.onDuty === true || status.positionKind === 'gps') return status;
+  const { arrival, positionApproximate, ...rest } = status;
+  return { ...rest, ...HIDDEN_POSITION };
 }
