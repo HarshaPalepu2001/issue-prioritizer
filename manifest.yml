@@ -139,7 +139,7 @@ modules:
         Answers how each field visit happened: who went, when they were
         assigned, started, arrived, completed, proved and closed, and what the
         customer said. Read only.
-      icon: resource:rovo-prompts;dispatcher-icon.svg
+      icon: resource:rovo-prompts;auditor-icon.svg
       prompt: resource:rovo-prompts;auditor-prompt.md
       conversationStarters:
         - What happened on FV-12?
@@ -368,7 +368,7 @@ modules:
 resources:
   - key: main
     path: static/hello-world/build
-  # The Field Trip Dispatcher's instructions and icon (rovo:agent).
+  # Both agents' instructions and icons (rovo:agent).
   - key: rovo-prompts
     path: rovo
 
