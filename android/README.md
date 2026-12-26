@@ -8,7 +8,7 @@ The **browser remains supported**. It uses the same trip protocol while the page
 
 Build output: `app/build/outputs/apk/debug/app-debug.apk`.
 
-Package: `com.fieldtrip.technician`, version `0.1.0`, Android 10+ (API 29), target SDK 36. This is a debug-signed test APK. The matching Forge backend must be deployed before real sign-in or trip acceptance; an older hosted page shows a clear backend-update message.
+Package: `com.fieldtrip.technician`, version `0.2.2` (code 4), Android 10+ (API 29), target SDK 36. This is a debug-signed test APK. The matching Forge backend must be deployed before real sign-in or trip acceptance; an older hosted page shows a clear backend-update message.
 
 ## Build
 
@@ -18,7 +18,7 @@ From this directory:
 
 ```sh
 ./gradlew \
-  -PFIELD_TRIP_URL='https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/YGqi2Ab4WsDrCuBe-nbk-d5qGgo' \
+  -PFIELD_TRIP_URL='https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts' \
   testDebugUnitTest lintDebug assembleDebug
 ```
 
@@ -27,6 +27,20 @@ From this directory:
 The local test tooling for this workspace is in `../.android-tools/` relative to the repository root; it is not part of the application or a dependency users must install globally. The Android SDK launcher's shell script mishandles spaces in this workspace path, so setup invoked its Java entry point directly. Android Studio users can use their own normal SDK installation.
 
 For instrumentation, connect an emulator/device and run the same Gradle command with `connectedDebugAndroidTest`. Node.js is also needed: the test task generates its HTML fixture from the current `src/technician-page.js`. It is packaged only in the test APK, never in the production wrapper.
+
+## New visits need 0.2.2 or later
+
+For a visit under the two-map check (`docs/acceptance/customer-pin-reliability.md`), the page asks the server where Navigate goes at every tap. The bridge must let that request through, so from 0.2.2 its `session` and `capabilities` replies say `visitNavigation: true`. Two things are allowed that were not before: `GET /api/jobs/:key/navigation`, and `nav=2` on the job list.
+
+An older APK does not say `visitNavigation`, and the page then does not ask. In that APK:
+
+- A new visit that has not started is one row: its key, "New visit: reload Field Trip to open it" and "Reload this page, or update the Android app." It shows no address and has no Start trip.
+- A new visit under way still opens. End trip works. Navigate goes to the address on the request, or to the coordinates when a person confirmed them.
+- Older visits and plain jobs work as before.
+
+Reloading does not help there: install the new APK. While the check is off (`FIELD_TRIP_PIN_ACTIVATED_AT` not set), older APKs see no difference.
+
+The version is set in one place, `app/build.gradle.kts`. It was raised from 0.2.1 (code 3) because the wrapper itself changed. 0.2.2 has been built with a made-up address only: build it with your installation's URL before you install it.
 
 ## Runtime behavior
 

@@ -220,8 +220,9 @@ class MainActivity : Activity() {
                         return@execute
                     }
                     val result = when (command) {
-                        "capabilities" -> JSONObject().put("version", 1).put("pageUpdateAvailable", pageUpdateAvailable)
-                        "session" -> JSONObject().put("signedIn", controller.store.get("session") != null).put("version", 1).put("pageUpdateAvailable", pageUpdateAvailable)
+                        // visitNavigation: the page may ask where Navigate goes (BridgePolicy). Without it the page does not.
+                        "capabilities" -> JSONObject().put("version", 1).put("visitNavigation", true).put("pageUpdateAvailable", pageUpdateAvailable)
+                        "session" -> JSONObject().put("signedIn", controller.store.get("session") != null).put("version", 1).put("visitNavigation", true).put("pageUpdateAvailable", pageUpdateAvailable)
                         "signIn" -> beginSignIn()
                         "tripStatus" -> controller.status(args.optBoolean("reconcile"))
                         "tripInterrupt" -> controller.interrupt()

@@ -30,6 +30,30 @@ class BridgePolicyTest {
         assertFalse(policy.api("GET", "/api/me?facts=1"))
         assertFalse(policy.api("GET", "/api/jobs?facts=1&redirect=evil"))
     }
+    @Test fun navigateMayAskWhereAVisitIsAndNothingElse() {
+        assertTrue(policy.api("GET", "/api/jobs/FV-12/navigation"))
+        for (method in listOf("POST", "PUT", "PATCH", "DELETE", "HEAD", "get", "")) {
+            assertFalse("Expected rejected $method", policy.api(method, "/api/jobs/FV-12/navigation"))
+        }
+        for (path in listOf(
+            "/api/jobs/FV-12/navigation?", "/api/jobs/FV-12/navigation?nav=2", "/api/jobs/FV-12/navigation?revision=1", "/api/jobs/FV-12/navigation#x",
+            "/api/jobs/FV-12/navigation/", "/api/jobs/FV-12/navigation/extra", "/api/jobs/FV-12/navigations", "/api/jobs/FV-12//navigation",
+            "/api/jobs/../FV-12/navigation", "/api/jobs/FV-12/../FV-13/navigation", "/api/jobs/FV-12%2F..%2FFV-13/navigation", "/api/jobs/FV-12\\navigation",
+            "/api/jobs/fv-12/navigation", "/api/jobs/FV-/navigation", "/api/jobs//navigation", "/api/jobs/navigation", "/api/jobs/FV-12\n/navigation",
+            "https://evil.example/api/jobs/FV-12/navigation", "//evil.example/api/jobs/FV-12/navigation"
+        )) assertFalse("Expected rejected $path", policy.api("GET", path))
+    }
+    @Test fun theJobListMaySayOnceThatThisPageAsksForDirections() {
+        for (query in listOf("nav=2", "order=best&facts=1&nav=2", "order=best&facts=1&lat=12&lon=77&acc=5&at=2026-12-11T10%3A00%3A00Z&nav=2")) {
+            assertTrue("Expected allowed $query", policy.api("GET", "/api/jobs?$query"))
+        }
+        for (query in listOf("nav=1", "nav=22", "nav=", "nav", "nav=2&nav=2", "nav=1&nav=2", "nav=2&order=best&nav=2", "nav=%32", "%6Eav=2", "NAV=2", "nav=2;x", "nav=2&redirect=evil", "nav[]=2")) {
+            assertFalse("Expected rejected $query", policy.api("GET", "/api/jobs?$query"))
+        }
+        assertFalse(policy.api("POST", "/api/jobs?nav=2"))
+        assertFalse(policy.api("GET", "/api/me?nav=2"))
+        assertFalse(policy.api("GET", "/api/jobs/FV-12/transitions?nav=2"))
+    }
     @Test fun callbackRejectsForeignHostOrUnexpectedParameters() {
         assertEquals("c".repeat(43), BridgePolicy.callbackCode("fieldtrip://signin?code=" + "c".repeat(43)))
         assertNull(BridgePolicy.callbackCode("fieldtrip://evil?code=" + "c".repeat(43)))

@@ -22,11 +22,14 @@ class BridgePolicy(baseUrl: String) {
             val parameters = query.split('&')
             if (parameters.size > 8 || parameters.any { part ->
                 val name = part.substringBefore('=')
-                name !in setOf("order", "lat", "lon", "acc", "at", "facts") || part.length > 240
+                name !in setOf("order", "lat", "lon", "acc", "at", "facts", "nav") || part.length > 240
             }) return false
+            // "This page asks where Navigate goes": said once, with this value, or not at all.
+            val nav = parameters.filter { it.substringBefore('=') == "nav" }
+            if (nav.isNotEmpty() && nav != listOf("nav=2")) return false
         }
         if (method == "GET") return clean in setOf("/api/me", "/api/jobs", "/api/places") ||
-            Regex("/api/jobs/[A-Z][A-Z0-9_]+-[0-9]+/(transitions|forms/[A-Za-z0-9-]{1,64})").matches(clean)
+            Regex("/api/jobs/[A-Z][A-Z0-9_]+-[0-9]+/(transitions|navigation|forms/[A-Za-z0-9-]{1,64})").matches(clean)
         if (method != "POST") return false
         return clean in setOf("/api/preferences", "/api/places", "/api/round-trip", "/api/day/start", "/api/day/end") ||
             Regex("/api/jobs/[A-Z][A-Z0-9_]+-[0-9]+/(transition|attachments|forms|forms/[A-Za-z0-9-]{1,64}|comment|arrive)").matches(clean)

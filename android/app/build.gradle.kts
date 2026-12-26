@@ -7,8 +7,8 @@ android {
         applicationId = "com.fieldtrip.technician"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 4
+        versionName = "0.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "TECHNICIAN_URL", "\"${technicianUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
