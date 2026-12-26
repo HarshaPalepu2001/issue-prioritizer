@@ -153,7 +153,7 @@ export function buildArrivalText({ arrivedAt, latitude, longitude, accuracy, dis
 // A fix older than this is not saved as the technician's live position.
 const MAX_FIX_AGE_MS = 2 * 60 * 1000;
 // Phones' clocks may run a little ahead of the server's.
-const MAX_CLOCK_SKEW_MS = 60 * 1000;
+export const MAX_CLOCK_SKEW_MS = 60 * 1000;
 
 /**
  * Where a technician's job distances are measured from, given the fix the

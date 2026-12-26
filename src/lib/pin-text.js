@@ -14,7 +14,8 @@ const BY_STATE = {
 };
 const BY_REASON = {
   'pin-missing': 'Add the six-digit PIN code to Site Address.',
-  'postcode-missing': 'Add the postcode to Site Address.',
+  // Some countries have no postcodes: their way out is the pin.
+  'postcode-missing': 'Add the postcode to Site Address, or edit Site Coordinates in Jira.',
   'address-missing': 'No address',
   'one-map': 'Approximate pin · Only one map found this address.',
   'edit-unverified': 'Site Coordinates was changed in Jira. Edit Site Coordinates in Jira to set the pin.',

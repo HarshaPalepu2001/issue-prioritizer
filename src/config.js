@@ -5,6 +5,11 @@
 // open the request in Jira for the full text.
 export const DESCRIPTION_MAX_CHARS = 2000;
 
+// The one technician link, shown and shared by every site and install: the
+// front door (src/front-door-page.js), which opens each person's own site.
+// Without /go it is one site's own page and refuses everyone else.
+export const TECHNICIAN_APP_URL = 'https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts/go';
+
 // How many new or changed addresses to geocode per run. Keeps each call well
 // inside the Forge function time limit and the Geoapify free-tier rate limit.
 export const GEOCODING_BATCH_SIZE = 5;
@@ -37,8 +42,7 @@ export const pinRollout = () => ({
 
 // ── Dispatching ───────────────────────────────────────────────────────────
 // What Jira must allow someone to dispatch a space's visits: the manager
-// page asks it of whoever opens it (src/dispatch.js), a corrected pin of
-// whoever set it (src/pin-permissions.js).
+// page and Retry lookup require this. Native pin edits follow Jira edit rights.
 export const DISPATCH_PERMISSIONS = ['BROWSE_PROJECTS', 'ASSIGN_ISSUES'];
 
 // ── Sign in with Atlassian (OAuth 2.0, 3LO) ────────────────────────────────

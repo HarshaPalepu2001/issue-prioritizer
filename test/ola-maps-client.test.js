@@ -80,3 +80,16 @@ test('technician route planning preserves throttling so the client can retry rat
   api.fetch = async () => ({ ok: false, status: 429, headers: { get: () => '60' }, text: async () => 'provider unavailable' });
   await assert.rejects(fetchRouteMatrix(point(0), [point(1)]), error => error.status === 429 && error.retryAfterMs === 60000);
 });
+
+test('pairs Ola does not serve (422) are handed back, so another map can be asked; other failures are not', async () => {
+  process.env.OLA_MAPS_API_KEY = 'test';
+  const pairs = [{ from: point(1), to: point(10) }, { from: point(2), to: point(10) }];
+  api.fetch = async () => ({ ok: false, status: 422, text: async () => 'out of serviceable boundary' });
+  const notServed = [];
+  assert.equal(await fetchPairs(pairs, { byDestination: true, notServed }), null);
+  assert.deepEqual(notServed, pairs);
+  api.fetch = async () => ({ ok: false, status: 500, text: async () => 'boom' });
+  const failed = [];
+  assert.equal(await fetchPairs(pairs, { byDestination: true, notServed: failed }), null);
+  assert.deepEqual(failed, []);
+});

@@ -290,7 +290,7 @@ modules:
         One field visit's full audit trail: the 8 audit answers, completion,
         trip readings, refused taps, audit flags, exceptions, every other
         filled field, form answers, comments, changes, SLA clocks and
-        attachment details (not what is inside the files).
+        attachments (contents of small text files only).
       inputs:
         issueKey:
           title: Visit key
@@ -417,20 +417,19 @@ permissions:
           inScopeEUD: true
 
 app:
-  # TODO before 5 Jan 2027: with rovo:mcp, Forge will require app.rovo (how
-  # Rovo and other AI agents find Field Trip's tools). Forge CLI 14.x rejects
-  # it (`forge lint`: "app should NOT have additional property 'rovo'"). Forge
-  # CLI 16.1 accepts it, but needs Node 22.23.4+ or 24.22.1+ and a
-  # `forge login`. After upgrading both, uncomment:
-  # rovo:
-  #   tag: ftrip
-  #   description: Field service visits in Jira - audit trails, period counts, who should take a visit
-  #   keywords:
-  #     - field-service
-  #     - dispatch
-  #     - visit-audit
+  # How Rovo and other AI agents find Field Trip's tools. From 5 Jan 2027 Forge
+  # blocks deploys of an app with rovo:mcp that lacks it. Needs Forge CLI 16
+  # (14.x rejects it: "app should NOT have additional property 'rovo'").
+  # Limits: tag 8 characters, description 100, all keywords together 50.
+  rovo:
+    tag: ftrip
+    description: Field service visits in Jira - audit trails, period counts, who should take a visit
+    keywords:
+      - field-service
+      - dispatch
+      - visit-audit
   runtime:
     name: nodejs24.x
-    memoryMB: 256
+    memoryMB: 1024
     architecture: arm64
   id: ari:cloud:ecosystem::app/3216065c-522b-4e0a-9134-31d9dd5e46ff

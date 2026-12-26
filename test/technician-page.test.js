@@ -67,10 +67,10 @@ test('Distance has a Best trip / Round trip toggle and the round trip can save a
   assert.ok(!body.includes('`') && !body.includes('${'));
 });
 
-test('start and end day copy reflects Decision 8 (live location only during a trip)', () => {
+test('Start my day says it shares where you are once; live location only during a trip (Harsha, 27 Dec)', () => {
   const startBox = /<div id="startBox"[\s\S]*?<\/div>/.exec(TECHNICIAN_PAGE_HTML);
   assert.ok(startBox, '#startBox exists');
-  assert.match(startBox[0], /Marks you on duty for today\. Live location is shared only during a trip\./);
+  assert.match(startBox[0], /Shares where you are now, to order your jobs and help dispatch\. After that, your location is shared only during a trip\./);
 
   const endBox = /<div id="endBox"[\s\S]*?<\/div>/.exec(TECHNICIAN_PAGE_HTML);
   assert.ok(endBox, '#endBox exists');

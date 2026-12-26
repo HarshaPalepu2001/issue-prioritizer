@@ -21,7 +21,8 @@
 //   page of GRID_LIMITS.waitingRows) and every committed visit, paged to
 //   the end (bounded by the team: one page per 100)
 //   technician statuses (storage), cached geocodes (storage), at most
-//   GEOCODING_BATCH_SIZE new geocodes, and Ola Maps road legs for the
+//   GEOCODING_BATCH_SIZE new geocodes, and road legs (Ola Maps in India,
+//   Geoapify elsewhere at 1 credit per technician and visit) for the
 //   technicians on the oldest visits' rows (OLA_MAPS_SETTINGS
 //   maxDispatcherTickets), one request per visit per round, at most
 //   PLAN_SETTINGS.roadRounds rounds; a later round asks only for those who
@@ -38,12 +39,13 @@ import { readCachedJobs } from './jobs.js';
 import { readRegisteredTrips } from './visit-jira.js';
 import { locateTickets } from './geo.js';
 import { withDestinations } from './visit-destination.js';
-import { fetchPairs } from './ola-maps.js';
+import { fetchRoadLegs } from './route-matrix.js';
 import { learnTraffic } from './traffic.js';
 import { getDuty, listTechnicianLocations } from './sessions.js';
 import { getTransitionRules } from './workflow-rules.js';
 import { allSpaces, spaceById } from './spaces.js';
 import { ticketFields, toTicket } from './lib/tickets.js';
+import { ALL_AREAS } from './lib/fv-template.js';
 import { buildTransitionFields, jiraErrorText } from './lib/transition-screen.js';
 import { availablePool, briefAnswer, DECIDE_SETTINGS, decidePlanSettings, visitDispatchAnswer, waitingForMap } from './lib/rovo-decide.js';
 import {
@@ -73,7 +75,6 @@ import {
 // One space's visit fields, plus its Visit Region field.
 const onlySpace = (space) => ({ [String(space.id)]: space });
 const visitFields = (space) => [...new Set([...ticketFields(onlySpace(space)), ...(space.visit?.regions?.field ? [space.visit.regions.field] : [])])];
-const fetchDispatchLegs = (pairs) => fetchPairs(pairs, { byDestination: true });
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
 // Issue keys and account ids are checked before they reach a Jira path.
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
@@ -97,7 +98,7 @@ async function postAsUser(path, body, action) {
  * True when the viewer may browse and assign issues in this space. Jira
  * answers 404 for a project the viewer cannot see: that is a no.
  */
-async function viewerCanDispatch(space) {
+export async function viewerCanDispatch(space) {
   const response = await requestJiraWithDeadline(
     api.asUser(),
     route`/rest/api/3/mypermissions?projectId=${space.id}&permissions=${DISPATCH_PERMISSIONS.join(',')}`,
@@ -116,11 +117,16 @@ async function viewerCanDispatch(space) {
  */
 export async function dispatchSpaces(site) {
   const candidates = allSpaces(site?.spaces).filter((space) => dispatchStatuses(space));
-  const allowed = await Promise.all(candidates.map(viewerCanDispatch));
-  const spaces = candidates.filter((_, index) => allowed[index]);
-  if (!spaces.length) return [];
+  if (!candidates.length) return [];
+  // The names are read while Jira checks the permissions.
+  const [names, ...allowed] = await Promise.all([spaceNames(candidates), ...candidates.map((space) => viewerCanDispatch(space))]);
+  return candidates
+    .filter((_, index) => allowed[index])
+    .map((space) => ({ id: space.id, key: space.key, name: names.get(space.id) || space.key, entry: space }));
+}
 
-  // One read for every name; a space keeps its key if the read fails.
+/** Every space's name by id, in one read; a space keeps its key if the read fails. */
+async function spaceNames(spaces) {
   const names = new Map();
   try {
     const query = new URLSearchParams(spaces.map((space) => ['id', space.id]));
@@ -129,8 +135,7 @@ export async function dispatchSpaces(site) {
   } catch (error) {
     console.warn('Reading space names failed:', error.message);
   }
-
-  return spaces.map((space) => ({ id: space.id, key: space.key, name: names.get(space.id) || space.key, entry: space }));
+  return names;
 }
 
 /**
@@ -230,8 +235,8 @@ export async function loadDispatchGrid(requestedSpaceId, site) {
   ]);
   const { waitingRead, waitingRows, assignedRows, active, statuses, people, known, onDuty, measurable, states } = read;
 
-  // A first plan on straight-line distances says who is on each row; Ola
-  // Maps then measures those by road (one request per visit, the oldest
+  // A first plan on straight-line distances says who is on each row; the
+  // map then measures those by road (one request per visit, the oldest
   // visits first), and the plan is made again, until everyone on those
   // rows is measured by road. Everything else stays a road estimate, marked
   // on the page.
@@ -239,11 +244,14 @@ export async function loadDispatchGrid(requestedSpaceId, site) {
   const planWith = (travelMatrix) =>
     buildPlan({ waiting: waitingRows, assigned: assignedRows, technicians: measurable, states, travelMatrix, centres });
   const points = new Map([...waitingRows, ...assignedRows].map((ticket) => [ticket.key, visitPoint(ticket)]));
-  const { plan, travelMatrix } = await measureByRoad(planWith, points, measurable, fetchDispatchLegs, {
+  const measuring = measureByRoad(planWith, points, measurable, fetchRoadLegs, {
     limit: OLA_MAPS_SETTINGS.maxDispatcherTickets
   });
-  // These drive times also teach the app the city's traffic (src/traffic.js).
-  await learnTraffic(travelMatrix, new Date(), site.timeZone);
+  // Ola's drive times also teach the app the city's traffic (src/traffic.js).
+  const [{ plan, travelMatrix }] = await Promise.all([
+    measuring,
+    learnTraffic(measuring.then((measured) => measured.travelMatrix), new Date(), site.timeZone)
+  ]);
   const onDutyIds = new Set(onDuty.map((tech) => tech.accountId));
 
   return {
@@ -267,7 +275,7 @@ export async function loadDispatchGrid(requestedSpaceId, site) {
     freeByRegion: freeByRegion({ technicians: measurable, states, assigned: assignedRows, centres }),
     reachKm: PLAN_SETTINGS.reachKm,
     measuredAt: new Date().toISOString(),
-    distanceSource: travelMatrix ? 'ola_maps' : 'estimate'
+    distanceSource: travelMatrix ? 'road' : 'estimate'
   };
 }
 
@@ -275,7 +283,8 @@ export async function loadDispatchGrid(requestedSpaceId, site) {
  * "Let Rovo decide" (src/rovo-actions.js get-dispatch-brief): for the
  * oldest unassigned visits of one space the viewer may dispatch in, the
  * available technicians (on duty, fresh position, not on the way), up to 15
- * each, every one measured by Ola road. With `visitKey` (a run started from
+ * each, measured by road (a road estimate, marked as one, when the map does
+ * not answer). With `visitKey` (a run started from
  * the Field Trip panel on that visit) the brief covers that one visit.
  * Returns the brief (lib/rovo-decide.js briefAnswer) or { error }.
  */
@@ -292,7 +301,7 @@ export async function loadDecideBrief(spaceId, { visitKey = null } = {}, site) {
  * may dispatch in). For one visit: that visit is the only row, even when it
  * is already assigned (the plan then offers who else could take it).
  * Cost for one visit: the reads of readSpace with a one-issue search, and
- * one Ola Maps request for at most DECIDE_SETTINGS.candidates pairs.
+ * one map request for at most DECIDE_SETTINGS.candidates pairs.
  */
 async function decideFor(space, { visitKey = null } = {}, site) {
   const { waitingRows, assignedRows, measurable, states, openVisits } = await readSpace(space, { visitKey }, site);
@@ -308,12 +317,15 @@ async function decideFor(space, { visitKey = null } = {}, site) {
   const planWith = (travelMatrix) =>
     buildPlan({ waiting: rows, assigned: assignedRows, technicians: pool, states, travelMatrix, centres, plan: decidePlanSettings });
   const points = new Map(rows.map((ticket) => [ticket.key, visitPoint(ticket)]));
-  const { plan, travelMatrix } = await measureByRoad(planWith, points, pool, fetchDispatchLegs, {
+  const measuring = measureByRoad(planWith, points, pool, fetchRoadLegs, {
     limit: rows.length,
     onRow: decidePlanSettings.onRow,
     maxRounds: Infinity
   });
-  await learnTraffic(travelMatrix, new Date(), site.timeZone);
+  const [{ plan }] = await Promise.all([
+    measuring,
+    learnTraffic(measuring.then((measured) => measured.travelMatrix), new Date(), site.timeZone)
+  ]);
 
   const brief = briefAnswer({
     space: { key: space.key },
@@ -333,17 +345,21 @@ async function decideFor(space, { visitKey = null } = {}, site) {
  * for a viewer who may assign visits in its space. { mode: 'none' } for an
  * issue outside a field visit space, a viewer who may not assign there, or
  * a visit that can't be assigned any more (its trip has started): the
- * panel then shows only the trip. Reads Jira as the viewer.
- * Cost: 1 issue read and 1 permission check, then decideFor's reads; none
- * of it for a status that can't be assigned.
+ * panel then shows only the trip. Reads Jira as the viewer. `projectId`: the
+ * issue's project, from Forge's context.
+ * Cost: nothing in any other project; else 1 issue read and 1 permission
+ * check together, then decideFor's reads for a visit that can be assigned.
  */
-export async function loadVisitDispatch(issueKey, site) {
-  if (!ISSUE_KEY.test(issueKey || '')) return { mode: 'none' };
-  const issue = await getAsUser(route`/rest/api/3/issue/${issueKey}?fields=project,status`, `Loading ${issueKey}`);
-  const space = spaceById(issue.fields?.project?.id, site?.spaces);
+export async function loadVisitDispatch(issueKey, projectId, site) {
+  const space = spaceById(projectId, site?.spaces);
   const statuses = dispatchStatuses(space);
-  if (!statuses || !statuses.assignable.includes(String(issue.fields?.status?.id))) return { mode: 'none' };
-  if (!(await viewerCanDispatch(space))) return { mode: 'none' };
+  if (!statuses || !ISSUE_KEY.test(issueKey || '')) return { mode: 'none' };
+  const [issue, allowed] = await Promise.all([
+    getAsUser(route`/rest/api/3/issue/${issueKey}?fields=project,status`, `Loading ${issueKey}`),
+    viewerCanDispatch(space)
+  ]);
+  const { project, status } = issue.fields || {};
+  if (!allowed || String(project?.id) !== String(space.id) || !statuses.assignable.includes(String(status?.id))) return { mode: 'none' };
 
   const { brief, plan } = await decideFor(space, { visitKey: issueKey }, site);
   return visitDispatchAnswer({ space: { id: space.id, key: space.key }, brief, plan });
@@ -619,13 +635,17 @@ async function changedSince(issueKey, accountId, { space, statuses }, { expected
  * sent, and Visit Region from `region` when none was chosen), or change the
  * assignee while it is Assigned. Jira checks every permission and
  * validator; its refusal is passed back word for word.
+ * "Assign all" (`fromPlan`) and the Dispatcher (`withoutForm`) show nobody
+ * the screen's fields. In a space with no region centres (every space Set up
+ * makes) nothing says which region a visit is in, so they send All areas,
+ * when the field has it. On the page's own form the person picks.
  * The page sends `expectedAssignee` (who it showed, null for nobody) and,
  * for "Assign all", `fromPlan`: changedSince checks them right before the
  * write, so a stale page never replaces someone's assignment. Without
  * either (a Rovo action), the assignment is made as asked.
  * Returns { ok: true } or { ok: false, error }.
  */
-export async function assignVisit(issueKey, accountId, values, region, { fromPlan = false, expectedAssignee, notOnTrip = false } = {}, site) {
+export async function assignVisit(issueKey, accountId, values, region, { fromPlan = false, expectedAssignee, notOnTrip = false, withoutForm = false } = {}, site) {
   if (!ACCOUNT_ID.test(accountId || '')) return { ok: false, error: 'Unexpected technician.' };
 
   const context = await assignContext(issueKey, site);
@@ -653,7 +673,9 @@ export async function assignVisit(issueKey, accountId, values, region, { fromPla
       });
     } else {
       // Only the fields the plan asked for are taken from the page.
-      const built = buildTransitionFields(plan.fields, withRegion(plan.fields, values, space, region));
+      const hasNoRegions = !space.visit?.regions?.centres?.length;
+      const placed = region || ((fromPlan || withoutForm) && hasNoRegions ? ALL_AREAS : null);
+      const built = buildTransitionFields(plan.fields, withRegion(plan.fields, values, space, placed));
       if (!built.ok) return { ok: false, error: built.error };
       response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}/transitions`, {
         method: 'POST',

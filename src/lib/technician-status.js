@@ -4,10 +4,14 @@
 // The records are kept apart so that no write can undo another one:
 //   duty     { onDuty, dayStartedAt, dayEndedAt }  written only by "start my
 //            day" and "end my day"
-//   position { latitude, longitude, accuracy, recordedAt, receivedAt }
-//            written only by location uploads and arrivals. After a trip,
-//            lib/mobile-trips.js endedPosition: the visit's site, with
-//            `isApproximate` and the technician's `arrival` where known
+//   position { latitude, longitude, accuracy, recordedAt, receivedAt, kind }
+//            where the technician was last (lastKnownPosition below). kind:
+//            'gps'  their open trip's live reading
+//            'site' the visit their last trip ended at, with `isApproximate`
+//                   and their `arrival` where known (lib/mobile-trips.js
+//                   endedPosition)
+//            'day'  where they pressed "start my day" (Harsha, 27 Dec)
+//            none   an arrival on a plain job
 //   jobs     { nextJob, currentJob, openJobs }  written by job actions
 //
 // A technician's live position is shared only while they are on duty, and
@@ -57,6 +61,16 @@ export function doneToday(doneList, now, timeZone) {
 export function addDone(doneList, entry, timeZone) {
   const kept = doneToday(doneList, entry.doneAt, timeZone).filter((item) => item.key !== entry.key);
   return [...kept, { key: entry.key, summary: entry.summary || '', doneAt: entry.doneAt }];
+}
+
+/**
+ * Where dispatch measures a technician from: their trip's own position while
+ * it is open; after it, the newer of where it ended and `position`, the last
+ * one kept outside trips. `trip` is their last one (lib/mobile-trips.js lastTrip).
+ */
+export function lastKnownPosition(trip, tripPosition, position) {
+  const isOpen = Boolean(trip) && !trip.endedAt;
+  return !position || isOpen || trip?.endedAt > position.receivedAt ? tripPosition ?? null : position;
 }
 
 /** True when a stored position is an active trip GPS fix or belongs to the current day on duty. */

@@ -109,14 +109,14 @@ export function candidatePairs(points, technicians, perPoint) {
  * shows comes from here, so the queue page and the technician app always give
  * the same numbers for the same two points.
  *
- * Uses Ola Maps' road leg from `travelMatrix` when it has one (`byRoad:
- * true`). Otherwise a road estimate: the straight line stretched by
+ * Uses the road leg from `travelMatrix` (Ola Maps or Geoapify) when it has
+ * one (`byRoad: true`). Otherwise, also where there is no road, an estimate: the straight line stretched by
  * `settings.roadFactor`, driven at `settings.averageSpeedKmh` (`byRoad:
  * false`). Returns unrounded `{ distanceKm, travelMinutes, byRoad }`.
  */
 export function travelBetween(from, to, settings = ROUTE_SETTINGS, travelMatrix = null) {
   const roadLeg = travelMatrix?.get(pairKey(from, to)) ?? null;
-  if (roadLeg) {
+  if (roadLeg && !roadLeg.noRoad) {
     return { distanceKm: roadLeg.distanceKm, travelMinutes: roadLeg.travelMinutes, byRoad: true };
   }
 
@@ -136,9 +136,9 @@ export function roundTravel(travel) {
  * Find the closest technician to a point. `technicians` is a list of
  * `{ accountId, displayName, latitude, longitude, ... }`.
  *
- * When `travelMatrix` (from Ola Maps) has a road leg from at least one
- * technician to `point`, only technicians with a road leg are compared, by
- * road distance. Road and estimated distances are never compared with each
+ * A technician with no road to `point` is left out. When `travelMatrix` has a
+ * road leg from at least one technician to `point`, only technicians with a
+ * road leg are compared, by road distance. Road and estimated distances are never compared with each
  * other, because the estimate can be shorter and would win unfairly. Without
  * any road leg, the road estimate is used for everyone.
  *
@@ -151,7 +151,7 @@ export function nearestTechnician(point, technicians, travelMatrix = null, setti
   }
 
   const candidates = technicians
-    .filter((tech) => isValidCoordinate(tech.latitude, tech.longitude))
+    .filter((tech) => isValidCoordinate(tech.latitude, tech.longitude) && !travelMatrix?.get(pairKey(tech, point))?.noRoad)
     .map((tech) => ({ tech, travel: travelBetween(tech, point, settings, travelMatrix) }));
 
   const byRoad = candidates.filter((candidate) => candidate.travel.byRoad);

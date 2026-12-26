@@ -1,14 +1,7 @@
 // Distance Prioritizer: JSM queue page (Custom UI, runs inside Jira).
 //
-// What this page does:
-//   - Shows every technician's day the way the technician sees it on their
-//     phone: one progress bar per technician, cut into one segment per job
-//     (green done, blue on site, striped blue on the way, grey to do), with
-//     where they are and what is next.
-//   - Lists DIST requests with their status, SLA, customer address and pin,
-//     and the nearest on-duty technician by road.
-//   - Shows the technician web app's address. Technicians work entirely from
-//     that app on their phone; their changes arrive here as normal JSM updates.
+// The team, progress and nearby technicians all come from the same queue
+// read. Only jobs the viewer can see in this project count towards progress.
 //
 // The look follows the Atlassian Design System (colours, lozenges, tables),
 // so the page sits naturally inside Jira and matches the technician app.
@@ -156,7 +149,7 @@ function DayBar({ done, total }) {
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent}
-      aria-valuetext={total === 0 ? 'No jobs today' : `${percent}% done, ${done} of ${total} jobs`}
+      aria-valuetext={total === 0 ? 'No jobs shown' : `${percent}% done, ${done} of ${total} jobs`}
     >
       <span className="fill" style={{ width: `${percent}%` }} />
     </div>
@@ -191,7 +184,7 @@ function Doing({ technician }) {
       </span>
     );
   }
-  return <span className="subtlest">No open jobs</span>;
+  return <span className="subtlest">No current or next job shown</span>;
 }
 
 function TechnicianDays({ technicians }) {
@@ -226,7 +219,7 @@ function TechnicianDays({ technicians }) {
             </div>
             <div className="progress">
               <div className="count">
-                {total === 0 ? 'No jobs today' : (
+                {total === 0 ? 'No jobs shown' : (
                   <><b className="num">{Math.round((100 * done) / total)}%</b> done · {done} of {total}</>
                 )}
               </div>
@@ -280,7 +273,7 @@ function Requests({ tickets }) {
 
       {shown.length === 0 ? (
         <div className="empty-state">
-          <strong>{tickets.length === 0 ? 'No requests with a Customer Address in DIST.' : `No ${active.label.toLowerCase()} requests.`}</strong>
+          <strong>{tickets.length === 0 ? 'No requests with an address in this project.' : `No ${active.label.toLowerCase()} requests.`}</strong>
           {tickets.length === 0 && <p>Requests appear here once customers enter an address on the request form.</p>}
         </div>
       ) : (
@@ -423,32 +416,29 @@ function App() {
   const [geoMessage, setGeoMessage] = useState('');
   const [lastUpdated, setLastUpdated] = useState(null);
 
+  async function readQueue() {
+    const result = await invoke('getProjectTickets');
+    if (!result?.success) throw new Error(result?.message || 'Unable to retrieve Jira tickets.');
+    setTickets(result.tickets || []);
+    setTechnicians(result.technicians || []);
+    return result;
+  }
+
   async function loadData(showLoading = false) {
     if (showLoading) setLoading(true);
-    setError('');
 
     try {
-      const [ticketResult, technicianResult] = await Promise.all([
-        invoke('getProjectTickets'),
-        invoke('listTechnicians')
-      ]);
-
-      if (!ticketResult?.success) {
-        setError(ticketResult?.message || 'Unable to retrieve Jira tickets.');
-        return;
-      }
-
-      setTickets(ticketResult.tickets || []);
-      setTechnicians(technicianResult?.technicians || []);
+      const ticketResult = await readQueue();
+      setError('');
 
       // Geocode a few new addresses, then reload so they show up.
       if (ticketResult.pendingGeocoding > 0) {
         setGeoMessage('Converting customer addresses into map pins…');
-        const geoResult = await invoke('geocodePendingTickets');
+        // The queue is on the page by now, so a failure here only says so.
+        try {
+          const geoResult = await invoke('geocodePendingTickets');
+          if (!geoResult?.success) throw new Error(geoResult?.message);
 
-        if (!geoResult?.success) {
-          setGeoMessage(geoResult?.message || 'Address conversion could not be completed.');
-        } else {
           const results = geoResult.results || [];
           const converted = results.filter((item) => item.success).length;
           // The map did not answer: that says nothing about the address.
@@ -460,8 +450,9 @@ function App() {
               `${geoResult.remaining} left for the next check.`
           );
 
-          const refreshed = await invoke('getProjectTickets');
-          if (refreshed?.success) setTickets(refreshed.tickets || []);
+          await readQueue();
+        } catch (err) {
+          setGeoMessage(err.message || 'Address conversion could not be completed.');
         }
       } else {
         setGeoMessage('');
@@ -469,7 +460,10 @@ function App() {
 
       setLastUpdated(new Date());
     } catch (err) {
-      console.error('Dashboard error:', err);
+      setTickets([]);
+      setTechnicians([]);
+      setGeoMessage('');
+      setLastUpdated(null);
       setError(err.message || 'Something went wrong.');
     } finally {
       setLoading(false);
@@ -492,7 +486,7 @@ function App() {
           <h1>Field today</h1>
           <p className="subtle">
             {loading && !lastUpdated
-              ? 'Loading DIST requests and technicians…'
+              ? 'Loading requests and technicians…'
               : `${onDuty.length} of ${technicians.length} technicians on duty · ${doneToday} ${doneToday === 1 ? 'job' : 'jobs'} done today`}
           </p>
         </div>
@@ -515,7 +509,7 @@ function App() {
         !error && (
           <>
             <section aria-labelledby="days-heading">
-              <h2 id="days-heading">Technicians&apos; days</h2>
+              <h2 id="days-heading">Technicians · jobs in this queue</h2>
               <TechnicianDays technicians={technicians} />
             </section>
 

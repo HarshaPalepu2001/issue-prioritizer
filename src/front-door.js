@@ -4,13 +4,13 @@
 //                                  on each of its Field Trip spaces, as the app
 //                                  (project property; one PUT per space, the
 //                                  same value each time, so it is always true).
-//   shareUrl()                     the link to hand technicians: FRONT_DOOR_URL
-//                                  when it is set and is this app's door,
-//                                  otherwise this installation's own link.
+//   shareUrl()                     the link to hand technicians, the same for
+//                                  every site: TECHNICIAN_APP_URL (config.js).
 
 import api, { route } from '@forge/api';
 import { getAppUrl } from './atlassian-auth.js';
-import { LINK_PROPERTY, appIdOf, frontDoorUrl, linkValue } from './lib/front-door.js';
+import { TECHNICIAN_APP_URL } from './config.js';
+import { LINK_PROPERTY, linkValue } from './lib/front-door.js';
 
 /**
  * Write this installation's link on each space (keys of `spaces`: project
@@ -36,11 +36,7 @@ export async function publishTechnicianLink(spaces) {
   }
 }
 
-/** The technician link to share: the front door when set up, else this installation's own. */
+/** The single technician link shown and shared across every site and install. */
 export async function shareUrl() {
-  const own = await getAppUrl();
-  const value = process.env.FRONT_DOOR_URL || '';
-  const door = frontDoorUrl(value, appIdOf(own));
-  if (value && !door) console.warn('FRONT_DOOR_URL is not this app\'s door link (…/x1/<token>/go); sharing this site\'s own link.');
-  return door || own;
+  return TECHNICIAN_APP_URL;
 }

@@ -143,3 +143,19 @@ test('combineStatus and forDispatcher keep site and legacy techpos positions hid
   assert.equal(forDispatcher({ accountId: 'a', onDuty: false, positionKind: 'site', ...position }).latitude, null);
   assert.equal(forDispatcher({ accountId: 'a', onDuty: false, ...position }).latitude, null);
 });
+
+test('lastKnownPosition: an open trip has the last word, then whichever is newer', async () => {
+  const { lastKnownPosition } = await import('../src/lib/technician-status.js');
+  const day = { kind: 'day', receivedAt: '2026-12-27T08:00:00.000Z' };
+  const site = { kind: 'site', receivedAt: '2026-12-27T10:00:00.000Z' };
+  const gps = { kind: 'gps', receivedAt: '2026-12-27T09:00:00.000Z' };
+  const yesterday = '2026-12-26T17:00:00.000Z';
+
+  assert.equal(lastKnownPosition(null, null, day), day, 'no trip yet');
+  assert.equal(lastKnownPosition({ phase: 'ended', endedAt: yesterday }, { kind: 'site', receivedAt: yesterday }, day), day, 'the last trip was yesterday');
+  assert.equal(lastKnownPosition({ phase: 'ended', endedAt: site.receivedAt }, site, day), site, 'a visit since');
+  assert.equal(lastKnownPosition({ phase: 'active' }, gps, day), gps);
+  for (const phase of ['starting', 'active', 'ending', 'interrupted']) assert.equal(lastKnownPosition({ phase }, null, day), null, `${phase}: on the road, so not where the day began`);
+  assert.equal(lastKnownPosition({ phase: 'abandoned', endedAt: site.receivedAt }, null, day), null, 'they have moved since');
+  assert.equal(lastKnownPosition(null, null, undefined), null);
+});

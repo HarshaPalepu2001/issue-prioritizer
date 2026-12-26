@@ -6,7 +6,8 @@
 // Add ?fail=workflow to the URL to see a failed step and Retry,
 // ?admin=no for a non-admin, ?resume=1 for an unfinished run,
 // ?finished=1 for a finished one (start screen: another space, summary),
-// ?finish=done to pass Finish in Jira on the first check.
+// ?finish=done to pass Finish in Jira on the first check, ?finish=slas for
+// SLAs made and the portal still left.
 
 import React from 'react';
 import { SETUP_STEPS } from './setupSteps';
@@ -106,6 +107,7 @@ function fakeServer() {
           ],
           failed: { step, message: '2 Jira configurations are left.' }
         };
+        if (params.get('finish') === 'slas') run.finish[1] = { ...run.finish[1], ok: true, detail: null };
         return run;
       }
       if (failOnce === step) {

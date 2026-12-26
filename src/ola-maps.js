@@ -32,11 +32,16 @@ import { requestWithDeadline } from './lib/request.js';
 // Ola's per-minute rate limit.
 const PARALLEL_REQUESTS = 3;
 
+// Ola's answer when a place in the request is outside its area.
+const NOT_SERVED = 422;
+
 /**
  * Send one Distance Matrix request (at most 50 pairs). Returns a Map of the
  * legs Ola Maps answered (see parseDistanceMatrixResponse), or null on error.
+ * With `notServed` (a list), the pairs of a request Ola refuses because a
+ * place is outside its area are added to it.
  */
-async function requestMatrix({ origins, destinations }, apiKey, basic, strict = false) {
+async function requestMatrix({ origins, destinations }, apiKey, basic, { strict = false, notServed = null } = {}) {
   const url = buildDistanceMatrixUrl({ origins, destinations, apiKey, basic });
 
   try {
@@ -47,6 +52,10 @@ async function requestMatrix({ origins, destinations }, apiKey, basic, strict = 
       }
     });
 
+    if (notServed && response.status === NOT_SERVED) {
+      notServed.push(...origins.flatMap((from) => destinations.map((to) => ({ from, to }))));
+      return null;
+    }
     if (!response.ok) {
       console.error(`Ola Maps Distance Matrix returned ${response.status}.`);
       return null;
@@ -66,7 +75,7 @@ async function requestMatrix({ origins, destinations }, apiKey, basic, strict = 
  * a time, and merge every leg that came back into one Map. Returns null when
  * the API key is missing or no leg came back at all.
  */
-async function runRequests(requests, basic = OLA_MAPS_SETTINGS.useBasicMatrix, { strict = false } = {}) {
+async function runRequests(requests, basic = OLA_MAPS_SETTINGS.useBasicMatrix, options = {}) {
   const apiKey = process.env.OLA_MAPS_API_KEY;
   if (!apiKey || requests.length === 0) {
     return null;
@@ -76,7 +85,7 @@ async function runRequests(requests, basic = OLA_MAPS_SETTINGS.useBasicMatrix, {
 
   for (let i = 0; i < requests.length; i += PARALLEL_REQUESTS) {
     const batch = requests.slice(i, i + PARALLEL_REQUESTS);
-    const results = await Promise.all(batch.map((request) => requestMatrix(request, apiKey, basic, strict)));
+    const results = await Promise.all(batch.map((request) => requestMatrix(request, apiKey, basic, options)));
 
     for (const legs of results) {
       if (!legs) continue;
@@ -141,7 +150,7 @@ export async function fetchDistanceMatrix(origins, destinations, options = {}) {
  * technicians). Pairs are grouped by starting point so each request has one
  * origin and up to 50 destinations, or with `byDestination` by end point
  * (up to 50 origins each). Returns the same Map as fetchDistanceMatrix, or
- * null.
+ * null. `notServed`: see requestMatrix.
  */
 export async function fetchPairs(pairs, options = {}) {
   // byDestination: one request per end point (many origins to one visit),
@@ -150,7 +159,7 @@ export async function fetchPairs(pairs, options = {}) {
     ? groupPairsByDestination(pairs).flatMap(({ destination, origins }) => splitMatrix(origins, [destination]))
     : groupPairsByOrigin(pairs).flatMap(({ origin, destinations }) => splitMatrix([origin], destinations));
 
-  return runRequests(requests, options.basic);
+  return runRequests(requests, options.basic, { notServed: options.notServed });
 }
 
 /**
@@ -158,13 +167,14 @@ export async function fetchPairs(pairs, options = {}) {
  * across `jobs`. Origins include the start plus each located job so
  * multi-stop legs (origin → job1 → job2 → …) all have road distances and
  * ETAs. With `end` (a round trip's base), the legs from each job back to it
- * are asked too.
+ * are asked too. `notServed`: see requestMatrix. India only: a technician's
+ * list goes through src/route-matrix.js.
  */
 export async function fetchRouteMatrix(origin, jobs, end = null, options = {}) {
   return runRequests(routeMatrixRequests(origin, jobs, end, {
     orderedJobs: options.orderedJobs,
     maxStops: OLA_MAPS_SETTINGS.maxMatrixPoints
-  }), OLA_MAPS_SETTINGS.useBasicMatrix, { strict: true });
+  }), OLA_MAPS_SETTINGS.useBasicMatrix, { strict: true, notServed: options.notServed });
 }
 
 /**

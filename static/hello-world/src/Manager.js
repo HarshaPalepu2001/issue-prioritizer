@@ -60,9 +60,11 @@ export function ageText(isoTime, now) {
   return `${Math.floor(hours / 24)}d ${hours % 24}h`;
 }
 
-/** "11:40" in the viewer's own time. */
+/** "11:40" in the viewer's own time, with the date when it is not today. */
 function clockText(isoTime) {
-  return new Date(isoTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const time = new Date(isoTime);
+  const day = time.toDateString() === new Date().toDateString() ? {} : { day: 'numeric', month: 'short' };
+  return time.toLocaleString([], { ...day, hour: '2-digit', minute: '2-digit' });
 }
 
 /** True when an SLA clock on the visit has run out or is about to. */
@@ -88,7 +90,7 @@ export function openIssue(key) {
 export function kmText(option) {
   return `${isEstimate(option) ? '~' : ''}${option.km.toFixed(1)}`;
 }
-function travelWords(option) {
+export function travelWords(option) {
   const seen = option.fromApproximate
     ? ', from the approximate pin of their last visit'
     : option.seenAt ? `, from where they were at ${clockText(option.seenAt)}` : '';
@@ -137,7 +139,7 @@ function needsWords(row, reachKm) {
   switch (row.needs) {
     case 'far': return `Nobody on duty within ${reachKm} km`;
     case 'busy': return 'Everyone near already has a visit';
-    case 'nobody': return 'Nobody on duty';
+    case 'nobody': return 'Nobody on duty with a recent position';
     case 'location': return row.pinNote?.text || 'No site location';
     default: return '';
   }
@@ -876,7 +878,7 @@ export default function Manager() {
           <thead>
             <tr>
               <th scope="col" className="visit corner">
-                <span className="num">{data.distanceSource === 'ola_maps' ? 'Road km' : 'Est. km'} · {clockText(data.measuredAt)}</span>
+                <span className="num">{data.distanceSource === 'road' ? 'Road km' : 'Est. km'} · {clockText(data.measuredAt)}</span>
               </th>
               <th scope="colgroup" colSpan={ON_ROW}>{nobodyOnDuty ? 'No technician on duty' : 'Nearest technicians'}</th>
               <th />
@@ -926,6 +928,11 @@ export default function Manager() {
           {anyEstimate && <span>~ estimate</span>}
         </footer>
       )}
+      {/* Geoapify's terms ask for both. */}
+      <p className="subtlest small">
+        Powered by <button type="button" className="link" onClick={() => router.open('https://www.geoapify.com/')}>Geoapify</button>
+        , © <button type="button" className="link" onClick={() => router.open('https://www.openstreetmap.org/copyright')}>OpenStreetMap</button> contributors
+      </p>
     </main>
   );
 }

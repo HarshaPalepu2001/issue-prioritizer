@@ -24,11 +24,14 @@ export const FIELD_TYPES = {
   multiselect: { type: `${T}multiselect`, searcherKey: `${T}multiselectsearcher` }
 };
 
+/** The Visit Region of a visit in a space that has not split its area into regions. */
+export const ALL_AREAS = 'All areas';
+
 // Owned by people (they fill them in on the portal or a transition screen).
 const PEOPLE_FIELDS = [
   { key: 'siteAddress', name: 'Site Address', type: 'paragraph', about: "The customer's address. Field Trip pins it on the map." },
   { key: 'visitType', name: 'Visit Type', type: 'select', options: ['Installation', 'Repair', 'Inspection', 'Preventive maintenance', 'Other'] },
-  { key: 'visitRegion', name: 'Visit Region', type: 'select', options: ['All areas', 'North', 'South', 'East', 'West', 'Central'] },
+  { key: 'visitRegion', name: 'Visit Region', type: 'select', options: [ALL_AREAS, 'North', 'South', 'East', 'West', 'Central'] },
   { key: 'preferredVisitDate', name: 'Preferred Visit Date', type: 'date' },
   { key: 'workSummary', name: 'Work Summary', type: 'paragraph', about: 'What the technician did on site.' },
   { key: 'customerSignOffName', name: 'Customer Sign-off Name', type: 'text' },

@@ -33,10 +33,12 @@
 //
 // Exact: both answers of ONE attempt are 'premises', Geoapify at confidence
 // MIN_EXACT_CONFIDENCE or more, at most AGREE_WITHIN_M apart (unrounded).
-// Otherwise, after the last attempt, the best evidence decides: what it
-// identifies, then how many answers stand within 50 m of it. Points are
-// never averaged. Geoapify breaks a tie within 50 m, or through 1 km for
-// two maps identifying the premises or campus. The latter is approximate.
+// Otherwise, after the last attempt (Harsha, 27 December 2026): the attempt
+// whose two answers are least apart, and the better of that pair is the
+// approximate pin; over MOST_APART_M apart there is no pin. What an attempt
+// found comes first: two maps agreeing on the middle of the street are no
+// nearer the customer than a building they place 80 m apart. Points are never
+// averaged. Geoapify wins between equals.
 //
 // Reason codes (PIN_REASONS). The UI, metrics and audit give them words:
 //   exact        maps-agree           both maps, one attempt, within 50 m
@@ -50,6 +52,7 @@
 //                                     name or locality that fits in part)
 //                landmark-only        only a landmark the address mentions
 //                street-agreed        only the street, both maps within 50 m
+//                                     (further apart: maps-apart)
 //                locality-only        only the village or locality
 //   unresolved   address-too-long     over MAX_ADDRESS_LENGTH characters
 //                pin-missing          no six-digit PIN in the address
@@ -58,7 +61,7 @@
 //                pin-mismatch         found only outside the address's PIN
 //                address-mismatch     found in the PIN, but not this place
 //                street-unconfirmed   one map found the street, no more
-//                maps-conflict        answers too far apart to choose between
+//                maps-conflict        answers over 1 km apart in every attempt
 //                country-unclear      not used here: for the worker, when
 //                                     countryForLookup stays 'unknown'
 //   unavailable  maps-unavailable     a map could not answer; a retry may help
@@ -110,8 +113,8 @@ export const PIN_REASONS = Object.freeze([
 /** Paired attempts per lookup: six map calls at most. */
 export const MAX_ATTEMPTS = 3;
 
-/** Over this far apart, only a building that is surely the right one counts. */
-const FAR_APART_M = 1000;
+/** Further apart than this, the maps have not found the place (Harsha, 27 December 2026). */
+const MOST_APART_M = 1000;
 
 // ── Which country ─────────────────────────────────────────────────────────
 
@@ -236,10 +239,33 @@ function focusedQuery(query) {
 }
 
 /**
+ * Two shorter searches, for maps that mix up the whole address: the building
+ * with only its town and PIN, and the house on its street without the
+ * building's name. Only those the address has.
+ */
+function halves(query) {
+  const parts = query.split(', ');
+  const read = parts.map((part) => readAddress(part));
+  const isName = (part) => !/\d/.test(part) && coreName(words(part)).length > 0;
+  const street = read.findIndex(({ streets }) => streets.length);
+  // "12 Example Road" or "12, Example Road".
+  const house = read[street - 1]?.houses.length ? street - 1 : street;
+  const upTo = street < 0 ? 1 : house;
+  if (!parts.slice(0, upTo).some(isName)) return [];
+  const town = parts.findIndex((part) => readPins(part).length) - 1;
+  return [
+    [...parts.slice(0, upTo), ...parts.slice(Math.max(upTo, town))],
+    read[house]?.houses.length ? parts.slice(house) : []
+  ].map((half) => half.join(', '));
+}
+
+/**
  * The searches for an Indian address, at most MAX_ATTEMPTS: the address
  * exactly as written, the same tidied (spacing, commas, abbreviations with
- * one meaning), and that without landmarks, floors, phone numbers and
- * directions. Gates, towers, blocks and house numbers stay in all of them.
+ * one meaning), that without landmarks, floors, phone numbers and directions,
+ * and, when these are fewer than three, its halves. Gates, towers, blocks and
+ * house numbers stay in all but the halves; answers are judged by the whole
+ * address whatever was searched.
  *
  * Only different searches are listed, so the list can be shorter than the
  * attempts. Attempt n uses queries[n]. Past the end of the list there is
@@ -250,7 +276,8 @@ function focusedQuery(query) {
 export function queriesForIndia(address) {
   if (typeof address !== 'string' || !address.trim() || address.length > MAX_ADDRESS_LENGTH) return [];
   const normalised = normalisedQuery(address);
-  return [...new Set([address, normalised, focusedQuery(normalised)])].filter((query) => query.trim()).slice(0, MAX_ATTEMPTS);
+  const focused = focusedQuery(normalised);
+  return [...new Set([address, normalised, focused, ...halves(focused)])].filter((query) => query.trim()).slice(0, MAX_ATTEMPTS);
 }
 
 // ── One match against the address ─────────────────────────────────────────
@@ -396,7 +423,7 @@ function isWantedPlace(facts, match, kind) {
 
 /**
  * What a match proves: { drop } with why it cannot be used ('point', 'pin'
- * or 'address'), or the evidence { level, detail, sure, confirmsParts, … }.
+ * or 'address'), or the evidence { level, detail, confirmsParts, isConfident }.
  */
 function judge(facts, match, source) {
   if (!Number.isFinite(match?.latitude) || !Number.isFinite(match?.longitude) || !inIndia(match) || match.countryCode !== 'in') return { drop: 'point' };
@@ -420,7 +447,6 @@ function judge(facts, match, source) {
     source,
     point: { latitude: match.latitude, longitude: match.longitude },
     level,
-    sure: false,
     confirmsParts,
     isConfident: source !== 'geoapify' || (Number.isFinite(match.confidence) && match.confidence >= MIN_EXACT_CONFIDENCE),
     ...extra
@@ -451,8 +477,7 @@ function judge(facts, match, source) {
       const facets = [byName, house === 'match', street.status === 'match', locality === 'match', facts.premises.size > 0 && confirmsParts];
       return evidence(isPremises ? LEVEL.premises : LEVEL.campus, {
         detail: facets.filter(Boolean).length,
-        confirmsParts: confirmsParts && isExplained,
-        sure: isIdentified && street.status !== 'differs' && (locality === 'match' || locality === 'unnamed')
+        confirmsParts: confirmsParts && isExplained
       });
     }
     if (house === 'unclear') return { drop: 'address' };
@@ -468,7 +493,7 @@ function judge(facts, match, source) {
 
 const SOURCES = ['geoapify', 'ola'];
 const apart = (a, b) => metresBetween(a.point, b.point);
-const strength = (evidence) => [evidence.level, evidence.detail, evidence.isConfident ? 1 : 0, evidence.support ?? 0];
+const strength = (evidence) => [evidence.level, evidence.detail, evidence.isConfident ? 1 : 0];
 /** Above 0 when `a` is the better evidence, 0 when they are equal. */
 function compare(a, b) {
   const [mine, theirs] = [strength(a), strength(b)];
@@ -488,53 +513,33 @@ function exactFrom([geoapify, ola]) {
   return apartM <= AGREE_WITHIN_M ? decision('exact', 'maps-agree', compare(ola, geoapify) > 0 ? ola : geoapify, apartM) : null;
 }
 
-/**
- * Both maps must support the premises or campus to extend a tie to 1 km.
- * Keep the stricter rule for weaker evidence and a single map’s retries.
- */
-function choose(list, all) {
-  const top = best(list);
-  const equals = list.filter((one) => compare(one, top) === 0);
-  const chosen = equals.find((one) => one.source === 'geoapify') ?? top;
-  const bothMaps = equals.some((one) => one.source !== chosen.source);
-  const tieLimit = bothMaps && top.level >= LEVEL.campus ? FAR_APART_M : AGREE_WITHIN_M;
-  if (equals.some((one) => apart(one, chosen) > tieLimit)) return null;
-  const far = all.filter((one) => apart(one, chosen) > FAR_APART_M);
-  return far.length && (!chosen.sure || far.some((one) => one.sure)) ? null : chosen;
+/** One map's answers alone: its best, unless an equal one says the place is somewhere else. */
+function fromOneMap(all) {
+  const pick = best(all);
+  if (all.some((one) => compare(one, pick) === 0 && apart(one, pick) > MOST_APART_M)) return decision('unresolved', 'maps-conflict');
+  if (pick.level === LEVEL.street) return decision('unresolved', 'street-unconfirmed');
+  return decision('approximate', { [LEVEL.landmark]: 'landmark-only', [LEVEL.locality]: 'locality-only' }[pick.level] ?? 'one-map', pick);
 }
 
-/** The first Geoapify and Ola street answers within 50 m of each other: Geoapify's. */
-function agreedStreet(all) {
-  const on = (source) => all.filter((one) => one.level === LEVEL.street && one.source === source);
-  for (const geoapify of on('geoapify')) {
-    const ola = on('ola').find((one) => apart(geoapify, one) <= AGREE_WITHIN_M);
-    if (ola) return { chosen: geoapify, apartM: apart(geoapify, ola) };
-  }
-  return null;
-}
+/** No attempt was exact: the approximate pin, or why there is none (see the top of the file). */
+function fallback(answers) {
+  const bests = SOURCES.map((_, i) => best(answers.map((pair) => pair[i]).filter(Boolean)));
+  if (!bests.every(Boolean)) return fromOneMap(answers.flat().filter(Boolean));
 
-function fallback(all) {
-  const bestOf = (source) => best(all.filter((one) => one.source === source));
-  const between = bestOf('geoapify') && bestOf('ola') ? apart(bestOf('geoapify'), bestOf('ola')) : null;
-  const building = all.filter((one) => one.level >= LEVEL.landmark);
-  const locality = all.filter((one) => one.level === LEVEL.locality);
+  // When the maps never answered the same search, their best answers are the pair.
+  const together = answers.filter((pair) => pair.every(Boolean));
+  const pairs = (together.length ? together : [bests]).map(([geoapify, ola]) => ({
+    pick: compare(ola, geoapify) > 0 ? ola : geoapify,
+    apartM: apart(geoapify, ola),
+    confirmsParts: geoapify.confirmsParts && ola.confirmsParts
+  }));
+  const near = pairs.filter(({ apartM }) => apartM <= MOST_APART_M);
+  if (!near.length) return decision('unresolved', 'maps-conflict', null, Math.min(...pairs.map(({ apartM }) => apartM)));
 
-  const chosen = building.length ? choose(building, all) : null;
-  const street = chosen ? null : agreedStreet(all);
-  if (street) return decision('approximate', 'street-agreed', street.chosen, street.apartM);
-  const pick = chosen ?? (!building.length && locality.length ? choose(locality, all) : null);
-  if (!pick) {
-    const oneStreet = between === null && all.every((one) => one.level === LEVEL.street);
-    return decision('unresolved', oneStreet ? 'street-unconfirmed' : 'maps-conflict', null, between);
-  }
-
-  const other = bestOf(pick.source === 'geoapify' ? 'ola' : 'geoapify');
-  const apartM = other ? apart(pick, other) : null;
-  if (pick.level === LEVEL.landmark) return decision('approximate', 'landmark-only', pick, apartM);
-  if (pick.level === LEVEL.locality) return decision('approximate', 'locality-only', pick, apartM);
-  if (!other) return decision('approximate', 'one-map', pick);
-  if (apartM > AGREE_WITHIN_M) return decision('approximate', 'maps-apart', pick, apartM);
-  return decision('approximate', pick.confirmsParts && other.confirmsParts ? 'evidence-short' : 'part-not-confirmed', pick, apartM);
+  const [{ pick, apartM, confirmsParts }] = near.sort((a, b) => b.pick.level - a.pick.level || a.apartM - b.apartM);
+  const reason = { [LEVEL.landmark]: 'landmark-only', [LEVEL.locality]: 'locality-only' }[pick.level]
+    ?? (apartM > AGREE_WITHIN_M ? 'maps-apart' : pick.level === LEVEL.street ? 'street-agreed' : confirmsParts ? 'evidence-short' : 'part-not-confirmed');
+  return decision('approximate', reason, pick, apartM);
 }
 
 /**
@@ -568,15 +573,13 @@ export function decideIndia({ address, attempts, final }) {
   if (facts.isTooLong) return decision('unresolved', 'address-too-long');
   if (facts.pins.length !== 1) return decision('unresolved', facts.pins.length ? 'pin-conflict' : 'pin-missing');
 
-  const found = answers.flat().filter(Boolean);
-  const all = found.map((one) => ({ ...one, support: found.filter((other) => other.level >= one.level && apart(one, other) <= AGREE_WITHIN_M).length }));
-  const result = all.length ? fallback(all) : null;
+  const result = answers.flat().some(Boolean) ? fallback(answers) : null;
   if (result?.point) return result;
 
   // Nothing to use. If a map could not answer, that is why, unless both maps
   // did give usable answers and these conflict.
   const kinds = tried.flatMap((attempt) => SOURCES.map((source) => attempt[source]?.kind).filter(Boolean));
-  const bothAnswered = SOURCES.every((source) => all.some((one) => one.source === source));
+  const bothAnswered = SOURCES.every((_, i) => answers.some((pair) => pair[i]));
   const failed = kinds.filter((kind) => kind === 'temporary' || kind === 'configuration');
   if ((failed.length && !bothAnswered) || !kinds.length) {
     return decision('unavailable', failed.length && failed.every((kind) => kind === 'configuration') ? 'maps-not-configured' : 'maps-unavailable');

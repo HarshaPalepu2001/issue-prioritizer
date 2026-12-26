@@ -28,8 +28,8 @@ const { validatePushEvents, validateQueueKey } = createRequire(import.meta.url)(
 
 /** In India, and different when tidied and when shortened. */
 export const THREE_SEARCHES = 'Sample Residency,  12 Example Rd , opp. Testing Hospital, Demo Nagar, Testpur, Karnataka 560999';
-/** In India, already tidy. */
-export const ONE_SEARCH = 'Sample Residency, 12 Example Road, Demo Nagar, Testpur, Karnataka 560999';
+/** In India, already tidy, and no building's name to search for on its own. */
+export const ONE_SEARCH = '12 Example Road, Demo Nagar, Testpur, Karnataka 560999';
 /** Names no country or state: only a map can say. */
 export const UNCLEAR_COUNTRY = 'Sample Residency, 12 Example Road, Demo Nagar, Testpur 560999';
 export const ABROAD = 'Example House, 12 Example Street, Exampleton 90999, Canada';

@@ -8,7 +8,6 @@ import {
   appIdOf,
   doorChoices,
   encodeChoices,
-  frontDoorUrl,
   isTechnicianLink,
   jiraSites,
   linkSearchPath,
@@ -129,12 +128,4 @@ test('encodeChoices: short keys in base64url, at most 5 space names each', () =>
   assert.match(encoded, /^[A-Za-z0-9_-]+$/);
   assert.deepEqual(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')),
     [{ n: 'kb5k', u: 'https://kb5k.atlassian.net', l: PROD, s: ['a', 'b', 'c', 'd', 'e'] }]);
-});
-
-test('frontDoorUrl: only this app\'s own link ending in /go', () => {
-  assert.equal(frontDoorUrl(`${PROD}/go`, APP), `${PROD}/go`);
-  assert.equal(frontDoorUrl(PROD, APP), null, 'the door, not a site link');
-  assert.equal(frontDoorUrl(`https://${OTHER}.hello.atlassian-dev.net/x1/1076DzJc7eJyBq/go`, APP), null);
-  assert.equal(frontDoorUrl('', APP), null);
-  assert.equal(frontDoorUrl(undefined, APP), null);
 });

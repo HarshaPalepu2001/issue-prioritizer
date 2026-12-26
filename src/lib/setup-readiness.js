@@ -20,8 +20,9 @@
 // The SLA check (Harsha, 20 Dec): Done when the space's six SLAs exist, named
 // with the space key in front (21 Dec), read
 // off a visit of the space, or, before there is one, off the site's field
-// list. Conditions and goals are not checked; the Rovo /manage-sla message
-// carries them.
+// list. Conditions and goals are not checked, because Atlassian lets no app
+// read them; the Rovo /manage-sla message carries them, and the page says
+// Created, not Done (Harsha, 24 Dec).
 //
 // No Forge imports.
 
@@ -418,7 +419,7 @@ const FINISH_CHECKS = {
 /**
  * The finish items for `run`: [{ id, label, ok, detail, link, rovo }].
  * `rovo` is the job as a Rovo chat message, `link` Jira's own page for it; `detail` says what the
- * check found. The page shows only Done or Not yet and the two buttons (Harsha, 20 Dec: the
+ * check found. The page shows only Done (SLAs: Created) or Not yet and the two buttons (Harsha, 20 Dec: the
  * written-out steps were a workaround; "give them the buttons to click"). Same error rules as checkReadiness.
  */
 export async function checkFinish(run, ctx) {

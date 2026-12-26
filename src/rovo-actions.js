@@ -38,6 +38,7 @@
 //                         two-map check is on
 //   get-visit-trail       2 issue reads (the second with every field) + 1
 //                         forms list + 1 per form (at most MOST_FORMS)
+//                         + 1 per small text file (at most MOST_TEXT_FILES)
 //                         + 3 issue property reads + 1 page of
 //                         history per 100 changes; while the two-map check
 //                         is on, 1 storage read, 2 on a visit under it;
@@ -146,6 +147,10 @@ async function readHistory(issueKey) {
 
 const FORMS_HEADERS = { Accept: 'application/json', 'X-ExperimentalApi': 'opt-in' };
 const MOST_FORMS = 5;
+// The text files an audit reads: small enough to read whole, as half a file could mislead.
+const TEXT_FILE = /^(text\/|application\/(json|xml|csv)$)/;
+const MOST_TEXT_FILES = 5;
+const MOST_TEXT_BYTES = 10 * 1024;
 
 /**
  * The visit's forms with their answers, as the person asking: { forms } or
@@ -199,7 +204,7 @@ async function readSlas(issueKey) {
   }
 }
 
-/** Everything on the visit this person may see, with the fields' names. */
+/** Everything on the visit this person may see, with the fields' names and what its small text files say (`text`). */
 async function readWholeIssue(issueKey) {
   const response = await requestJiraWithDeadline(
     api.asUser(),
@@ -208,7 +213,20 @@ async function readWholeIssue(issueKey) {
   );
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(`Jira answered ${response.status} reading ${issueKey}.`);
-  return response.json();
+  const issue = await response.json();
+  const files = (issue.fields?.attachment || []).filter(({ mimeType, size }) => TEXT_FILE.test(mimeType) && size <= MOST_TEXT_BYTES);
+  await Promise.all(files.slice(0, MOST_TEXT_FILES).map(readTextFile));
+  return issue;
+}
+
+/** What a text file says, kept on it as `text`. One that can't be read goes without. */
+async function readTextFile(file) {
+  try {
+    const response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/attachment/content/${file.id}?redirect=false`);
+    if (response.ok) file.text = await response.text();
+  } catch (error) {
+    console.error('Reading a file for the audit trail failed:', failureLabel(error));
+  }
 }
 
 /** An issue property read as the person asking; null when it isn't set. */
@@ -456,7 +474,7 @@ export async function rovoAssignVisit(payload, context) {
     const region = chosen || (issue && centres.length ? regionFor(await sitePointOf(issue, siteField), centres) : null);
 
     // As in the widget and the panel: refused if the technician has started a trip meanwhile.
-    const result = await assignVisit(issueKey, accountId, {}, region, { expectedAssignee, notOnTrip: true }, site);
+    const result = await assignVisit(issueKey, accountId, {}, region, { expectedAssignee, notOnTrip: true, withoutForm: true }, site);
     if (!result.ok) return { ok: false, error: result.error };
     return { ok: true, message: `${issueKey} is assigned. Jira recorded the change under your name.` };
   });

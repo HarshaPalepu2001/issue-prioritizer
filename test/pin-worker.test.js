@@ -82,10 +82,10 @@ test('a settled result read again and again costs one storage read, no map and n
   assert.deepEqual(w.costs(), { maps: 0, jira: 0, events: 0, storage: { 'get pin': 1 } }, 'a settled run never goes stale');
 });
 
-test('three pairs that prove nothing are six calls in three events, then never another', async (t) => {
+test('three pairs that prove nothing are six calls in one event, then never another', async (t) => {
   const w = world(t, { maps: { geoapify: [empty()], ola: [empty()] } });
   await w.ensure();
-  await w.drain();
+  await w.deliver(w.events.shift());
   assert.equal(w.mapCalls.length, 6);
   assert.equal(new Set(w.mapCalls.map((call) => call.query)).size, 3);
   const { state, reason, run } = w.record();
@@ -295,11 +295,11 @@ test('a Retry-After is waited out in full, and an event that comes early changes
 });
 
 test('the next attempt goes out at once although storing the last answers took longer than its wait', async (t) => {
-  const w = world(t, { maps: { geoapify: [empty(), answered(indianMatch({ confidence: 1 }))], ola: [empty(), answered(indianMatch())] } });
+  const w = world(t, { maps: { geoapify: [temporary(), answered(indianMatch({ confidence: 1 }))], ola: [empty(), answered(indianMatch())] } });
   await w.ensure();
-  // Storage takes 3 s over the answers of the first attempt.
+  // Storage takes 3 s more than the pause over the answers of the first attempt.
   w.storage.fail = (op, key) => {
-    if (op === 'set' && key === 'pin:10001' && w.mapCalls.length === 2) t.mock.timers.tick(3000);
+    if (op === 'set' && key === 'pin:10001' && w.mapCalls.length === 2) t.mock.timers.tick(LIMITS.pauseMs + 3000);
     return null;
   };
   assert.equal(await w.deliver(w.events.shift()), undefined, 'nothing to try again');

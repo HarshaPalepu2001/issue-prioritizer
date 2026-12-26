@@ -17,7 +17,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, view } from '@forge/bridge';
 import { Avatar } from './App';
-import { ageText, AssignBar, openIssue, slaAtRisk, StateIcon } from './Manager';
+import { ageText, AssignBar, openIssue, slaAtRisk, StateIcon, travelWords } from './Manager';
 import { isEstimate } from './pinWords';
 import { PAGE, pageOf, PER_RUN, rowState, WIDGET_ASSIGN_OPTIONS } from './rovoRows';
 import { useRovoRun } from './useRovoRun';
@@ -44,7 +44,7 @@ export function RovoBoardEdit() {
 
   useEffect(() => {
     let live = true;
-    Promise.all([view.getContext(), invoke('getDispatchGrid', {})])
+    Promise.all([view.getContext(), invoke('getDispatchGrid', { spacesOnly: true })])
       .then(([context, grid]) => {
         if (!live) return;
         if (grid?.success === false) {
@@ -52,7 +52,7 @@ export function RovoBoardEdit() {
           return;
         }
         setSpaces(grid?.spaces || []);
-        setSpaceId(context?.extension?.gadgetConfiguration?.spaceId || grid?.space?.id || '');
+        setSpaceId(context?.extension?.gadgetConfiguration?.spaceId || grid?.spaces?.[0]?.id || '');
       })
       .catch((caught) => {
         if (live) setError(caught?.message || 'Could not load spaces.');
@@ -114,7 +114,7 @@ export function RovoPicks({ row, picks, state, onPick, chosen }) {
                 type="button"
                 className={`rb-pick${chosen === pick.accountId ? ' on' : ''}`}
                 onClick={() => onPick(pick)}
-                title={`Assign ${row.key} to ${pick.name}`}
+                title={`Assign ${row.key} to ${pick.name}, ${travelWords(toPick(pick).option)}`}
               >
                 <span className="rank num">{pick.rank}</span>
                 <Avatar name={pick.name} />
@@ -176,7 +176,7 @@ function NearbyGrid({ row, onPick, chosen }) {
             {options.map((option) => (
               <tr key={option.accountId} className={chosen === option.accountId ? 'on' : ''}>
                 <td>
-                  <button type="button" className="link" onClick={() => onPick(option)} title={`Assign ${row.key} to ${option.displayName}`}>
+                  <button type="button" className="link" onClick={() => onPick(option)} title={`Assign ${row.key} to ${option.displayName}, ${travelWords(option)}`}>
                     {option.displayName}
                   </button>
                 </td>
@@ -198,13 +198,20 @@ function NearbyGrid({ row, onPick, chosen }) {
 
 // ── The widget ──────────────────────────────────────────────────────────
 
+/** Why the app picked nobody (lib/dispatch-grid.js buildPlan `needs`). */
+const NO_PICK_TEXT = {
+  location: 'No site location yet',
+  far: 'No pick: nobody near',
+  busy: 'No pick: everyone near is busy'
+};
+
 /** An app or grid option as AssignBar's pick. */
 const fromOption = (option) => ({ accountId: option.accountId, displayName: option.displayName, option });
-/** A Rovo pick as AssignBar's pick. */
-const fromRovo = (pick) => ({
+/** A candidate or a Rovo pick as AssignBar's pick. */
+export const toPick = (pick) => ({
   accountId: pick.accountId,
   displayName: pick.name,
-  option: { km: pick.roadKm, minutes: pick.roadMinutes, byRoad: pick.measuredBy !== 'road estimate', fromApproximate: pick.fromApproximate }
+  option: { km: pick.roadKm, minutes: pick.roadMinutes, byRoad: !pick.measuredBy.startsWith('road estimate'), fromApproximate: pick.fromApproximate, seenAt: pick.positionAt }
 });
 
 export default function RovoBoard() {
@@ -215,18 +222,18 @@ export default function RovoBoard() {
   const { rovoOn, run, picks, starting, note, start, catchUpRun } = useRovoRun();
 
   const load = useCallback(async () => {
-    setError(null);
     try {
       const result = await invoke('getDispatchGrid', { spaceId: spaceId.current });
-      if (result?.success === false) setError(result.message);
-      else setGrid(result);
+      const failed = result?.success === false;
+      setError(failed ? result.message || 'Could not load the visits.' : null);
+      if (!failed) setGrid(result);
     } catch (caught) {
       setError(caught.message || 'Could not load the visits.');
     }
   }, []);
 
   useEffect(() => {
-    view.getContext().then((context) => {
+    view.getContext().catch(() => null).then((context) => {
       spaceId.current = spaceFromContext(context);
       load();
     });
@@ -250,8 +257,15 @@ export default function RovoBoard() {
     start(grid.space.id);
   };
 
-  if (error) return <div className="rb flag error">{error}</div>;
-  if (!grid) return <div className="rb">Loading…</div>;
+  if (!grid && !error) return <div className="rb">Loading…</div>;
+  if (!grid) {
+    return (
+      <div className="rb">
+        <div className="flag error" role="alert">{error}</div>
+        <button type="button" className="btn" onClick={refresh}>Try again</button>
+      </div>
+    );
+  }
   if (!grid.space) return <div className="rb">You can't assign visits in any field visit space.</div>;
 
   const rows = grid.plan?.waiting || [];
@@ -284,7 +298,7 @@ export default function RovoBoard() {
           </button>
         </span>
       </div>
-      {note && <div className="flag error">{note}</div>}
+      {(note || error) && <div className="flag error" role="alert">{note || error}</div>}
       {!rows.length && <div className="rb-empty">No visit is waiting for a technician.</div>}
 
       <ul className="rb-rows">
@@ -310,7 +324,7 @@ export default function RovoBoard() {
                     <span className="num">{isEstimate(app) ? '~' : ''}{app.km.toFixed(1)} km · {Math.max(1, app.minutes)} min</span>
                   </button>
                 ) : (
-                  <span className="subtlest">{row.options?.length ? 'No pick: everyone near is busy' : 'Nobody available'}</span>
+                  <span className="subtlest">{NO_PICK_TEXT[row.needs] || 'Nobody available'}</span>
                 )}
                 <NearbyGrid row={row} chosen={assigning?.fromRovo ? null : chosen} onPick={(option) => choose(row, fromOption(option))} />
               </div>
@@ -321,7 +335,7 @@ export default function RovoBoard() {
                 picks={picks[row.key]}
                 state={rowState({ key: row.key, index }, run, picks, now)}
                 chosen={assigning?.fromRovo ? chosen : null}
-                onPick={(pick) => choose(row, fromRovo(pick), true)}
+                onPick={(pick) => choose(row, toPick(pick), true)}
               />
               {assigning?.row.key === row.key && (
                 <AssignBar

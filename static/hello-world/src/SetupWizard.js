@@ -21,7 +21,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { invoke, rovo, router } from '@forge/bridge';
 import { Avatar } from './App';
 import QrCode from './QrCode';
-import { SETUP_STEPS, canStartOver, checkInputs, countryName, isFinished, keyFromName, nextStep, showsSummary, startActions, stepRows } from './setupSteps';
+import { SETUP_STEPS, canStartOver, checkInputs, countryName, isFinished, jiraItemSays, keyFromName, nextStep, showsSummary, startActions, stepRows } from './setupSteps';
 import './SetupWizard.css';
 
 const BRIDGE_API = {
@@ -578,10 +578,11 @@ function RovoAsk({ api, asks, children }) {
 }
 
 // The Jira configurations an app cannot make (the request type on the portal,
-// the SLAs). Each says Done or Not yet, and until it is done offers two
-// buttons: Rovo with the server's message, or Jira's own page. Harsha, 20 Dec:
-// the written-out steps and SLA lines were a workaround; "give them the
-// buttons to click". The check behind Done stays (16 Dec).
+// the SLAs). Each says Not yet, then Done or, for the SLAs, Created
+// (jiraItemSays), and until then offers two buttons: Rovo with the server's
+// message, or Jira's own page. Harsha, 20 Dec: the written-out steps and SLA
+// lines were a workaround; "give them the buttons to click". The check behind
+// Done stays (16 Dec).
 // The request type gets one Rovo button per job left (`rovoSteps`: Create request
 // type, Add to portal group, Add form fields), as on final-trip (Harsha, 21 Dec:
 // "we should add all those buttons"); the SLAs keep one.
@@ -592,29 +593,27 @@ const rovoAsks = (item) => (item.rovoSteps?.length
 function JiraItems({ items, nav, api }) {
   return (
     <ul className="sw-box sw-checks" aria-label="Additional Jira configurations">
-      {items.map((item) => (
-        <li key={item.id} className={`sw-check ${item.ok ? 'done' : 'todo'}`}>
-          <StepIcon state={item.ok ? 'done' : 'waiting'} />
-          <div className="sw-check-body">
-            <div className="sw-check-head">
-              <span className="sw-step-label">{item.label}</span>
-              <span className="sw-check-status">{item.ok ? 'Done' : 'Not yet'}</span>
-            </div>
-            {/* One line of why, so Re-check visibly answers (Harsha, 20 Dec). */}
-            {!item.ok && item.detail && <div className="sw-hint sw-check-why">{item.detail}</div>}
-            {!item.ok && rovoAsks(item).length > 0 && (
-              <RovoAsk key={rovoAsks(item).map((ask) => ask.label).join()} api={api} asks={rovoAsks(item)}>
-                {item.link && <button type="button" className="btn" onClick={() => nav.open(item.link.path)}>{item.link.label}</button>}
-              </RovoAsk>
-            )}
-            {!item.ok && !rovoAsks(item).length && item.link && (
-              <div className="sw-rovo-actions sw-rovo">
-                <button type="button" className="btn" onClick={() => nav.open(item.link.path)}>{item.link.label}</button>
+      {items.map((item) => {
+        const { status, line, link } = jiraItemSays(item);
+        const asks = item.ok ? [] : rovoAsks(item);
+        const openInJira = link && <button type="button" className="btn" onClick={() => nav.open(link.path)}>{link.label}</button>;
+        return (
+          <li key={item.id} className={`sw-check ${item.ok ? 'done' : 'todo'}`}>
+            <StepIcon state={item.ok ? 'done' : 'waiting'} />
+            <div className="sw-check-body">
+              <div className="sw-check-head">
+                <span className="sw-step-label">{item.label}</span>
+                <span className="sw-check-status">{status}</span>
               </div>
-            )}
-          </div>
-        </li>
-      ))}
+              {/* One line of why, so Re-check visibly answers (Harsha, 20 Dec). */}
+              {line && <div className="sw-hint sw-check-why">{line}</div>}
+              {asks.length > 0
+                ? <RovoAsk key={asks.map((ask) => ask.label).join()} api={api} asks={asks}>{openInJira}</RovoAsk>
+                : openInJira && <div className="sw-rovo-actions sw-rovo">{openInJira}</div>}
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -772,7 +771,7 @@ function Ready({ api, nav, run, technicianUrl, onDone, onCheck, running }) {
           <p className="sw-hint">
             {left
               ? "Jira makes these itself. Set them up with Rovo or on Jira's page, then Re-check."
-              : 'All done.'}
+              : 'Both are in Jira.'}
           </p>
           <JiraItems items={inJira} nav={nav} api={api} />
           {!finished && onCheck && (

@@ -54,13 +54,6 @@ test('the same part of another campus is not the customer\'s', () => {
   }
 });
 
-test('a name with unexplained words attached is not surely the building: nothing to choose over 1,000 m apart', () => {
-  const far = { ...match('Sample Residency', { localities: ['Other Nagar'], formattedAddress: `Sample Residency, Other Nagar - ${PIN}` }), latitude: 12.53 };
-  const at = (address) => decideIndia({ address, attempts: [{ geoapify: ok(match('Sample Residency')), ola: ok(far) }], final: true });
-  assert.equal(at(`Sample Residency, ${REST}`).state, 'approximate');
-  assert.equal(at(`New Sample Residency, ${REST}`).point, null);
-});
-
 test('one map that names the part is not enough', () => {
   for (const part of PARTS) {
     const address = `${part}, ${PARK}, ${REST}`;

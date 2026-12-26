@@ -31,6 +31,7 @@
 
 import { BROWSER_TRIP_CLIENT_JS } from './lib/browser-trip-client.js';
 import { DIRECTIONS_URL_JS } from './lib/directions.js';
+import { TECHNICIAN_APP_URL } from './config.js';
 
 export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
 <html lang="en">
@@ -294,6 +295,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   .field input:focus { outline: none; border-color: var(--focus); box-shadow: inset 0 0 0 1px var(--focus); background-color: var(--surface); }
   .field .req-mark { color: var(--danger-text); }
   .field .hint { display: block; font-weight: 400; color: var(--text-subtlest); margin-top: 2px; }
+  .credit { margin: 24px 0 0; font-size: 12px; text-align: center; color: var(--text-subtlest); }
+  .credit a { color: inherit; }
   .field.missing input, .field.missing select, .field.missing textarea { border-color: var(--danger); }
   fieldset.field { border: 0; padding: 0; margin: 14px 0 0; min-width: 0; }
   fieldset.field legend { padding: 0; }
@@ -337,7 +340,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     <section id="signedOut" class="signin hidden">
       <h1>Your day, one job at a time</h1>
       <div class="bar" aria-hidden="true"></div>
-      <p>Sign in with your Atlassian account, the same one you use for Jira. You will see the jobs assigned to you, in the order that suits your day.</p>
+      <p>Sign in with your Atlassian account and choose your Jira site. You will see the jobs assigned to you there, in the order that suits your day.</p>
       <button id="signIn" class="btn primary wide" type="button">Sign in with Atlassian</button>
       <p id="setupHelp" class="setup hidden"></p>
     </section>
@@ -352,7 +355,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         <p id="captionLate" class="caption-late" role="status"></p>
         <div id="startBox" class="start hidden">
           <button id="startDay" class="btn primary wide" type="button">Start my day</button>
-          <p>Marks you on duty for today. Live location is shared only during a trip.</p>
+          <p>Shares where you are now, to order your jobs and help dispatch. After that, your location is shared only during a trip.</p>
         </div>
       </div>
 
@@ -373,6 +376,7 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         <p>Marks you off duty for the day.</p>
         <button id="endDay" class="btn" type="button">End my day</button>
       </div>
+      <p class="credit">Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</p>
     </section>
   </main>
 </div>
@@ -415,8 +419,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     session: 'fs_session', nonce: 'fs_nonce', pending: 'fs_pending_points',
     active: 'fs_active_job', dismissed: 'fs_arrival_dismissed',
     // The last /api/me and /api/jobs answers, shown at once on the next open.
-    day: 'fs_saved_day'
+    day: 'fs_saved_day',
+    // The front door's own (src/front-door-page.js): every site's page shares them.
+    doorNonce: 'fieldtrip.door.nonce', doorLink: 'fieldtrip.door.link', doorWorked: 'fieldtrip.door.worked'
   };
+  var DOOR = '${TECHNICIAN_APP_URL}';
 
   var createBrowserTripClient = (${BROWSER_TRIP_CLIENT_JS});
   // The only way to a Google Maps route for a visit that asks first
@@ -651,6 +658,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
         var failure = new Error(message); failure.data = data; failure.status = status;
         throw failure;
       }
+      // This site answers: the door need not check it at the next open.
+      write(localStorage, STORE.doorWorked, base);
       return data;
     }
     if (nativeBridge) return nativeCall('api', { method: method, path: path, body: body || null }).then(function (response) {
@@ -739,8 +748,11 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     if (nativeBridge) { nativeCall('signIn').catch(function (error) { banner('error', error.message); }); return; }
 
     var nonce = randomId();
-    write(sessionStorage, STORE.nonce, nonce);
-    location.href = base + '/auth/start?n=' + encodeURIComponent(nonce);
+    // Through the one door, so any of their sites can be chosen. A page at
+    // another address can't share its storage and signs in to its own site.
+    var atDoor = DOOR.indexOf(location.origin + '/') === 0;
+    write(sessionStorage, atDoor ? STORE.doorNonce : STORE.nonce, nonce);
+    location.href = (atDoor ? DOOR + '/start?n=' : base + '/auth/start?n=') + encodeURIComponent(nonce);
   }
 
   function signedOutLocally(message) {
@@ -756,6 +768,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     state.navigating = null;
     write(localStorage, STORE.session, null);
     write(localStorage, STORE.day, null);
+    // The next sign-in may be to another site, where this key is another visit.
+    setActive(null);
+    write(localStorage, STORE.doorLink, null);
     show($('signedIn'), false);
     show($('signOut'), false);
     show($('savePlace'), false);
@@ -885,7 +900,9 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
     if (!state.orderChosen) state.tripMode = me.tripMode || (isDistance(state.order) ? state.order : 'best');
     takePlaces(me);
     renderOrderPicker();
-    $('who').textContent = me.displayName;
+    // The one site this sign-in is for, by name.
+    var site = /^https:\/\/([^./]+)/.exec(me.siteUrl || '');
+    $('who').textContent = me.displayName + (site ? ' · ' + site[1] : '');
     show($('signedIn'), true);
     show($('signOut'), true);
     show($('savePlace'), roundTripOffered());
@@ -987,6 +1004,8 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   var planningFixPromise = null;
   function refreshPlanningFix() {
     if (planningFixPromise) return planningFixPromise;
+    // As recent as the browser itself may answer with (currentPosition).
+    if (state.lastFix && Math.abs(Date.now() - Date.parse(state.lastFix.recordedAt)) < 30000) return Promise.resolve(state.lastFix);
     var session = sessionGeneration;
     var done = function () { if (planningFixPromise === pending) planningFixPromise = null; };
     var pending = currentPosition().then(function (point) {
@@ -1005,35 +1024,29 @@ export const TECHNICIAN_PAGE_HTML = String.raw`<!doctype html>
   }
 
   function startDay() {
-    if ($('startDay').disabled) return;
-    var session = sessionGeneration;
-    if (nativeBridge || browserTrips) {
-      var nativeDayButton = $('startDay'); nativeDayButton.disabled = true;
-      api('POST', '/api/day/start', {}).then(function (reply) {
-        state.onDuty = true; if (state.me) state.me.dayStartedAt = reply.dayStartedAt;
-        renderDuty(); renderAll();
-        return loadJobs();
-      }).catch(function (error) { if (sessionMatches(session)) banner('error', error.message); }).then(function () { nativeDayButton.disabled = false; });
-      return;
-    }
-
     var button = $('startDay');
+    if (button.disabled) return;
+    var session = sessionGeneration;
+    var where = null, problem = '';
     button.disabled = true;
     button.textContent = 'Finding you…';
 
-    currentPosition().then(function (point) {
+    // Where the day starts orders the jobs and tells dispatch who is near.
+    // Without it the day starts all the same, and the page says what is missing.
+    currentPosition().then(function (point) { where = point; }, function (error) { problem = error.message; }).then(function () {
       if (!sessionMatches(session)) throw staleReply();
       // Jobs are measured from lastFix, so only an accurate fix is kept.
-      if (!(point.accuracy > MAX_ACCURACY)) state.lastFix = point;
-      return api('POST', '/api/day/start', { points: [uploadPoint(point)] }).then(function (reply) {
-        if (state.me) state.me.dayStartedAt = reply.dayStartedAt;
-        state.onDuty = true;
-        state.lastSentAt = Date.now();
-        startTracking();
-        renderDuty();
-        banner('ok', 'You are on duty.', 5000);
-        return loadJobs();
-      });
+      if (where && !(where.accuracy > MAX_ACCURACY)) state.lastFix = where;
+      return api('POST', '/api/day/start', where ? { points: [uploadPoint(where)] } : {});
+    }).then(function (reply) {
+      if (state.me) state.me.dayStartedAt = reply.dayStartedAt;
+      state.onDuty = true;
+      startTracking();
+      renderDuty();
+      if (reply.located) banner('ok', 'You are on duty.', 5000);
+      else banner('warn', 'You are on duty, but dispatch can’t measure from you until your first trip. ' +
+        (problem || 'Your location was only good to ±' + Math.round(where.accuracy) + ' m.'));
+      return loadJobs();
     }).catch(function (error) {
       if (sessionMatches(session)) banner('error', error.message);
     }).then(function () {

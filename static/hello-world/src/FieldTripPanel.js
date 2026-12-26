@@ -1,10 +1,11 @@
 // The Field Trip panel on a visit (jira:issueContext field-trip-live-location).
 // What it shows follows the visit:
 //   - Open or Assigned, for someone who may assign visits in its space: who
-//     could take it, nearest first, each measured by road from where they
-//     are now, with what they are doing and their open visits; the nearest
-//     free technician; Let Rovo decide for this one visit (Rovo's ranked
-//     picks arrive here live); Assign on any name.
+//     could take it, nearest first, measured by road from where they were
+//     last (an estimate, shown with ~, when the map does not answer), with what
+//     they are doing and their open visits; the nearest free technician; Let
+//     Rovo decide for this one visit (Rovo's ranked picks arrive here live);
+//     Assign on any name.
 //   - Otherwise: the technician's trip location (LiveTrip).
 //   - Either way, above it: a warning when Site Coordinates is an
 //     approximate pin, with how to make it exact (Harsha, 21 Dec). On a
@@ -18,10 +19,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { events, invoke, rovo, router, view } from '@forge/bridge';
 import { Avatar } from './App';
-import { ageText, AssignBar, slaAtRisk, StateIcon } from './Manager';
+import { ageText, AssignBar, slaAtRisk, StateIcon, travelWords } from './Manager';
 import LiveTrip from './LiveTrip';
 import { EXACT_PIN_HINT, PRECISION_TEXT } from './pinWords';
-import { kmOf, openText, RovoPicks } from './RovoBoard';
+import { kmOf, openText, RovoPicks, toPick } from './RovoBoard';
 import { rowState, WIDGET_ASSIGN_OPTIONS } from './rovoRows';
 import { useRovoRun } from './useRovoRun';
 import { AUDITOR_PROMPT } from './agentPrompts.generated';
@@ -29,18 +30,13 @@ import './RovoBoard.css';
 
 const NEEDS_TEXT = {
   location: 'No site location yet: distances need the address to be located.',
-  nobody: 'Nobody on duty with a recent position.',
-  far: 'Nobody within reach.',
+  // "Free": those on the way to a visit are left out here (src/dispatch.js decideFor).
+  nobody: 'Nobody free with a known position.',
+  far: 'Nobody free within reach.',
   busy: 'Everyone near already has a visit waiting.'
 };
 
 const stateOf = (now) => (now?.startsWith('on site') ? 'site' : now?.startsWith('on the way') ? 'road' : null);
-/** A candidate as AssignBar's pick. */
-const toPick = (candidate) => ({
-  accountId: candidate.accountId,
-  displayName: candidate.name,
-  option: { km: candidate.roadKm, minutes: candidate.roadMinutes, byRoad: true, fromApproximate: candidate.fromApproximate }
-});
 
 function Candidate({ candidate, label, chosen, onPick, visitKey }) {
   const kind = stateOf(candidate.now);
@@ -49,7 +45,7 @@ function Candidate({ candidate, label, chosen, onPick, visitKey }) {
       type="button"
       className={`rb-pick${chosen ? ' on' : ''}`}
       onClick={() => onPick(candidate)}
-      title={`Assign ${visitKey} to ${candidate.name}`}
+      title={`Assign ${visitKey} to ${candidate.name}, ${travelWords(toPick(candidate).option)}`}
     >
       <Avatar name={candidate.name} />
       <span className="rb-who">
@@ -243,7 +239,7 @@ export function TechnicianAppLink() {
   useEffect(() => {
     let live = true;
     invoke('getTechnicianAppUrl')
-      .then((result) => live && result?.success && setUrl(result.url))
+      .then((result) => live && result?.success && setUrl(result.shareUrl || result.url))
       .catch(() => {});
     return () => { live = false; };
   }, []);
@@ -388,12 +384,18 @@ export default function FieldTripPanel() {
     load();
   }, [load]);
 
-  if (error) return <div className="rb flag error">{error}</div>;
-  if (!answer) return <div className="rb">Loading…</div>;
+  // The pin, the technician link and the Auditor never wait for the distances.
   return (
     <>
       <SitePinNote />
-      {answer.mode !== 'dispatch' ? <LiveTrip /> : <VisitDispatch answer={answer} reload={load} />}
+      {error && (
+        <div className="rb">
+          <div className="flag error" role="alert">{error}</div>
+          <button type="button" className="btn" onClick={load}>Try again</button>
+        </div>
+      )}
+      {!answer && !error && <div className="rb">Loading…</div>}
+      {answer && (answer.mode !== 'dispatch' ? <LiveTrip /> : <VisitDispatch answer={answer} reload={load} />)}
       <TechnicianAppLink />
       <AuditorBar />
     </>

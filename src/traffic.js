@@ -37,11 +37,12 @@ export async function getTrafficProfile() {
 
 /**
  * Learn from an Ola Maps distance matrix fetched at `at`, and return the
- * profile to plan with (including this sample). `travelMatrix` may be null
- * (no Ola Maps answer): then the profile is only read.
+ * profile to plan with (including this sample). `matrix` may be null (no Ola
+ * Maps answer): then the profile is only read. It may also still be on its
+ * way (a promise): the profile is read meanwhile.
  */
-export async function learnTraffic(travelMatrix, at, timeZone) {
-  const profile = await getTrafficProfile();
+export async function learnTraffic(matrix, at, timeZone) {
+  const [travelMatrix, profile] = await Promise.all([matrix, getTrafficProfile()]);
   // Hours and weekdays are counted where the technicians work (settings).
   const settings = { ...TRAFFIC_SETTINGS, timeZone };
 

@@ -3,7 +3,7 @@ import { MGTECHDEMO_SPACES } from './fixtures/mgtechdemo-settings.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { backendModule } from './backend-fixture.js';
-import { createMobileTrips, tripView, positionForIssue } from '../src/lib/mobile-trips.js';
+import { createMobileTrips, lastTrip, tripView, positionForIssue } from '../src/lib/mobile-trips.js';
 import * as spaces from '../src/spaces.js';
 import * as tokens from '../src/lib/tokens.js';
 import * as coordinates from '../src/lib/coordinates.js';
@@ -340,4 +340,39 @@ test('with no open trip, a look asks Jira nothing', async () => {
   assert.equal((await s.handle(SESSION, 'get')).body.trip, null);
   const ended = await openTrip({ phase: 'ended' }); ended.deps.issue = s.deps.issue;
   assert.equal((await ended.handle(SESSION, 'get')).body.trip.phase, 'ended');
+});
+
+test('a device clock up to a minute fast can start, share and end a trip; further off is told what to fix', async () => {
+  const s = setup(), ahead = reading(NOW + 60000);
+  assert.equal((await s.handle(SESSION, 'start', { ...start, reading: ahead })).status, 200);
+  const body = { deviceId: start.deviceId, tripId: s.state().id };
+  assert.equal((await s.handle(SESSION, 'points', { ...body, points: [{ ...ahead, sequence: 1 }] })).status, 200);
+  assert.equal((await s.handle(SESSION, 'end', { ...body, operationId: 'end-123456789012', reading: ahead })).status, 200);
+
+  for (const bad of [reading(NOW + 61000), reading(NOW - 121000), reading(NOW, { accuracy: 1001 })]) {
+    const refused = await setup().handle(SESSION, 'start', { ...start, reading: bad });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error, /^Start trip needs your location within 1000 m and the right time on your device\./);
+  }
+});
+test('a start Jira refuses leaves the trip before it as the last one, through any number of refusals', async () => {
+  const s = setup(), { capture } = s.deps;
+  const answer = (status) => async () => { if (status === 0) throw new Error('network'); return { status, body: { error: 'No' } }; };
+  s.deps.capture = answer(409);
+  await s.handle(SESSION, 'start', { ...start, operationId: 'start-first-1234' });
+  assert.deepEqual([s.state().phase, lastTrip(s.state())], ['rejected', null], 'there was none before it');
+
+  s.deps.capture = capture;
+  await s.handle(SESSION, 'start', start);
+  assert.equal('previous' in s.state(), false, 'a trip Jira accepted carries no other');
+  await s.handle(SESSION, 'end', { deviceId: start.deviceId, tripId: s.state().id, operationId: 'end-123456789012', reading: reading() });
+  const ended = s.state();
+  for (const operationId of ['start-second-123', 'start-third-1234']) {
+    s.deps.capture = answer(0);
+    await assert.rejects(s.handle(SESSION, 'start', { ...start, operationId }), /network/);
+    s.deps.capture = answer(409);
+    assert.equal((await s.handle(SESSION, 'start', { ...start, operationId })).status, 409);
+    assert.deepEqual([s.state().phase, lastTrip(s.state())], ['rejected', ended]);
+    assert.equal('previous' in (await s.handle(SESSION, 'get')).body.trip, false, 'never sent to the page');
+  }
 });

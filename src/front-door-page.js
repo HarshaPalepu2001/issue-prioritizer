@@ -9,6 +9,19 @@
 // fails, opens normally and the technician signs in there. The phone
 // remembers the site it was sent to, so the next open goes straight there.
 //
+// Before opening a link it asks it for one small file: a site whose app was
+// removed answers 424 on every path, and would leave the technician on a
+// dead page at every open. The door then offers sign-in. Forge also answers
+// 424 when a live app fails once, so the site stays remembered and the next
+// open asks again. No connection or a slow one opens the link as before: its
+// page is kept on the phone. Not asked when that site's page had an answer
+// from its server since the last open (it notes so on the phone), so a normal
+// open costs no extra call. The door page itself is kept on the phone too, by
+// the technician page's service worker.
+//
+// A site that refuses the sign-in (not a technician there, not set up) is
+// named with the reason here; its own page could only offer sign-in again.
+//
 // Same rules as the technician page: self-contained, served under the strict
 // Content-Security-Policy in lib/http.js, names from Jira inserted with
 // `textContent`. A link is followed only when it is this app's own technician
@@ -53,7 +66,7 @@ export const FRONT_DOOR_HTML = String.raw`<!doctype html>
   <h1>Field Trip</h1>
   <div id="banner" class="banner hidden" role="alert"></div>
   <section id="signIn" class="hidden">
-    <p>Sign in with your Atlassian account to open your jobs.</p>
+    <p>Sign in with your Atlassian account and choose your Jira site.</p>
     <button id="signInButton" type="button" class="btn primary">Sign in with Atlassian</button>
   </section>
   <section id="opening" class="hidden">
@@ -69,17 +82,27 @@ export const FRONT_DOOR_HTML = String.raw`<!doctype html>
 (function () {
   'use strict';
   var STORE = { nonce: 'fieldtrip.door.nonce', link: 'fieldtrip.door.link',
+                // The link whose page last heard from its server (written there).
+                worked: 'fieldtrip.door.worked',
                 // The technician page's sign-in nonce (STORE.nonce in technician-page.js).
                 pageNonce: 'fs_nonce' };
   var SESSION = /^[A-Za-z0-9_-]{20,200}$/;
+  // Answers of a link with no app behind it, and the longest wait for one.
+  var NO_APP = [400, 404, 410, 424];
+  var CHECK_MS = 4000;
   var handoff = null;
+  var opening = 0;
   var ERRORS = {
     setup: 'Sign-in is not set up yet. Ask your Jira admin.',
     denied: 'Sign-in was cancelled.',
     expired: 'Sign-in took too long. Please try again.',
     failed: 'Sign-in failed. Please try again.',
+    silent: 'Field Trip is not answering on that site. Sign in to look again, or ask your Jira admin.',
     mismatch: 'Sign-in could not be confirmed on this device. Please try again.',
-    none: 'None of your Jira sites has Field Trip for you yet. Ask your Jira admin.'
+    none: 'None of your Jira sites has Field Trip for you yet. Ask your Jira admin.',
+    wrong_site: 'Your Atlassian account does not have access to that Jira site.',
+    no_access: 'Your account is not a technician in any Field Trip space there. Ask your Jira admin to make you assignable, or sign in and choose another site.',
+    not_set_up: 'Field Trip is not set up on that site yet. Ask your Jira admin to open Apps → Field Trip → Set up.'
   };
   var base = location.origin + location.pathname.replace(/\/+$/, '').replace(/\/go$/, '');
   var appId = location.hostname.split('.')[0];
@@ -102,22 +125,53 @@ export const FRONT_DOOR_HTML = String.raw`<!doctype html>
     write(localStorage, STORE.link, link);
     $('openingText').textContent = site ? 'Opening Field Trip on ' + site + '…' : 'Opening Field Trip…';
     show('opening');
+    var turn = ++opening;
     var sealed = handoff;
     handoff = null;
-    if (!sealed || link.indexOf(location.origin + '/') !== 0) { location.replace(link); return; }
+    // Another host: the page's own rules (CSP) let it ask nothing there.
+    if (link.indexOf(location.origin + '/') !== 0) { location.replace(link); return; }
+    if (!sealed) {
+      // Used up here: a site that has stopped answering is asked next time.
+      var worked = read(localStorage, STORE.worked) === link;
+      write(localStorage, STORE.worked, null);
+      if (worked) location.replace(link); else openLink(link, turn);
+      return;
+    }
     fetch(link + '/auth/handoff', {
       method: 'POST', credentials: 'omit', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ handoff: sealed })
     }).then(function (response) {
-      return response.ok ? response.json() : null;
+      return response.json().catch(function () { return null; });
     }).then(function (answer) {
       var token = answer && answer.sessionToken;
-      if (typeof token !== 'string' || !SESSION.test(token)) { location.replace(link); return; }
+      var refused = answer && ['wrong_site', 'no_access', 'not_set_up'].indexOf(answer.code) !== -1;
+      if (!refused && (typeof token !== 'string' || !SESSION.test(token))) { openLink(link, turn); return; }
+      if (turn !== opening) return;
+      if (refused) {
+        opening += 1;
+        write(localStorage, STORE.link, null);
+        banner((site ? site + ': ' : '') + ERRORS[answer.code]);
+        show('signIn');
+        return;
+      }
       var nonce = randomId();
       write(sessionStorage, STORE.pageNonce, nonce);
       location.replace(link + '#t=' + token + '&n=' + nonce);
-    }).catch(function () { location.replace(link); });
+    }).catch(function () { openLink(link, turn); });
+  }
+
+  // Open a link that has an app behind it, unless another choice was made meanwhile.
+  function openLink(link, turn) {
+    function leave() { if (turn === opening) { opening += 1; location.replace(link); } }
+    setTimeout(leave, CHECK_MS);
+    fetch(link + '/sw.js', { credentials: 'omit', cache: 'no-store' }).then(function (response) {
+      if (NO_APP.indexOf(response.status) === -1) { leave(); return; }
+      if (turn !== opening) return;
+      opening += 1;
+      banner(ERRORS.silent);
+      show('signIn');
+    }).catch(leave);
   }
 
   function randomId() {
@@ -165,8 +219,11 @@ export const FRONT_DOOR_HTML = String.raw`<!doctype html>
     show('choose');
   }
 
+  // Kept on the phone like the technician page, so the one link opens at once.
+  if (navigator.serviceWorker) navigator.serviceWorker.register(base + '/sw.js', { scope: base + '/go' }).catch(function () {});
+
   $('signInButton').addEventListener('click', signIn);
-  $('another').addEventListener('click', function () { write(localStorage, STORE.link, null); show('signIn'); });
+  $('another').addEventListener('click', function () { opening += 1; write(localStorage, STORE.link, null); show('signIn'); });
 
   var hash = new URLSearchParams(location.hash.slice(1));
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);

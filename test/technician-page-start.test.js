@@ -120,3 +120,35 @@ test('a newer version of the page offers Reload', () => {
   button.onclick();
   assert.equal(page.location.reloaded, 1);
 });
+
+const DOOR_ORIGIN = 'https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net';
+
+test('signing in goes through the one door, whichever site this page belongs to', () => {
+  const page = openPage({ origin: DOOR_ORIGIN, path: '/x1/OtherSiteToken' });
+  page.byId('signIn').listeners.click[0]();
+  const nonce = page.sessionStorage.getItem('fieldtrip.door.nonce');
+  assert.ok(nonce);
+  assert.equal(page.location.href, `${DOOR_ORIGIN}/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts/go/start?n=${encodeURIComponent(nonce)}`);
+  assert.equal(page.sessionStorage.getItem('fs_nonce'), null, 'the door sets it when it hands the sign-in over');
+
+  // Another host can't share the door's storage: it signs in to its own site.
+  const elsewhere = openPage();
+  elsewhere.byId('signIn').listeners.click[0]();
+  assert.match(elsewhere.location.href, /^https:\/\/app\.example\/x1\/tok\/auth\/start\?n=/);
+});
+
+test('an ended sign-in leaves nothing of this site for the next one', async () => {
+  const page = openPage({
+    storage: { fs_session: TOKEN, fs_active_job: 'FV-12', 'fieldtrip.door.link': 'https://app.example/x1/tok' },
+    respond: () => ({ status: 401, body: { error: 'Please sign in again.', signIn: true } })
+  });
+  await page.settle();
+  for (const key of ['fs_session', 'fs_saved_day', 'fs_active_job', 'fieldtrip.door.link']) assert.equal(page.localStorage.getItem(key), null, key);
+});
+
+test('the header names the one site this sign-in is for', async () => {
+  const page = openPage({ storage: { fs_session: TOKEN }, respond: (url) => url.includes('/api/me') ? { body: { ...ME, siteUrl: 'https://kb5k.atlassian.net' } } : answer(url) });
+  await page.settle();
+  assert.equal(page.byId('who').textContent, 'Asha Rao · kb5k');
+  assert.equal(page.localStorage.getItem('fieldtrip.door.worked'), 'https://app.example/x1/tok', 'the door skips its check at the next open');
+});

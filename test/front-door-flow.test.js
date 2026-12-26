@@ -248,12 +248,23 @@ function node(id) {
   return n;
 }
 
-function openDoor({ hash = '', local = {}, session = {}, host = `${APP}.hello.atlassian.net`, answer = null } = {}) {
+// `site` is the HTTP status the site's own link answers a plain read with
+// (null: no connection; 'silent': no answer at all). `answer` is for the hand-off.
+function openDoor({ hash = '', local = {}, session = {}, host = `${APP}.hello.atlassian.net`, answer = null, site = 200 } = {}) {
   const posts = [];
-  const fetch = async (url, options) => {
+  const checks = [];
+  const timers = [];
+  const registered = [];
+  const fetch = async (url, options = {}) => {
+    if (options.method !== 'POST') {
+      checks.push(url);
+      if (site === null) throw new Error('offline');
+      if (site === 'silent') return new Promise(() => {});
+      return { ok: site < 400, status: site };
+    }
     posts.push({ url, options });
     if (!answer) throw new Error('offline');
-    return { ok: answer.status < 400, json: async () => answer.body };
+    return { ok: answer.status < 400, status: answer.status, json: async () => answer.body };
   };
   const nodes = {};
   const get = (id) => (nodes[id] ||= node(id));
@@ -266,16 +277,18 @@ function openDoor({ hash = '', local = {}, session = {}, host = `${APP}.hello.at
     set href(url) { nav.href = url; }, get href() { return `https://${host}/x1/DoorToken1234/go${hash}`; }
   };
   const context = {
+    navigator: { serviceWorker: { register: async (...call) => { registered.push(call); } } },
     document: { getElementById: get, createElement: (tag) => { const n = node(tag); created.push(n); return n; } },
     location, history: { replaceState() { location.hash = ''; } },
     localStorage: storage(local), sessionStorage: storage(session),
     crypto: { getRandomValues: (bytes) => bytes.fill(7) },
     atob: (text) => Buffer.from(text, 'base64').toString('binary'),
-    URLSearchParams, encodeURIComponent, decodeURIComponent, JSON, Array, String, Boolean, Uint8Array, fetch
+    URLSearchParams, encodeURIComponent, decodeURIComponent, JSON, Array, String, Boolean, Uint8Array, fetch,
+    setTimeout: (fn) => timers.push(fn), clearTimeout: () => {}
   };
   vm.runInNewContext(SCRIPT, context);
   const visible = (id) => !get(id).classList.contains('hidden');
-  return { get, nav, local, session, created, visible, posts };
+  return { get, nav, local, session, created, visible, posts, checks, timers, registered };
 }
 
 const encoded = (list) => door.encodeChoices(list);
@@ -290,8 +303,9 @@ test('door page: a fresh phone sees Sign in; signing in keeps a nonce and goes t
   assert.equal(page.nav.href, `https://${APP}.hello.atlassian.net/x1/DoorToken1234/go/start?n=${nonce}`);
 });
 
-test('door page: one site → straight there, remembered; several → a choice; none → says so', () => {
+test('door page: one site → straight there, remembered; several → a choice; none → says so', async () => {
   const one = openDoor({ session: { 'fieldtrip.door.nonce': 'n1' }, hash: `#n=n1&s=${encoded([choice('kb5k', KB5K)])}` });
+  await settle();
   assert.equal(one.nav.replaced, KB5K);
   assert.equal(one.local['fieldtrip.door.link'], KB5K);
   assert.equal(one.session['fieldtrip.door.nonce'], undefined, 'the nonce is used once');
@@ -324,8 +338,9 @@ test('door page: never follows a link that is not this app\'s, nor sites from an
   assert.ok(planted.visible('signIn'));
 });
 
-test('door page: a remembered site opens straight away; Choose another site forgets it', () => {
+test('door page: a remembered site opens straight away; Choose another site forgets it', async () => {
   const page = openDoor({ local: { 'fieldtrip.door.link': KB5K } });
+  await settle();
   assert.equal(page.nav.replaced, KB5K);
   page.get('another').click();
   assert.equal(page.local['fieldtrip.door.link'], undefined);
@@ -382,4 +397,96 @@ test('door page: another host, a refused or failed hand-off, or a bad answer: th
   await settle();
   assert.deepEqual(remembered.posts, [], 'a remembered site already has its own sign-in');
   assert.equal(remembered.nav.replaced, KB5K);
+});
+
+// A site whose app was removed answers 424 on every path (seen 25 Dec on the
+// uninstalled development link). Forge gives a live app's failed run the same
+// 424, so the door stops there but forgets nothing.
+test('door page: a remembered site that no longer answers offers sign-in instead of a dead page', async () => {
+  for (const status of [400, 404, 410, 424]) {
+    const page = openDoor({ local: { 'fieldtrip.door.link': KB5K }, site: status });
+    await settle();
+    assert.equal(page.nav.replaced, null, String(status));
+    assert.ok(page.visible('signIn'));
+    assert.equal(page.get('banner').textContent, 'Field Trip is not answering on that site. Sign in to look again, or ask your Jira admin.');
+    assert.equal(page.local['fieldtrip.door.link'], KB5K, 'a passing fault must not lose the site: the next open asks again');
+  }
+});
+
+test('door page: signing in after a dead site replaces the remembered one', async () => {
+  const page = openDoor({
+    local: { 'fieldtrip.door.link': OWN }, session: { 'fieldtrip.door.nonce': 'n1' },
+    hash: `#n=n1&s=${encoded([choice('kb5k', KB5K)])}&h=SEAL`, answer: { status: 200, body: { sessionToken: TOKEN } }
+  });
+  await settle();
+  assert.equal(page.local['fieldtrip.door.link'], KB5K);
+  assert.deepEqual(page.checks, [], 'a sign-in the site took needs no second question');
+});
+
+test('door page: a site just found that does not answer says so too', async () => {
+  const page = openDoor({ session: { 'fieldtrip.door.nonce': 'n1' }, hash: `#n=n1&s=${encoded([choice('kb5k', KB5K)])}&h=SEAL`, answer: { status: 424, body: {} }, site: 424 });
+  await settle();
+  assert.equal(page.nav.replaced, null);
+  assert.match(page.get('banner').textContent, /not answering/);
+});
+
+test('door page: no connection, a slow answer or a server fault still opens the site, whose own page works offline', async () => {
+  for (const site of [null, 429, 500, 503]) {
+    const page = openDoor({ local: { 'fieldtrip.door.link': KB5K }, site });
+    await settle();
+    assert.equal(page.nav.replaced, KB5K, String(site));
+  }
+  const silent = openDoor({ local: { 'fieldtrip.door.link': KB5K }, site: 'silent' });
+  await settle();
+  assert.equal(silent.nav.replaced, null);
+  silent.timers.forEach((fire) => fire());
+  assert.equal(silent.nav.replaced, KB5K, 'a weak connection waits a few seconds at most');
+});
+
+test('door page: the check is one small read of the site\'s own link', async () => {
+  const page = openDoor({ local: { 'fieldtrip.door.link': KB5K } });
+  await settle();
+  assert.deepEqual(page.checks, [`${KB5K}/sw.js`]);
+});
+
+test('door page: a site whose page heard from its server last time opens without a check, once', async () => {
+  const local = { 'fieldtrip.door.link': KB5K, 'fieldtrip.door.worked': KB5K };
+  const page = openDoor({ local, site: 424 });
+  assert.equal(page.nav.replaced, KB5K, 'at once');
+  assert.deepEqual(page.checks, []);
+  // The page did not hear from it this time, so the next open asks.
+  const next = openDoor({ local, site: 424 });
+  await settle();
+  assert.deepEqual(next.checks, [`${KB5K}/sw.js`]);
+  assert.equal(next.nav.replaced, null);
+  // Another site's note says nothing about this one.
+  const other = openDoor({ local: { 'fieldtrip.door.link': KB5K, 'fieldtrip.door.worked': OWN } });
+  await settle();
+  assert.equal(other.checks.length, 1);
+});
+
+test('door page: a site that refuses the person says why here, and is not remembered', async () => {
+  const reasons = { no_access: /kb5k: Your account is not a technician/, not_set_up: /kb5k: Field Trip is not set up/, wrong_site: /kb5k: Your Atlassian account does not have access/ };
+  for (const [code, words] of Object.entries(reasons)) {
+    const page = openDoor({ session: { 'fieldtrip.door.nonce': 'n1' }, hash: `#n=n1&s=${encoded([choice('kb5k', KB5K)])}&h=SEAL`, answer: { status: 403, body: { code } } });
+    await settle();
+    assert.equal(page.nav.replaced, null, code);
+    assert.match(page.get('banner').textContent, words);
+    assert.ok(page.visible('signIn'));
+    assert.equal(page.local['fieldtrip.door.link'], undefined);
+  }
+});
+
+test('door page: it is kept on the phone by the technician page\'s worker, for its own address only', () => {
+  const link = `https://${APP}.hello.atlassian.net/x1/DoorToken1234`;
+  assert.deepEqual(JSON.parse(JSON.stringify(openDoor().registered)), [[`${link}/sw.js`, { scope: `${link}/go` }]]);
+});
+
+test('door page: Choose another site while it is still opening stays here', async () => {
+  const page = openDoor({ local: { 'fieldtrip.door.link': KB5K }, site: 'silent' });
+  page.get('another').click();
+  page.timers.forEach((fire) => fire());
+  await settle();
+  assert.equal(page.nav.replaced, null);
+  assert.ok(page.visible('signIn'));
 });

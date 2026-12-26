@@ -18,6 +18,7 @@
 
 import { ROUTE_SETTINGS } from '../config.js';
 import { haversineKm, isValidCoordinate, roundTravel, travelBetween } from './distance.js';
+import { pairKey } from './ola-maps.js';
 import { describeScreenFields } from './transition-screen.js';
 import { jqlField } from './tickets.js';
 
@@ -248,22 +249,24 @@ export function visitPoint(ticket) {
  *             known. The technician app sends every 2 minutes while moving
  *             and every 10 standing still (src/technician-page.js), so this
  *             is two missed still-uploads. A placeholder until Harsha sets it.
- *   roadRounds  at most this many Ola Maps rounds per load (see
+ *   roadRounds  at most this many road rounds per load (see
  *             src/dispatch.js): each measures the technicians who have come
  *             onto a row on an estimate
  */
-export const PLAN_SETTINGS = { shown: 8, onRow: 3, reachKm: 15, positionMaxAgeMinutes: 20, roadRounds: 3 };
+export const PLAN_SETTINGS = { shown: 8, onRow: 3, reachKm: 50, positionMaxAgeMinutes: 20, roadRounds: 3 };
 
 /**
  * `technicians` with every position older than `maxAgeMinutes` (by its
  * recordedAt) taken away, so nobody is measured from where they were hours
- * ago. Each keeps `seenAt`, the time of the position used (null when none).
+ * ago. Not where a trip ended or the day was started: those are where they
+ * were last, however long ago, and the row says when.
+ * Each keeps `seenAt`, the time of the position used (null when none).
  * A recordedAt in the future (a phone clock ahead) counts as now.
  */
 export function withFreshPositions(technicians, now = Date.now(), maxAgeMinutes = PLAN_SETTINGS.positionMaxAgeMinutes) {
   return (technicians || []).map((tech) => {
     const at = Date.parse(tech.recordedAt || '');
-    const fresh = isValidCoordinate(tech.latitude, tech.longitude) && Number.isFinite(at) && (tech.positionKind === 'site' || now - at <= maxAgeMinutes * 60000);
+    const fresh = isValidCoordinate(tech.latitude, tech.longitude) && Number.isFinite(at) && (['site', 'day'].includes(tech.positionKind) || now - at <= maxAgeMinutes * 60000);
     return fresh
       ? { ...tech, seenAt: tech.recordedAt }
       : { ...tech, latitude: null, longitude: null, seenAt: null, stalePosition: isValidCoordinate(tech.latitude, tech.longitude) };
@@ -298,21 +301,23 @@ export function regionOptionId(options, region) {
 
 /**
  * Technicians on duty ranked for one point, nearest first. A technician
- * measured by road (Ola Maps) ranks by that road distance; one not measured
+ * measured by road ranks by that road distance; one not measured
  * ranks by the straight line, the shortest their road could be. So nobody
  * measured is put ahead of someone who might be nearer: an estimate that
  * could win comes first and is measured in the next round (roadPairs), and
  * one that can't win stays behind. Shown distances stay the road distance
- * or the road estimate (marked as one). Ties: measured first.
+ * or the road estimate (marked as one). Ties: measured first. A technician
+ * with no road to the point (`noRoad`) can't drive there: not ranked.
  */
 function rankFor(point, technicians, travelMatrix, settings) {
   return technicians
-    .filter((tech) => isValidCoordinate(tech.latitude, tech.longitude))
+    .filter((tech) => isValidCoordinate(tech.latitude, tech.longitude) && !travelMatrix?.get(pairKey(tech, point))?.noRoad)
     .map((tech) => {
       const travel = travelBetween(tech, point, settings, travelMatrix);
       const rounded = roundTravel(travel);
       const rankKm = travel.byRoad ? travel.distanceKm : haversineKm(tech, point);
-      return { tech, rankKm, km: rounded.distanceKm, minutes: rounded.travelMinutes, byRoad: travel.byRoad };
+      const roadSource = travelMatrix?.get(pairKey(tech, point))?.source || null;
+      return { tech, rankKm, km: rounded.distanceKm, minutes: rounded.travelMinutes, byRoad: travel.byRoad, roadSource };
     })
     .sort(
       (a, b) =>
@@ -341,7 +346,7 @@ function pinOnRow(ranked, pinnedId, onRow) {
  *                       live position ({ accountId, displayName, latitude,
  *                       longitude })
  *   states              technicianStates(...)
- *   travelMatrix        Ola Maps road legs (lib/distance.js travelBetween)
+ *   travelMatrix        road legs (lib/road-route.js createLegLookup)
  *   centres             the space's region centres, or none
  * Returns { waiting, assigned }, rows of
  *   { key, summary, address, created, slas, region, located, assignee,
@@ -350,14 +355,16 @@ function pinOnRow(ranked, pinnedId, onRow) {
  *              { text, fix, isWarning } (lib/pin-text.js dispatcherText)
  *   suggested  accountId the plan proposes, or null
  *   needs      why the plan leaves the visit to the manager, or null:
- *              'location' no site location, 'nobody' nobody on duty,
+ *              'location' no site location, 'nobody' nobody on duty
+ *              with a recent position,
  *              'far' nobody within reach, 'busy' everyone within reach
  *              already has a visit
  *   options    the nearest technicians, nearest first, at most
  *              plan.shown: { accountId, displayName, km, minutes, byRoad,
  *              state, busyWith, mine }, with `fromApproximate` when they
  *              are measured from the approximate pin of the visit they
- *              ended last. The suggested technician (waiting
+ *              ended last, and `roadSource` when a service other than Ola
+ *              Maps measured the road. The suggested technician (waiting
  *              rows) or the assignee (assigned rows) is always among the
  *              first plan.onRow. busyWith is the other visit already waiting
  *              for that technician (assigned, or suggested by this plan).
@@ -384,6 +391,8 @@ export function buildPlan({
     const point = visitPoint(ticket);
     return { ticket, point, ranked: point ? rankFor(point, technicians, travelMatrix, settings) : [], suggested: null, needs: null };
   };
+  // Someone has a position, even if no road leads from it to a site.
+  const located = technicians.some((tech) => isValidCoordinate(tech.latitude, tech.longitude));
   const waitingRows = waiting.map(prepare);
   const assignedRows = assigned.map(prepare);
 
@@ -394,7 +403,7 @@ export function buildPlan({
   const free = (entry) => !states.has(entry.tech.accountId);
   for (const row of waitingRows) {
     if (!row.point) row.needs = 'location';
-    else if (!row.ranked.length) row.needs = 'nobody';
+    else if (!row.ranked.length) row.needs = located ? 'far' : 'nobody';
     else {
       const pick = row.ranked.find((entry) => pickable(entry) && free(entry)) || row.ranked.find(pickable);
       if (!pick) row.needs = row.ranked[0].km > plan.reachKm ? 'far' : 'busy';
@@ -422,7 +431,7 @@ export function buildPlan({
       assignee: ticket.assignee ? { accountId: ticket.assignee.accountId, displayName: ticket.assignee.displayName } : null,
       suggested,
       needs,
-      options: listed.map(({ tech, km, minutes, byRoad }) => {
+      options: listed.map(({ tech, km, minutes, byRoad, roadSource }) => {
         const held = holds.get(tech.accountId);
         return {
           accountId: tech.accountId,
@@ -435,7 +444,8 @@ export function buildPlan({
           state: states.get(tech.accountId) || null,
           busyWith: held && held !== ticket.key ? held : null,
           mine: tech.accountId === assigneeId,
-          ...(tech.positionApproximate ? { fromApproximate: true } : {})
+          ...(tech.positionApproximate ? { fromApproximate: true } : {}),
+          ...(roadSource ? { roadSource } : {})
         };
       })
     };
@@ -445,7 +455,7 @@ export function buildPlan({
 }
 
 /**
- * The road legs still worth asking Ola Maps for: from each technician on a
+ * The road legs still worth measuring: from each technician on a
  * row of `plan` who is there on an estimate (not yet measured by road) to
  * that row's visit, for the first `limit` rows (waiting ones first).
  * src/dispatch.js asks for these, makes the plan again and repeats until
@@ -453,7 +463,7 @@ export function buildPlan({
  * nobody off the row can be nearer (their straight line, the shortest
  * their road could be, is longer; see rankFor). `points` maps a visit key
  * to its point (visitPoint), `technicians` are the ones the plan used.
- * Returns [{ from, to }] for lib/ola-maps.js fetchPairs.
+ * Returns [{ from, to }] for lib/road-route.js createLegLookup.
  */
 export function roadPairs(plan, points, technicians, { limit = 25, onRow = PLAN_SETTINGS.onRow } = {}) {
   const byId = new Map(technicians.map((tech) => [tech.accountId, tech]));

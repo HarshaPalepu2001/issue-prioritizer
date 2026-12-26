@@ -19,15 +19,15 @@
 
 import Resolver from '@forge/resolver';
 import { NeedsAuthenticationError } from '@forge/api';
-import { OLA_MAPS_SETTINGS, ROUTE_SETTINGS } from './config.js';
-import { getTickets } from './jira.js';
+import { MAX_TICKETS, OLA_MAPS_SETTINGS, ROUTE_SETTINGS } from './config.js';
+import { spaceTicketsJql } from './lib/tickets.js';
 import { attachLocations, geocodePending, WAITING } from './geo.js';
-import { fetchPairs } from './ola-maps.js';
+import { fetchRoadLegs } from './route-matrix.js';
 import { learnTraffic } from './traffic.js';
 import { listTechnicianLocations } from './sessions.js';
 import { getAppUrl } from './atlassian-auth.js';
 import { shareUrl } from './front-door.js';
-import { spaceByKey } from './spaces.js';
+import { spaceById } from './spaces.js';
 import { loadSite, loadSpaces } from './settings.js';
 import { ensurePinFieldLock } from './pin-field-lock.js';
 import { handleIssueEvent } from './jobs.js';
@@ -35,7 +35,7 @@ import { lockSite, readSitePrecision, stampAssignment, stampProof } from './visi
 import { candidatePairs, isValidCoordinate, nearestTechnician } from './lib/distance.js';
 import { handleTechnicianRequest } from './technician-app.js';
 import { forDispatcher } from './lib/technician-status.js';
-import { assignVisit, dispatchSpaces, loadAssignForm, loadDispatchGrid, loadVisitDispatch } from './dispatch.js';
+import { assignablePeople, assignVisit, dispatchSpaces, loadAssignForm, loadDispatchGrid, loadVisitDispatch, searchVisits, viewerCanDispatch } from './dispatch.js';
 import { getLiveTrip } from './live-trip.js';
 import { withRequestBudget } from './lib/request.js';
 import { confirmManualPin, PinBusyError, PinRefusal, retryPinLookup } from './visit-destination.js';
@@ -48,7 +48,7 @@ const resolver = new Resolver();
 
 /** Add the nearest technician (if any) to each ticket, for dispatchers. */
 function withNearestTechnician(tickets, technicians, travelMatrix = null) {
-  return tickets.map((ticket) => {
+  return tickets.map(({ customer, description, ...ticket }) => {
     const nearest = ticket.isResolved ? null : nearestTechnician(ticket, technicians, travelMatrix, ROUTE_SETTINGS);
 
     return {
@@ -57,7 +57,7 @@ function withNearestTechnician(tickets, technicians, travelMatrix = null) {
         ? {
             displayName: nearest.displayName,
             // Same calculation as the technician app (lib/distance.js
-            // travelBetween): road distance from Ola Maps, or a road estimate.
+            // travelBetween): road distance, or a road estimate.
             distanceKm: nearest.distanceKm,
             travelMinutes: nearest.travelMinutes,
             byRoad: nearest.byRoad,
@@ -70,99 +70,77 @@ function withNearestTechnician(tickets, technicians, travelMatrix = null) {
   });
 }
 
-/**
- * The space whose queue page is open (the queue page shows in every service
- * space), or null when the context has no project.
- */
-function queueProjectKey(req) {
-  return req?.context?.extension?.project?.key || null;
+// All three queue operations use the same project gate and Jira visibility.
+function queueResolver(name, empty, run) {
+  resolver.define(name, (req) => withRequestBudget(async () => {
+    try {
+      const project = req?.context?.extension?.project;
+      const denied = { success: false, ...empty, message: 'This queue requires Browse Projects and Assign Issues in a configured space.' };
+      if (!req?.context?.accountId || !project?.id || !project.key) return denied;
+      const { spaces, timeZone } = await loadSite();
+      const space = spaceById(project.id, spaces);
+      if (!space?.id || String(space.id) !== String(project.id) || space.key !== project.key) return denied;
+      if (!(await viewerCanDispatch(space))) return denied;
+
+      const { tickets } = await searchVisits(spaceTicketsJql(space), space, MAX_TICKETS);
+      const visible = tickets.filter(ticket => ticket.projectId === space.id);
+      return await run({ space, spaces, timeZone, tickets: visible });
+    } catch (error) {
+      if (error instanceof NeedsAuthenticationError) throw error;
+      console.error(`${name} failed:`, failureLabel(error));
+      return { success: false, ...empty, message: safeMessage(error, 'Could not load this queue.') };
+    }
+  }));
 }
 
-// Tickets for the queue page, with cached coordinates and nearest technician.
-resolver.define('getProjectTickets', (req) =>
-  withRequestBudget(async () => {
-    try {
-      const projectKey = queueProjectKey(req);
-      const { spaces, timeZone } = await loadSite();
-      const [tickets, technicians] = await Promise.all([
-        getTickets({ projectKey }, spaces).then((list) => attachLocations(list, { spaces })),
-        listTechnicianLocations({ projectId: spaceByKey(projectKey, spaces)?.id ?? null, space: spaceByKey(projectKey, spaces), timeZone })
-      ]);
+async function queueTechnicians({ space, timeZone, tickets }) {
+  const people = await assignablePeople(space);
+  if (!people.length) return [];
+  const team = await listTechnicianLocations({ projectId: space.id, space, timeZone, queue: { people, tickets } });
+  return team.map(forDispatcher);
+}
 
-      // Only technicians currently on duty can be sent to a ticket.
-      const onDuty = technicians.filter((tech) => tech.onDuty);
-      // Road distances from Ola Maps: for each open ticket with a location
-      // (newest first, up to maxDispatcherTickets), ask only about its few
-      // closest technicians in a straight line. Without an Ola Maps key, or if
-      // Ola Maps fails, travelMatrix is null and the road estimate is used
-      // (lib/distance.js travelBetween, the same as the technician app).
-      const locatedOpen = tickets
-        .filter((ticket) => !ticket.isResolved && isValidCoordinate(ticket.latitude, ticket.longitude))
-        .slice(0, OLA_MAPS_SETTINGS.maxDispatcherTickets);
-      const travelMatrix = await fetchPairs(
-        candidatePairs(locatedOpen, onDuty, OLA_MAPS_SETTINGS.techniciansPerTicket)
-      );
-      // These drive times are also a sample of the city's traffic at this
-      // hour, for planning technicians' days (src/traffic.js).
-      await learnTraffic(travelMatrix, new Date(), timeZone);
+queueResolver('getProjectTickets', { tickets: [] }, async (queue) => {
+  const [tickets, technicians] = await Promise.all([
+    attachLocations(queue.tickets, { spaces: queue.spaces }),
+    queueTechnicians(queue)
+  ]);
+  const onDuty = technicians.filter(tech => tech.onDuty);
+  const locatedOpen = tickets
+    .filter(ticket => !ticket.isResolved && isValidCoordinate(ticket.latitude, ticket.longitude))
+    .slice(0, OLA_MAPS_SETTINGS.maxDispatcherTickets);
+  const measuring = fetchRoadLegs(candidatePairs(locatedOpen, onDuty, OLA_MAPS_SETTINGS.techniciansPerTicket));
+  const [travelMatrix] = await Promise.all([measuring, learnTraffic(measuring, new Date(), queue.timeZone)]);
 
-      return {
-        success: true,
-        project: projectKey,
-        count: tickets.length,
-        distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
-        pendingGeocoding: tickets.filter((t) => t.address && t.locationStatus === WAITING).length,
-        tickets: withNearestTechnician(tickets, onDuty, travelMatrix)
-      };
-    } catch (error) {
-      if (error instanceof NeedsAuthenticationError) throw error;
-      console.error('Error retrieving Jira tickets:', failureLabel(error));
-      return { success: false, message: safeMessage(error, 'Could not retrieve Jira tickets.'), tickets: [] };
-    }
-  })
-);
+  return {
+    success: true,
+    project: queue.space.key,
+    count: tickets.length,
+    distanceSource: travelMatrix ? 'road' : 'estimate',
+    pendingGeocoding: tickets.filter(t => t.address && t.locationStatus === WAITING).length,
+    technicians,
+    tickets: withNearestTechnician(tickets, onDuty, travelMatrix)
+  };
+});
 
-// Geocode up to GEOCODING_BATCH_SIZE new or changed addresses.
-resolver.define('geocodePendingTickets', (req) =>
-  withRequestBudget(async () => {
-    try {
-      const spaces = await loadSpaces();
-      const located = await attachLocations(await getTickets({ projectKey: queueProjectKey(req) }, spaces), { spaces });
-      const { processed, remaining, results } = await geocodePending(located);
-      return { success: true, processed, remaining, results };
-    } catch (error) {
-      if (error instanceof NeedsAuthenticationError) throw error;
-      console.error('Geocoding process failed:', failureLabel(error));
-      return { success: false, message: safeMessage(error, 'Geocoding failed.'), processed: 0, remaining: 0, results: [] };
-    }
-  })
-);
+queueResolver('geocodePendingTickets', { processed: 0, remaining: 0, results: [] }, async ({ tickets, spaces }) => {
+  const located = await attachLocations(tickets, { spaces });
+  const { processed, remaining, results } = await geocodePending(located);
+  return { success: true, processed, remaining, results };
+});
 
-// Last known position of every technician, for the dispatcher view.
-resolver.define('listTechnicians', (req) =>
-  withRequestBudget(async () => {
-    try {
-      // Positions are shown only for technicians who are on duty.
-      const { spaces, timeZone } = await loadSite();
-      const space = spaceByKey(queueProjectKey(req), spaces);
-      const technicians = await listTechnicianLocations({ projectId: space?.id ?? null, space, timeZone });
-      return { success: true, technicians: technicians.map(forDispatcher) };
-    } catch (error) {
-      if (error instanceof NeedsAuthenticationError) throw error;
-      console.error('Listing technicians failed:', error);
-      return { success: false, message: error.message, technicians: [] };
-    }
-  })
-);
+// Older queue bundles fetch the team separately.
+queueResolver('listTechnicians', { technicians: [] }, async (queue) => ({
+  success: true, technicians: await queueTechnicians(queue)
+}));
 
 // The technician web app's address, for the dispatcher to share. Technicians
 // open it on their phone and sign in with Atlassian; no personal link needed.
 async function technicianAppUrl() {
   try {
-    const [url, share] = await Promise.all([getAppUrl(), shareUrl()]);
-    // url: this site's own link (the visit panel); shareUrl: the link to hand
-    // technicians, the front door when FRONT_DOOR_URL is set.
-    return { success: true, url, shareUrl: share, callbackUrl: `${url}/auth/callback` };
+    const [ownUrl, share] = await Promise.all([getAppUrl(), shareUrl()]);
+    // Both url (visit panel) and shareUrl (queue page) point to the single technician app.
+    return { success: true, url: share, shareUrl: share, callbackUrl: `${ownUrl}/auth/callback` };
   } catch (error) {
     console.error('Getting the technician app URL failed:', error);
     return { success: false, message: error.message || 'Could not get the technician app URL.' };
@@ -200,6 +178,8 @@ managerResolver.define('getDispatchGrid', (req) =>
       const site = await loadSite();
       // No space on this site yet: the page opens Set up instead.
       if (!Object.keys(site.spaces).length) return { success: true, notSetUp: true };
+      // The gadget's settings only list the spaces.
+      if (req.payload?.spacesOnly === true) return { success: true, spaces: (await dispatchSpaces(site)).map(({ id, key, name }) => ({ id, key, name })) };
       return { success: true, ...(await loadDispatchGrid(req.payload?.spaceId, site)) };
     } catch (error) {
       return pageError(error, 'Loading the plan');
@@ -250,7 +230,7 @@ managerResolver.define('assignVisit', (req) =>
 //                     viewer may not assign it or it can't be assigned now)
 //   getLiveTrip       the technician's trip location (src/live-trip.js)
 //   getSitePin        how exact the visit's Site Coordinates pin is
-//   confirmSitePin    set or confirm that pin ({ revision, coordinates })
+//   confirmSitePin    compatibility for panels opened before native field editing
 //   retryPinLookup    look the address up again ({ revision, runId })
 // Who is asking comes from Forge too (context.accountId), never the payload.
 const panelIssueKey = (req) => req.context?.extension?.issue?.key || null;
@@ -260,7 +240,7 @@ managerResolver.define('getVisitDispatch', (req) =>
     try {
       const issueKey = panelIssueKey(req);
       if (!issueKey) return { success: true, mode: 'none' };
-      return { success: true, ...(await loadVisitDispatch(issueKey, await loadSite())) };
+      return { success: true, ...(await loadVisitDispatch(issueKey, req.context.extension.project?.id, await loadSite())) };
     } catch (error) {
       return pageError(error, 'Loading who could take this visit');
     }
@@ -324,8 +304,7 @@ managerResolver.define('startRovoRun', (req) =>
       if (!accountId || !space) return { success: false, message: "You can't assign visits in this space." };
       const visitKey = req.payload?.forThisVisit === true ? panelIssueKey(req) : null;
       if (req.payload?.forThisVisit === true && !visitKey) return { success: false, message: 'Open Let Rovo decide on a visit.' };
-      const { runId } = await createRun({ accountId, spaceId: space.id, visitKey });
-      const live = await subscribeToken(accountId);
+      const [{ runId }, live] = await Promise.all([createRun({ accountId, spaceId: space.id, visitKey }), subscribeToken(accountId)]);
       const prompt = visitKey ? `Let Rovo decide run ${runId} for ${visitKey}` : `Let Rovo decide run ${runId}`;
       return { success: true, runId, prompt, ...live };
     } catch (error) {

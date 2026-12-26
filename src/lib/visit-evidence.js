@@ -54,7 +54,7 @@ function stageOf(time, { tripStartedAt, tripEndedAt, visitCompletedAt, closedAt 
   return 'after closing';
 }
 
-/** The visit's files, oldest first. What is in them is not read. */
+/** The visit's files, oldest first, with what is in those that were read (src/rovo-actions.js readTextFile). */
 export function attachmentFacts(attachments, times) {
   return oldestFirst(Array.isArray(attachments) ? attachments : [], (file) => file.created).slice(0, MOST_ATTACHMENTS).map((file) => ({
     name: file.filename || null,
@@ -62,7 +62,9 @@ export function attachmentFacts(attachments, times) {
     sizeKb: Number.isFinite(file.size) ? Math.round(file.size / 1024) : null,
     addedBy: file.author?.displayName || null,
     addedAt: file.created || null,
-    stage: stageOf(file.created, times || {})
+    stage: stageOf(file.created, times || {}),
+    // Neither Forge nor Rovo can look inside a photo or a PDF on a visit.
+    contents: typeof file.text === 'string' ? clean(file.text) : 'not read'
   }));
 }
 

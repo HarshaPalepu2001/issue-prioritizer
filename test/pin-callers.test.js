@@ -21,6 +21,7 @@ import * as safeError from '../src/lib/safe-error.js';
 import * as request from '../src/lib/request.js';
 import * as tripCapture from '../src/lib/trip-capture.js';
 import * as dispatchGrid from '../src/lib/dispatch-grid.js';
+import * as roadRoute from '../src/lib/road-route.js';
 import { destinationPrecision, isBeingChecked } from '../src/lib/visit-destination.js';
 import { panelText } from '../src/lib/pin-text.js';
 
@@ -83,7 +84,7 @@ function app(t, { visits, rollout, maps } = {}) {
   }, ['refreshJob', 'handleIssueEvent', 'listJobs', 'getCachedJob']);
 
   const dispatch = () => backendModule('dispatch.js', {
-    ...config, ...spaces, ...tickets, ...dispatchGrid,
+    ...config, ...spaces, ...tickets, ...dispatchGrid, ...roadRoute, fetchGeoapifyLegs: async () => null,
     console: quiet, readRegisteredTrips: async () => [], readCachedJobs: async () => [],
     locateTickets: geo.locateTickets, withDestinations: w.pins.withDestinations,
     listTechnicianLocations: async () => []

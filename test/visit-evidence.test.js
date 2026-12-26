@@ -19,8 +19,10 @@ test('attachments: name, type, size, who, when and at which stage, oldest first;
   const at = (clock) => `2026-12-08T${clock}:00.000+0530`;
   const facts = attachmentFacts(['12:30', '09:00', '10:10', '10:30', '11:30'].map((clock) => file(at(clock))), times);
   assert.deepEqual(facts.map((f) => f.stage), ['before the trip', 'on the way', 'on site', 'after completion', 'after closing']);
-  assert.deepEqual(facts[0], { name: 'a.jpg', type: 'image/jpeg', sizeKb: 2, addedBy: 'Tech One', addedAt: at('09:00'), stage: 'before the trip' });
+  assert.deepEqual(facts[0], { name: 'a.jpg', type: 'image/jpeg', sizeKb: 2, addedBy: 'Tech One', addedAt: at('09:00'), stage: 'before the trip', contents: 'not read' });
   assert.doesNotMatch(JSON.stringify(facts), /acc-1|https/);
+  const [log] = attachmentFacts([file(at('10:30'), { text: 'Fault E5 at 12.958823, 77.651717' })], times);
+  assert.equal(log.contents, 'Fault E5 at [location]');
 });
 
 test('attachments: a stage that cannot be told is null, never guessed', () => {
@@ -82,7 +84,7 @@ test('trailAnswer carries the evidence, and says photos were not looked at', () 
   const issue = { key: 'FV-1', names: { customfield_1: 'Asset Serial' }, fields: { customfield_1: 'SN-9', attachment: [file('2026-12-08T10:45:00.000+0530')] } };
   const { evidence } = trailAnswer({ issue, space: { visit: { fields: {} } }, forms: { error: 'Jira answered 403 reading the forms.' } });
   assert.equal(evidence.attachments.length, 1);
-  assert.equal(evidence.attachmentContentsRead, false);
+  assert.equal(evidence.attachments[0].contents, 'not read');
   assert.deepEqual(evidence.otherFields, { 'Asset Serial': 'SN-9' });
   assert.deepEqual(evidence.forms, []);
   assert.match(evidence.formsError, /403/);

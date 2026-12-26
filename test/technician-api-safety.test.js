@@ -56,6 +56,17 @@ for (const [name, handler, request] of mutations) {
     });
   }
 }
+test('the stored arrival is bound to the verified job even when the phone names another one', async () => {
+  const records = new Map();
+  const { savePoints } = backendModule('sessions.js', {
+    ...config, randomUUID: () => 'fixture', kvs: { set: async (key, value) => records.set(key, value) }
+  }, ['savePoints']);
+  const api = app({ savePoints, getDuty: async () => ({ onDuty: true }), addComment: async () => {} });
+  const reply = await api.handleArrive(session, SITE, 'DIST-1', req({ latitude: 12, longitude: 77, issueKey: 'FV-2' }));
+  assert.equal(reply.statusCode, 200);
+  assert.equal(records.get('techpos:old').issueKey, 'DIST-1');
+});
+
 test('save form checks fresh ownership before reading the form even when submitted', async () => {
   let formReads = 0, writes = 0;
   const api = app({
@@ -142,4 +153,22 @@ test('a failed Navigate check logs neither an address nor a coordinate', async (
   assert.equal(JSON.parse(reply.body).code, 'RATE_LIMITED');
   assert.ok(lines.length > 0);
   assert.doesNotMatch(lines.join('\n') + reply.body, /Sample|12\.5|77\.5/);
+});
+
+test('Start my day keeps where it was pressed; a missing or useless reading never stops the day', async () => {
+  const at = new Date().toISOString();
+  const good = { latitude: 52.52, longitude: 13.4, accuracy: 35, recordedAt: at };
+  const press = async (body, onDuty = true) => {
+    let kept;
+    const api = app({ MAX_READING_ACCURACY_M: 1000, setDuty: async (_session, _onDuty, point) => { kept = point; return { onDuty, dayStartedAt: at }; } });
+    const reply = await api.handleDay(session, req(body), onDuty);
+    assert.equal(reply.statusCode, 200);
+    return { kept, located: JSON.parse(reply.body).located };
+  };
+  assert.deepEqual(await press({ points: [good] }), { kept: good, located: true });
+  assert.deepEqual((await press({ points: [{ ...good, accuracy: 1000 }] })).located, true);
+  for (const body of [{}, { points: [] }, { points: 'x' }, { points: [{ ...good, accuracy: 1001 }] }, { points: [{ ...good, accuracy: undefined }] }, { points: [{ ...good, latitude: 91 }] }]) {
+    assert.deepEqual(await press(body), { kept: null, located: false }, JSON.stringify(body));
+  }
+  assert.equal((await press({ points: [good] }, false)).kept, null, 'nothing is kept when the day ends');
 });

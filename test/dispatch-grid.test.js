@@ -240,7 +240,7 @@ test('buildPlan suggests a free technician before a nearer one still on a visit'
 });
 
 test('buildPlan leaves a visit to the manager when nobody is within reach, located or on duty', () => {
-  const far = tech('far', 'Far Away', east(indiranagar, 30));
+  const far = tech('far', 'Far Away', east(indiranagar, 60));
   const plan = buildPlan({
     waiting: [ticket('FV-1', '1', { siteCoordinates: indiranagar }), ticket('FV-2', '1')],
     technicians: [far]
@@ -349,6 +349,11 @@ test('withFreshPositions takes away positions older than the limit', () => {
   assert.equal(stale.stalePosition, true);
   assert.equal(none.stalePosition, false);
   assert.equal(ahead.latitude, indiranagar.latitude);
+  // Where a trip ended and where the day was started do not go stale.
+  for (const positionKind of ['site', 'day']) {
+    const [last] = withFreshPositions([{ accountId: 'e', ...indiranagar, recordedAt: at(300), positionKind }], now, 20);
+    assert.deepEqual([last.latitude, last.seenAt], [indiranagar.latitude, at(300)], positionKind);
+  }
   // A stale technician is not on any row.
   const plan = buildPlan({ waiting: [ticket('FV-1', '1', { siteCoordinates: indiranagar })], technicians: [stale] });
   assert.equal(plan.waiting[0].needs, 'nobody');

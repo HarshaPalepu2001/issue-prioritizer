@@ -12,9 +12,11 @@
 //                                    dayStartedAt, dayEndedAt }
 //                                  written only by start/end of day
 //   techpos:<accountId>        → { latitude, longitude, accuracy,
-//                                    recordedAt, receivedAt }
-//                                  live position, written only by uploads
-//                                  and arrivals, removed at end of day
+//                                    recordedAt, receivedAt, kind?, issueKey? }
+//                                  the last position kept outside trips:
+//                                  where the day was started (kind 'day') or
+//                                  an arrival on a plain job; removed at end
+//                                  of day
 //   techloc:<accountId>        → { accountId, displayName, nextJob,
 //                                    currentJob, openJobs, doneToday }
 //                                  job progress; doneToday is
@@ -35,10 +37,11 @@ import { randomUUID } from 'node:crypto';
 import { kvs, WhereConditions } from '@forge/kvs';
 import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
+import { isOpenJob } from './lib/tickets.js';
 import { createToken, hashToken } from './lib/tokens.js';
 import { SESSION_TTL_DAYS, TRAIL_RETENTION_DAYS } from './config.js';
-import { addDone, combineStatus } from './lib/technician-status.js';
-import { endedPosition, positionForIssue, tripView } from './lib/mobile-trips.js';
+import { addDone, combineStatus, lastKnownPosition } from './lib/technician-status.js';
+import { endedPosition, lastTrip, positionForIssue, tripView } from './lib/mobile-trips.js';
 
 // "Today" for jobs done today is the day where the technicians work.
 
@@ -149,18 +152,19 @@ export async function getTechnicianStatus(accountId, timeZone, deps = defaultSta
     readJobs = defaultStatusDeps.readJobs,
     readNativeTrip = defaultStatusDeps.readNativeTrip
   } = deps || defaultStatusDeps;
-  const [duty, position, jobs, nativeTrip] = await Promise.all([
+  const [duty, position, jobs, latest] = await Promise.all([
     readDuty(accountId),
     readPosition(accountId),
     readJobs(accountId),
     readNativeTrip(accountId)
   ]);
+  const nativeTrip = lastTrip(latest);
 
   return combineStatus({
     accountId,
     displayName: duty?.displayName || jobs?.displayName || null,
     duty,
-    position: nativeTrip ? nativePosition(nativeTrip) : position,
+    position: lastKnownPosition(nativeTrip, nativeTrip && nativePosition(nativeTrip), position),
     jobs,
     timeZone
   });
@@ -168,10 +172,12 @@ export async function getTechnicianStatus(accountId, timeZone, deps = defaultSta
 
 /**
  * Start or end the technician's day. Either way the current and next job are
- * cleared (the page reloads them when the day starts); ending the day also
- * removes the live position.
+ * cleared (the page reloads them when the day starts). `point`: where they
+ * start it, or null when their phone could not say. It is the one position
+ * kept outside a trip: jobs are ordered and dispatch measures from it until
+ * the first trip. Ending the day removes it.
  */
-export async function setDuty(session, onDuty) {
+export async function setDuty(session, onDuty, point = null) {
   const now = new Date().toISOString();
   const previous = await getDuty(session.accountId);
 
@@ -186,7 +192,7 @@ export async function setDuty(session, onDuty) {
   await kvs.set(`techduty:${session.accountId}`, duty, STATUS_TTL);
 
   await Promise.all([
-    onDuty ? null : kvs.delete(`techpos:${session.accountId}`),
+    onDuty ? point && savePosition(session, { ...point, kind: 'day' }, now) : kvs.delete(`techpos:${session.accountId}`),
     updateTechnicianStatus(session, { nextJob: null, currentJob: null })
   ]);
 
@@ -242,9 +248,9 @@ export async function savePoints(session, points, { updatePosition }) {
 }
 
 /**
- * Record `point` ({ latitude, longitude, accuracy?, recordedAt? }) as the
- * technician's live position: the one dispatchers see and measure distances
- * from. Callers check that the technician is on duty.
+ * Record `point` ({ latitude, longitude, accuracy?, recordedAt?, kind? }) as
+ * the technician's last position outside a trip (lib/technician-status.js).
+ * Callers check that the technician is on duty.
  */
 export async function savePosition(session, point, receivedAt = new Date().toISOString()) {
   await kvs.set(
@@ -254,7 +260,9 @@ export async function savePosition(session, point, receivedAt = new Date().toISO
       longitude: point.longitude,
       accuracy: point.accuracy ?? null,
       recordedAt: point.recordedAt || receivedAt,
-      receivedAt
+      ...(point.issueKey ? { issueKey: point.issueKey } : {}),
+      receivedAt,
+      ...(point.kind ? { kind: point.kind } : {})
     },
     STATUS_TTL
   );
@@ -278,44 +286,90 @@ async function readAll(prefix) {
   return byAccount;
 }
 
-/** Status of every technician who has used the app (most recently seen first). */
-export async function listTechnicianLocations({ projectId = null, timeZone, space = null } = {}, deps = defaultStatusDeps) {
+// Duty is per account. Job details and arrival points require a visible,
+// still-assigned issue. Old points with no issue key cannot prove either.
+function queueRecords(space, { tickets, people }, jobs, positions) {
+  const visible = new Map();
+  const open = new Map();
+  const spaces = { [space.id]: space };
+  for (const ticket of tickets) {
+    const id = ticket.assignee?.accountId;
+    if (!id || !ticket.key || ticket.projectId !== space.id) continue;
+    visible.set(ticket.key, ticket);
+    if (isOpenJob(ticket, spaces)) open.set(id, (open.get(id) || 0) + 1);
+  }
+
+  const team = new Map();
+  for (const { accountId, displayName } of people) {
+    if (!accountId) continue;
+    const assigned = key => visible.get(key)?.assignee.accountId === accountId;
+    const record = jobs.get(accountId);
+    function openJob(entry) {
+      if (!assigned(entry?.key)) return null;
+      const ticket = visible.get(entry.key);
+      if (!isOpenJob(ticket, spaces)) return null;
+      const { arrivedAt, plannedAt, etaMinutes } = entry;
+      return { key: ticket.key, summary: ticket.summary, arrivedAt, plannedAt, etaMinutes };
+    }
+    const doneToday = (record?.doneToday || [])
+      .filter(entry => assigned(entry?.key) && !isOpenJob(visible.get(entry.key), spaces))
+      .map(({ key, doneAt }) => ({ key, summary: visible.get(key).summary, doneAt }));
+    const point = positions.get(accountId);
+    team.set(accountId, {
+      displayName,
+      position: assigned(point?.issueKey) ? point : null,
+      jobs: {
+        currentJob: openJob(record?.currentJob),
+        nextJob: openJob(record?.nextJob),
+        doneToday,
+        openJobs: open.get(accountId) || 0
+      }
+    });
+  }
+  return team;
+}
+
+/** Queue results are scoped here. The manager filters its team in dispatch.js. */
+export async function listTechnicianLocations({ projectId = null, timeZone, space = null, queue = null } = {}, deps = defaultStatusDeps) {
   const {
     readAll: readAllRecords = defaultStatusDeps.readAll,
     authorize = defaultStatusDeps.authorize
   } = deps || defaultStatusDeps;
-  const [duties, positions, jobs, nativeTrips] = await Promise.all([
+  if (!projectId || (queue && space?.id !== projectId)) return [];
+  const [duties, positions, jobs, latest] = await Promise.all([
     readAllRecords('techduty:'),
-    readAllRecords('techpos:'),
+    queue && space.visit ? new Map() : readAllRecords('techpos:'),
     readAllRecords('techloc:'),
     readAllRecords('mobiletrip:')
   ]);
+  const nativeTrips = new Map([...latest].map(([accountId, trip]) => [accountId, lastTrip(trip)]));
 
+  const team = queue && queueRecords(space, queue, jobs, positions);
   const authorized = await authorize(nativeTrips, projectId, space);
   const accountIds = new Set([...duties.keys(), ...jobs.keys(), ...authorized.keys()]);
 
-  return [...accountIds]
-    .map((accountId) =>
-      combineStatus({
-        accountId,
-        displayName:
-          duties.get(accountId)?.displayName ||
-          jobs.get(accountId)?.displayName ||
-          authorized.get(accountId)?.displayName ||
-          null,
-        duty: duties.get(accountId),
-        position: nativeTrips.has(accountId)
-          ? authorized.get(accountId)?.position || null
-          : positions.get(accountId),
-        jobs: jobs.get(accountId),
-        timeZone
-      })
-    )
-    .sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
+  const result = [];
+  for (const accountId of accountIds) {
+    const member = team?.get(accountId);
+    if (team && !member) continue;
+    const duty = duties.get(accountId);
+    const progress = member ? member.jobs : jobs.get(accountId);
+    const point = member ? member.position : positions.get(accountId);
+    const trip = authorized.get(accountId);
+    result.push(combineStatus({
+      accountId,
+      displayName: member?.displayName || duty?.displayName || progress?.displayName || trip?.displayName || null,
+      duty,
+      position: lastKnownPosition(nativeTrips.get(accountId), trip?.position, point),
+      jobs: progress,
+      timeZone
+    }));
+  }
+  return result.sort((a, b) => (b.receivedAt || '').localeCompare(a.receivedAt || ''));
 }
 
-// Native trip state takes precedence even when ended/stale: falling back
-// to a browser point would incorrectly label that old stream as live.
+// Null for an open trip whose stream has stopped: an older position would
+// wrongly pass for where they are now.
 function nativePosition(trip) {
   const view = tripView(trip);
   if (view?.fresh) return { ...view.latest, receivedAt: view.latest.recordedAt, kind: 'gps' };
@@ -329,25 +383,20 @@ async function authorizedNativePositions(trips, projectId, space) {
   if (!projectId) return positions;
   const relevant = [...trips.values()].filter((trip) => trip && String(trip.projectId) === String(projectId) && ['active', 'ended'].includes(trip.phase));
   if (!relevant.length) return positions;
-  const permission = await requestJiraWithDeadline(
-    api.asUser(),
-    route`/rest/api/3/mypermissions?projectId=${String(projectId)}&permissions=BROWSE_PROJECTS,ASSIGN_ISSUES`
-  );
+  const batches = [];
+  for (let offset = 0; offset < relevant.length; offset += 50) batches.push(relevant.slice(offset, offset + 50));
+  // Asked together to save a wait; nothing is used without both permissions.
+  const [permission, ...found] = await Promise.all([
+    requestJiraWithDeadline(
+      api.asUser(),
+      route`/rest/api/3/mypermissions?projectId=${String(projectId)}&permissions=BROWSE_PROJECTS,ASSIGN_ISSUES`
+    ),
+    ...batches.map(visibleTripIssues)
+  ]);
   const checks = permission.ok ? (await permission.json()).permissions : {};
   if (!checks?.BROWSE_PROJECTS?.havePermission || !checks?.ASSIGN_ISSUES?.havePermission) return positions;
-  // Search as this viewer in bounded batches: issue security filters rows
-  // before their positions can influence a map or nearest-tech suggestion.
-  for (let offset = 0; offset < relevant.length; offset += 50) {
-    const batch = relevant.slice(offset, offset + 50);
-    const keys = [...new Set(batch.map((trip) => trip.issueKey).filter((key) => /^[A-Z][A-Z0-9_]*-\d+$/.test(key)))];
-    if (!keys.length) continue;
-    const response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/search/jql`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jql: `key IN (${keys.join(',')})`, fields: ['project', 'assignee', 'status'], maxResults: 50 })
-    });
-    if (!response.ok) continue;
-    const visible = new Map(((await response.json()).issues || []).map((issue) => [issue.key, issue]));
+  for (const [index, batch] of batches.entries()) {
+    const visible = new Map(found[index].map((issue) => [issue.key, issue]));
     for (const trip of batch) {
       const issue = visible.get(trip.issueKey);
       const position = positionForIssue(trip, issue, { projectId, canManage: true, enRouteStatus: space.visit?.trips?.start?.toStatus });
@@ -355,4 +404,19 @@ async function authorizedNativePositions(trips, projectId, space) {
     }
   }
   return positions;
+}
+
+/**
+ * The visits of up to 50 trips this viewer can see: issue security filters
+ * rows before their positions can influence a map or nearest-tech suggestion.
+ */
+async function visibleTripIssues(trips) {
+  const keys = [...new Set(trips.map((trip) => trip.issueKey).filter((key) => /^[A-Z][A-Z0-9_]*-\d+$/.test(key)))];
+  if (!keys.length) return [];
+  const response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/search/jql`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jql: `key IN (${keys.join(',')})`, fields: ['project', 'assignee', 'status'], maxResults: 50 })
+  });
+  return response.ok ? (await response.json()).issues || [] : [];
 }

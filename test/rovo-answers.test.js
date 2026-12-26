@@ -39,6 +39,8 @@ test('stateText and needsText read like the page', () => {
   assert.equal(stateText({ kind: 'road', key: 'FV-17' }), 'on the way to FV-17');
   assert.equal(stateText({ kind: 'site', key: 'FV-12' }), 'on site at FV-12');
   assert.equal(needsText('far', 15), 'Nobody on duty is within 15 km.');
+  // Also when people are on duty but no phone has reported lately (seen 25 Dec).
+  assert.equal(needsText('nobody', 15), 'Nobody is on duty with a recent position.');
   assert.equal(needsText(null, 15), null);
   assert.match(needsText('location', 15), /no location/);
 });
@@ -74,7 +76,10 @@ const grid = {
         assignee: { accountId: 'acc-ravi', displayName: 'Ravi' },
         suggested: null,
         needs: null,
-        options: [{ accountId: 'acc-ravi', displayName: 'Ravi', km: 2, minutes: 6, byRoad: true, state: null, busyWith: 'FV-23', mine: true }]
+        options: [
+          { accountId: 'acc-ravi', displayName: 'Ravi', km: 2, minutes: 6, byRoad: true, state: null, busyWith: null, mine: true },
+          { accountId: 'acc-meena', displayName: 'Meena', km: 5, minutes: 15, byRoad: true, seenAt: '2026-12-08T02:30:00.000Z', state: null, busyWith: 'FV-23', mine: false }
+        ]
       }
     ]
   }
@@ -102,7 +107,11 @@ test('candidatesAnswer covers assigned rows and says why a visit needs the manag
   assert.equal(assigned.visit.assigneeAccountId, 'acc-ravi');
   assert.equal(candidatesAnswer(grid, 'FV-23').visit.assigneeAccountId, 'none');
   assert.equal(assigned.technicians[0].isAssignee, true);
-  assert.equal(assigned.technicians[0].alreadyWaitingForThem, 'FV-23');
+  // Ravi's own FV-24 counts on FV-23's row; Meena is only suggested for FV-23, by the page.
+  assert.equal(candidatesAnswer(grid, 'FV-23').technicians[0].alreadyWaitingForThem, 'FV-24');
+  assert.deepEqual(assigned.technicians.map((t) => [t.alreadyWaitingForThem, t.pageSuggestsThemFor]), [[null, null], [null, 'FV-23']]);
+  // A distance from where someone was this morning says so.
+  assert.deepEqual(assigned.technicians.map((t) => t.positionAt), [null, '2026-12-08T02:30:00.000Z']);
 
   const far = { ...grid, plan: { waiting: [{ ...grid.plan.waiting[0], suggested: null, needs: 'far' }], assigned: [] } };
   assert.equal(candidatesAnswer(far, 'FV-23').needsManager, 'Nobody on duty is within 15 km.');

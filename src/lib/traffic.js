@@ -89,7 +89,8 @@ export function slotOf(date, timeZone) {
  * One traffic sample from an Ola Maps distance matrix (a Map of
  * `{ distanceKm, travelMinutes }`): the pace (minutes per km) over all its
  * usable legs. Legs that are very short or at impossible speeds are left
- * out. Returns `{ pace, km, legs }`, or null when there is too little
+ * out, and so are another service's (`source`): only Ola's times carry live
+ * traffic. Returns `{ pace, km, legs }`, or null when there is too little
  * driving in it to say anything.
  */
 export function samplePace(travelMatrix, settings) {
@@ -101,7 +102,7 @@ export function samplePace(travelMatrix, settings) {
   for (const leg of travelMatrix.values()) {
     const legKm = leg?.distanceKm;
     const legMinutes = leg?.travelMinutes;
-    if (!Number.isFinite(legKm) || !Number.isFinite(legMinutes) || legKm < settings.minLegKm || legMinutes <= 0) continue;
+    if (leg?.source || !Number.isFinite(legKm) || !Number.isFinite(legMinutes) || legKm < settings.minLegKm || legMinutes <= 0) continue;
 
     const speedKmh = legKm / (legMinutes / 60);
     if (speedKmh < settings.minSpeedKmh || speedKmh > settings.maxSpeedKmh) continue;

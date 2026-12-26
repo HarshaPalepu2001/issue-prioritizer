@@ -363,15 +363,15 @@ test('corrections and retries on the panel: each once, and the maps\' failure st
 });
 
 test('an address edited while it is looked up: one visit, and the calls already made still count', async (t) => {
-  const w = await trips(t, { isReady: false, maps: { geoapify: [empty()], ola: [empty()] }, visit: { address: THREE_SEARCHES } });
+  const w = await trips(t, { isReady: false, maps: { geoapify: [temporary()], ola: [empty()] }, visit: { address: THREE_SEARCHES } });
   await w.ensure();
   await w.deliver(w.events.shift());
-  assert.equal(w.record().run.attempts.length, 1);
+  assert.equal(w.record().run.attempts.length, 1, 'waiting out the failed call');
   w.visit.edit(ONE_SEARCH);
   await w.ensure();
   const summary = await w.summary();
   assert.deepEqual([summary.visits, summary.pending, summary.lookups, summary.lookupAttempts], [1, 1, 1, 1]);
-  assert.deepEqual(some(summary.mapCalls), { geoapify: { empty: 1 }, ola: { empty: 1 } });
+  assert.deepEqual(some(summary.mapCalls), { geoapify: { timeout: 1 }, ola: { empty: 1 } });
 });
 
 // ── It never costs a technician anything ──────────────────────────────────

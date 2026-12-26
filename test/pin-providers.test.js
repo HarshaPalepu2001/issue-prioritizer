@@ -221,10 +221,11 @@ const queue = (geo, count) => {
     Resolver, NeedsAuthenticationError: class extends Error {},
     ...config, ...spaces, ...distance, ...safe, ...geo,
     withRequestBudget: request.withRequestBudget,
-    getTickets: async () => Array.from({ length: count }, (_, i) => ({ key: `FV-${i + 1}`, address: ADDRESS, country: 'in' })),
-    loadSpaces: async () => MGTECHDEMO_SPACES,
+    ...tickets, viewerCanDispatch: async () => true,
+    searchVisits: async () => ({ tickets: Array.from({ length: count }, (_, i) => ({ key: `FV-${i + 1}`, projectId: '11924', address: ADDRESS, country: 'in' })) }),
+    loadSite: async () => ({ spaces: MGTECHDEMO_SPACES }),
     handleTechnicianRequest: async () => {}
-  }, ['handler']).handler.geocodePendingTickets({ context: { extension: { project: { key: 'FV' } } } });
+  }, ['handler']).handler.geocodePendingTickets({ context: { accountId: 'viewer', extension: { project: { key: 'FV', id: '11924' } } } });
 };
 
 test('a provider body, URL or key never reaches the queue page or the log', async () => {

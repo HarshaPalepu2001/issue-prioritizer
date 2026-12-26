@@ -9,7 +9,7 @@
 //   1. Every installation publishes its technician link as a project property
 //      (LINK_PROPERTY) on each of its Field Trip spaces.
 //   2. The door (<any installation's link>/go; the one handed out is
-//      FRONT_DOOR_URL) signs the technician in with Atlassian, asks each of
+//      TECHNICIAN_APP_URL, src/config.js) signs the technician in with Atlassian, asks each of
 //      their sites, with their own token, for the spaces that carry the
 //      property (one project search per site), and forwards them.
 //
@@ -138,13 +138,4 @@ export function jiraSites(resources) {
 export function encodeChoices(choices) {
   const short = choices.map((choice) => ({ n: choice.site, u: choice.siteUrl, l: choice.link, s: choice.spaces.slice(0, 5) }));
   return Buffer.from(JSON.stringify(short), 'utf8').toString('base64url');
-}
-
-/**
- * The link to hand out (FRONT_DOOR_URL), or null when it is unset or not a
- * door of this app (`appId`): https web trigger link ending in /go.
- */
-export function frontDoorUrl(value, appId) {
-  if (typeof value !== 'string' || !value.endsWith('/go')) return null;
-  return isTechnicianLink(value.slice(0, -'/go'.length), appId) ? value : null;
 }

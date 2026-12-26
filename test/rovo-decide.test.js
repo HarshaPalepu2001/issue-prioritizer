@@ -47,7 +47,7 @@ test('availablePool drops technicians on the way and keeps those on site', () =>
 });
 
 test('briefAnswer lists unassigned visits oldest first, 15 candidates at most, 20 visits at most, no positions', () => {
-  const options = Array.from({ length: 17 }, (_, index) => option(index + 1));
+  const options = Array.from({ length: 17 }, (_, index) => option(index + 1, { seenAt: '2026-12-09T03:00:00.000Z' }));
   const waiting = Array.from({ length: 22 }, (_, index) => row(index + 1, options));
   const brief = briefAnswer({ space: { key: 'FV' }, plan: { waiting, assigned: [] }, now: NOW, measuredAt: '2026-12-09T10:00:00.000Z' });
 
@@ -63,6 +63,7 @@ test('briefAnswer lists unassigned visits oldest first, 15 candidates at most, 2
     roadKm: 1,
     roadMinutes: 3,
     measuredBy: 'Ola Maps road route, asked just now',
+    positionAt: '2026-12-09T03:00:00.000Z',
     now: 'free',
     alreadyWaitingForThem: null,
     openVisits: null,
@@ -110,7 +111,7 @@ test('Decide completes after four changing shortlists; the grid keeps its three-
   const fetchLegs = async (pairs) => new Map(pairs.map(({ from }) => [from.accountId, 100 + from.km]));
   const grid = await measureByRoad(planWith, points, technicians, fetchLegs, { onRow: 15 });
   assert.equal(grid.travelMatrix.size, 45);
-  assert.match(briefAnswer({ plan: grid.plan }).error, /could not measure/);
+  assert.ok(briefAnswer({ plan: grid.plan }).visits[0].candidates.some(({ measuredBy }) => measuredBy === 'road estimate'));
 
   const decide = await measureByRoad(planWith, points, technicians, fetchLegs, { onRow: 15, maxRounds: Infinity });
   assert.equal(decide.travelMatrix.size, 60);
@@ -119,7 +120,7 @@ test('Decide completes after four changing shortlists; the grid keeps its three-
   assert.ok(brief.visits[0].candidates.every(({ measuredBy }) => measuredBy.startsWith('Ola Maps')));
 });
 
-test('Decide stops on a response without usable road legs and emits no brief', async () => {
+test('Decide stops on a response without usable road legs and gives estimates, marked as such', async () => {
   const tech = option(1, { byRoad: false });
   const plan = { waiting: [row(1, [tech])], assigned: [] };
   let calls = 0;
@@ -128,7 +129,7 @@ test('Decide stops on a response without usable road legs and emits no brief', a
     return new Map();
   }, { maxRounds: Infinity });
   assert.equal(calls, 1);
-  assert.match(briefAnswer({ plan: result.plan }).error, /could not measure/);
+  assert.equal(briefAnswer({ plan: result.plan }).visits[0].candidates[0].measuredBy, 'road estimate');
 });
 
 test('parsePicks reads a JSON array and refuses anything else', () => {
@@ -227,12 +228,12 @@ test('visitDispatchAnswer: one visit for the Field Trip panel, with the nearest 
   assert.doesNotMatch(JSON.stringify(answer), /latitude|longitude|address/);
 });
 
-test('visitDispatchAnswer passes a measuring error on and is none without a row', () => {
+test('visitDispatchAnswer passes an error on and is none without a row', () => {
   const plan = { waiting: [row(4, [option(1)])] };
-  assert.deepEqual(visitDispatchAnswer({ space: { id: '11924', key: 'FV' }, brief: { error: 'Ola Maps could not measure' }, plan }), {
+  assert.deepEqual(visitDispatchAnswer({ space: { id: '11924', key: 'FV' }, brief: { error: "FV-4 can't be assigned now" }, plan }), {
     mode: 'dispatch',
     space: { id: '11924', key: 'FV' },
-    error: 'Ola Maps could not measure'
+    error: "FV-4 can't be assigned now"
   });
   assert.deepEqual(visitDispatchAnswer({ space: { id: '11924', key: 'FV' }, brief: { visits: [] }, plan: { waiting: [] } }), { mode: 'none' });
 });

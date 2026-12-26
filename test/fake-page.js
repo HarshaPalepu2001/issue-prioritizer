@@ -115,7 +115,7 @@ function fakeStorage(initial = {}) {
  * `byId(id)`, `localStorage`, `serviceWorker` (its `registered` calls and
  * `send(message)`), and `settle()` to let pending promise callbacks run.
  */
-export function openPage({ storage = {}, respond = () => new Promise(() => {}), path = '/x1/tok', native = null, geolocation = null, locks = null, fileReader = null, popup = () => ({ closed: false, opener: {} }), clipboard = null } = {}) {
+export function openPage({ storage = {}, respond = () => new Promise(() => {}), path = '/x1/tok', origin = 'https://app.example', native = null, geolocation = null, locks = null, fileReader = null, popup = () => ({ closed: false, opener: {} }), clipboard = null } = {}) {
   const elements = new Map();
   let document;
   const makeNode = (tag, text) => { const node = new FakeNode(tag, text); node.ownerDocument = document; return node; };
@@ -172,11 +172,11 @@ export function openPage({ storage = {}, respond = () => new Promise(() => {}), 
   };
 
   const location = {
-    origin: 'https://app.example',
+    origin,
     pathname: path,
     hash: '',
     search: '',
-    href: `https://app.example${path}`,
+    href: `${origin}${path}`,
     reloaded: 0,
     reload() { this.reloaded += 1; }
   };
@@ -223,6 +223,7 @@ export function openPage({ storage = {}, respond = () => new Promise(() => {}), 
     nativeCalls,
     byId,
     localStorage,
+    sessionStorage,
     location,
     serviceWorker,
     document,

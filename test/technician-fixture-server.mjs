@@ -24,7 +24,7 @@ function api(s, path, method, body, url) {
   if (path === '/api/me') return { displayName: 'Local fixture technician', accountId: 'fixture-' + url.pathname.split('/')[1], trackingDeviceId: 'fixture-device', siteUrl: 'https://example.invalid', jobOrders: orders, jobOrder: s.order, tripMode: 'best', jobsVersion: s.version, onDuty: s.onDuty, ...places() };
   if (path === '/api/jobs') return payload(s, url);
   if (path === '/api/preferences') { s.order = body.jobOrder; return {}; }
-  if (path === '/api/day/start') { s.onDuty = true; return { dayStartedAt: now() }; }
+  if (path === '/api/day/start') { s.onDuty = true; return { dayStartedAt: now(), located: true }; }
   if (path === '/api/day/end') { if (s.trip && ['active', 'interrupted'].includes(s.trip.phase)) throw Error('End your fixture trip first.'); s.onDuty = false; return {}; }
   if (path === '/api/signout') { if (s.trip && ['active', 'interrupted'].includes(s.trip.phase)) throw Error('End your fixture trip first.'); s.signedIn = false; return {}; }
   if (path === '/api/places') {

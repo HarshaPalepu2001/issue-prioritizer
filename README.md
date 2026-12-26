@@ -126,8 +126,8 @@ Load is kept low by design:
 - The technician's page batches location points (every 2 minutes while
   moving, every 10 minutes when still) and buffers them offline. The reply
   to each upload says whether the job list changed, so the page never polls.
-- Location is shared only while the page is open and the technician is on
-  duty.
+- Start my day records where the technician is, once. After that, location is
+  shared only during a trip.
 
 Technicians must be able to be assigned issues in the project (in JSM this
 means they are agents). Each session is re-checked against Atlassian every

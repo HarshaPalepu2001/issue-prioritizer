@@ -124,6 +124,19 @@ export function stepRows(run, { running = false } = {}) {
   });
 }
 
+/**
+ * What the page says about one of the two Jira configurations: { status, line,
+ * link }. SLAs are Created, never Done: the check sees that all six exist, but
+ * Atlassian lets no app read their conditions and goals (24 Dec). Decided here,
+ * not on the server, so a setup finished earlier says it too.
+ */
+export function jiraItemSays(item) {
+  const link = item.link || null;
+  if (!item.ok) return { status: 'Not yet', line: item.detail || null, link };
+  if (item.id === 'slas') return { status: 'Created', line: "Field Trip can't read their settings. Check them in Open SLAs.", link };
+  return { status: 'Done', line: null, link: null };
+}
+
 /** "India", "United Kingdom": the country's name in the viewer's language. */
 export function countryName(code, locale) {
   if (!code) return '';

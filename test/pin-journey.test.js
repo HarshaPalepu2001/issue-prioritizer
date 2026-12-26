@@ -100,7 +100,7 @@ for (const mode of ['browser', 'android']) {
     assert.equal((await w.navigate()).body.code, 'PIN_NOT_READY');
     await w.drain();
     assert.equal(await page.navigate(), null, 'the page still shows the other address, so the new one is shown first');
-    assert.match(page.byId('jobs').textContent, /Sample Residency/);
+    assert.match(page.byId('jobs').textContent, /12 Example Road/);
     assert.equal(await page.navigate(), ONE_SEARCH);
     assert.equal(w.visit.coordinates, '12.500000, 77.500000');
 
@@ -272,14 +272,14 @@ test('what one, two and three pairs cost, from the booking to the pin', async (t
   costs['no pair finds it'] = await lookupCost(t, { maps: { geoapify: [empty()], ola: [empty()] }, waits: usual });
   costs['every call times out'] = await lookupCost(t, { maps: { geoapify: [temporary()], ola: [temporary()] }, waits: { geoapify: 18_000, ola: 10_000 } });
   if (process.env.SHOW_COSTS) console.table(costs);
-  const row = (result, pairs, jiraReads, jiraWrites, storageReads, storageWrites, seconds) => ({ result, pairs, requests: pairs * 2, jiraReads, jiraWrites, storageReads, storageWrites, events: pairs, seconds });
+  const row = (result, pairs, jiraReads, jiraWrites, storageReads, storageWrites, seconds, events = 1) => ({ result, pairs, requests: pairs * 2, jiraReads, jiraWrites, storageReads, storageWrites, events, seconds });
   assert.deepEqual(costs, {
     'pair 1 agrees': row('exact', 1, 5, 1, 9, 15, 2),
-    'pair 2 agrees': row('exact', 2, 5, 1, 11, 21, 4),
-    'pair 3 agrees': row('exact', 3, 5, 1, 13, 27, 6),
-    'no pair finds it': row('unresolved', 3, 4, 0, 13, 26, 6),
+    'pair 2 agrees': row('exact', 2, 5, 1, 10, 18, 4),
+    'pair 3 agrees': row('exact', 3, 5, 1, 11, 21, 6),
+    'no pair finds it': row('unresolved', 3, 4, 0, 11, 20, 6),
     // 18 s each, and 10 s before the second and the third.
-    'every call times out': row('unavailable', 3, 4, 0, 13, 26, 74)
+    'every call times out': row('unavailable', 3, 4, 0, 13, 26, 74, 3)
   });
 });
 

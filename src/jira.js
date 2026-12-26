@@ -1,7 +1,5 @@
-// Jira REST calls made as the Forge app (`asApp()`): reading tickets for the
-// dispatcher view and for the technicians' job cache, from every configured
-// space (this site's settings, passed in as `spaces`). These are reads only; trip writes are in
-// visit-jira.js.
+// App-only Jira reads for the job cache and issue events. The queue uses
+// searchVisits in dispatch.js so Jira applies the viewer’s issue permissions.
 //
 // Everything a technician changes (status, notes) is written with the
 // technician's own Atlassian sign-in instead, see user-jira.js, so Jira
@@ -10,9 +8,9 @@
 import api, { route } from '@forge/api';
 import { requestJiraWithDeadline } from './lib/request.js';
 import { DESCRIPTION_MAX_CHARS, MAX_TICKETS } from './config.js';
-import { spaceById, spaceByKey } from './spaces.js';
+import { spaceById } from './spaces.js';
 import { visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
-import { openJobsJql, spaceTicketsJql, ticketFields, toTicket } from './lib/tickets.js';
+import { openJobsJql, ticketFields, toTicket } from './lib/tickets.js';
 import { extractAddressText } from './lib/address.js';
 import { hasDeparted, pinIsOpen } from './lib/address-lock.js';
 import { changesOf, fieldText } from './lib/pin-publish.js';
@@ -41,17 +39,6 @@ async function searchTickets(jql, action, spaces) {
 
   const data = await response.json();
   return (data.issues || []).map((issue) => toTicket(issue, spaces, DESCRIPTION_MAX_CHARS)).filter(Boolean);
-}
-
-/**
- * Tickets with a customer address in one space (by project key).
- * `openOnly: true` skips tickets whose status is in the "Done" category.
- * Returns [] for a project that is not a configured space.
- */
-export async function getTickets({ projectKey, openOnly = false }, spaces) {
-  const space = spaceByKey(projectKey, spaces);
-  if (!space) return [];
-  return searchTickets(spaceTicketsJql(space, { openOnly }), 'Searching tickets', spaces);
 }
 
 /**

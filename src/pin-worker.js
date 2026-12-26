@@ -1,16 +1,17 @@
 // The background lookup of a visit's address: a Forge async consumer
-// (manifest.yml, queue pin-lookup) that takes one attempt of a run at a time,
-// asks the maps and hands the decision on. What to ask, and when to stop, is
-// in lib/pin-run.js; the record is in src/visit-destination.js.
+// (manifest.yml, queue pin-lookup) that takes a run's attempts one after the
+// other, asks the maps and hands the decision on. It goes back to the queue
+// only to wait out a pause: a technician is waiting too. What to ask, and when
+// to stop, is in lib/pin-run.js; the record is in src/visit-destination.js.
 //
 // An event holds ids only: { issueId, revision, runId }. Forge delivers it at
 // least once, and again after a crash or a timeout, so nothing depends on an
 // event coming once: every call to a map is stored as spent before it is
 // sent. A run makes six at most however often its events arrive.
 //
-// Cost of one event: one attempt, at most one call to each map; 4 storage
-// calls before it and 4 after (4 more when the country is not known at
-// first), one event when another attempt follows, and at the end the
+// Cost of one event: 4 storage calls, then for each attempt at most one call
+// to each map and 4 storage calls (4 more when the country is not known at
+// first); one more event when a map asks for a pause, and at the end the
 // publication (src/visit-destination.js). An event for a run that is over or
 // an address that has changed: 3 storage calls. One for a decision nobody
 // finished publishing: those 3 and the publication, no map call.
@@ -26,15 +27,16 @@ import { isUnfinished } from './lib/pin-publish.js';
 import { failureLabel } from './lib/safe-error.js';
 
 // Under the function's 120 s (manifest.yml pin-lookup-fn), with room for the
-// last storage calls. The usual 22 s would cut an 18 s Geoapify answer and
-// the Ola call after it short.
+// last storage calls, and over the slowest run without a pause: three 18 s
+// Geoapify answers and 10 s of Ola.
 const WORK_BUDGET_MS = 90_000;
 
 /**
- * Take the next attempt of a run, and publish the decision when it is the
- * last; or publish one that was left unpublished. Does nothing for a run
- * that is over, not due yet, or not the visit's current one. Throws when storage or the queue fails, or another worker has
- * the run: the event may be delivered again.
+ * Take a run's attempts until it is decided or has to pause, and publish the
+ * decision; or publish one that was left unpublished. Does nothing for a run
+ * that is over, not due yet, or not the visit's current one. Throws when
+ * storage or the queue fails, or another worker has the run: the event may be
+ * delivered again.
  * `lookup` and `publish` are there for tests.
  */
 export async function runPinAttempt({ issueId, revision, runId }, { lookup = lookupProvider, publish = publishDestination } = {}) {
@@ -68,8 +70,7 @@ export async function runPinAttempt({ issueId, revision, runId }, { lookup = loo
     const step = nextStep({ ...visit, run: known });
     // Free for the next event at once, should publishing fail: the answers are kept.
     if (step.kind === 'settle') return { step, run: requeued(known, Date.now()) };
-    // Ola's half of the same attempt goes on now; the next attempt is another event.
-    if (step.attempt === asked.attempt) return { step, run: reserve(known, step, lease()) };
+    if (step.attempt === asked.attempt || known.dueAt <= Date.now()) return { step, run: reserve(known, step, lease()) };
     return { step: { kind: 'later', dueAt: known.dueAt }, run: requeued(known, known.dueAt) };
   };
 

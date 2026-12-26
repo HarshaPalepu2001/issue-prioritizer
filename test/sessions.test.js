@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getTechnicianStatus, listTechnicianLocations } from '../src/sessions.js';
-import { forDispatcher } from '../src/lib/technician-status.js';
+import { addDone, combineStatus, forDispatcher, lastKnownPosition } from '../src/lib/technician-status.js';
+import { endedPosition, lastTrip } from '../src/lib/mobile-trips.js';
+import { backendModule } from './backend-fixture.js';
 
 function recentIso(offsetMs = -5000) {
   return new Date(Date.now() + offsetMs).toISOString();
@@ -165,4 +167,55 @@ test('listTechnicianLocations includes active trips without duty/jobs records, o
 
   // Sorted most recently seen first
   assert.equal(result[0].accountId, 'tech-noduty-active');
+});
+
+test('where the day was started is what dispatch and the job order go by, though an older trip is on record', async () => {
+  const dayStartedAt = recentIso(-3600000);
+  const duty = { accountId: 'tech-9', displayName: 'Lena', onDuty: true, dayStartedAt };
+  const day = { latitude: 52.52, longitude: 13.4, accuracy: 20, recordedAt: recentIso(-3601000), receivedAt: dayStartedAt, kind: 'day' };
+  const oldTrip = { id: 't9', accountId: 'tech-9', issueKey: 'KB-1', projectId: '10001', phase: 'ended', startedAt: recentIso(-90000000), endedAt: recentIso(-86400000), endCapture: { site: { latitude: 1, longitude: 1 } } };
+
+  const status = await getTechnicianStatus('tech-9', 'Europe/Berlin', {
+    readDuty: async () => duty, readPosition: async () => day, readJobs: async () => null, readNativeTrip: async () => oldTrip
+  });
+  assert.deepEqual([status.latitude, status.positionKind], [52.52, 'day']);
+
+  const kept = { 'techduty:': new Map([['tech-9', duty]]), 'techpos:': new Map([['tech-9', day]]), 'mobiletrip:': new Map([['tech-9', oldTrip]]) };
+  const [listed] = await listTechnicianLocations({ projectId: '10001', timeZone: 'Europe/Berlin' }, {
+    readAll: async (prefix) => kept[prefix] ?? new Map(), authorize: async () => new Map()
+  });
+  assert.deepEqual([listed.latitude, listed.positionKind, forDispatcher(listed).latitude], [52.52, 'day', 52.52]);
+});
+
+test('after a start Jira refused, dispatch still measures from where the trip before it ended', async () => {
+  const duty = { accountId: 'tech-9', onDuty: true, dayStartedAt: recentIso(-3600000) };
+  const day = { latitude: 52.52, longitude: 13.4, receivedAt: duty.dayStartedAt, kind: 'day' };
+  const ended = { accountId: 'tech-9', issueKey: 'KB-1', projectId: '10001', phase: 'ended', endedAt: recentIso(-60000), endCapture: { site: { latitude: 52.4, longitude: 13.1 } } };
+  const refused = { accountId: 'tech-9', issueKey: 'KB-2', projectId: '10001', phase: 'rejected', previous: ended };
+
+  const status = await getTechnicianStatus('tech-9', 'UTC', {
+    readDuty: async () => duty, readPosition: async () => day, readJobs: async () => null, readNativeTrip: async () => refused
+  });
+  assert.deepEqual([status.latitude, status.positionKind], [52.4, 'site']);
+
+  const kept = { 'techduty:': duty, 'techpos:': day, 'mobiletrip:': refused };
+  const [listed] = await listTechnicianLocations({ projectId: '10001', timeZone: 'UTC' }, {
+    readAll: async (prefix) => new Map(kept[prefix] ? [['tech-9', kept[prefix]]] : []),
+    authorize: async (trips) => new Map([...trips].map(([id, trip]) => [id, { position: endedPosition(trip) }]))
+  });
+  assert.deepEqual([listed.latitude, listed.positionKind], [52.4, 'site']);
+});
+
+test('setDuty keeps where the day is started, and ending the day removes it', async () => {
+  const store = new Map();
+  const kvs = { get: async (key) => store.get(key), set: async (key, value) => { store.set(key, value); }, delete: async (key) => { store.delete(key); } };
+  const { setDuty, getTechnicianStatus: status } = backendModule('sessions.js', { kvs, addDone, combineStatus, lastKnownPosition, lastTrip }, ['setDuty', 'getTechnicianStatus']);
+  const who = { accountId: 'tech-1', displayName: 'Asha' };
+
+  await setDuty(who, true, { latitude: 52.52, longitude: 13.4, accuracy: 20, recordedAt: recentIso() });
+  assert.deepEqual([(await status('tech-1', 'UTC')).latitude, (await status('tech-1', 'UTC')).positionKind], [52.52, 'day']);
+  await setDuty(who, false);
+  assert.equal(store.has('techpos:tech-1'), false);
+  await setDuty(who, true);
+  assert.equal((await status('tech-1', 'UTC')).latitude, null, 'the phone could not say where');
 });

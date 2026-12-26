@@ -14,7 +14,8 @@ import {
   countryName,
   startActions,
   canStartOver,
-  showsSummary
+  showsSummary,
+  jiraItemSays
 } from '../static/hello-world/src/setupSteps.js';
 
 const good = { name: 'Field Visits', key: 'FV', people: ['a1'], country: 'in', timeZone: 'Asia/Kolkata' };
@@ -190,10 +191,42 @@ test('the Auditor can read, never change: its actions are all GET and it has no 
   assert.ok(!actions.includes('assign-visit') && !actions.includes('put-rovo-picks'));
 });
 
+// Atlassian lets no app read SLA settings (tried 24 Dec), so Set up never says
+// they are done. Harsha, 24 Dec: "only then we want to say its configured".
+test('jiraItemSays: SLAs that exist are Created, with the line about their settings and the way to them', () => {
+  const link = { label: 'Open SLAs', path: '/jira/servicedesk/projects/NFV/settings/sla' };
+  assert.deepEqual(jiraItemSays({ id: 'slas', ok: true, detail: null, link }), {
+    status: 'Created',
+    line: "Field Trip can't read their settings. Check them in Open SLAs.",
+    link
+  });
+});
+
+test('jiraItemSays: the portal item, which is checked in full, is Done with nothing more', () => {
+  const link = { label: 'Open request types', path: '/x' };
+  assert.deepEqual(jiraItemSays({ id: 'portal', ok: true, detail: null, link }), { status: 'Done', line: null, link: null });
+});
+
+test('jiraItemSays: an item not there yet says why and keeps its link', () => {
+  const link = { label: 'Open SLAs', path: '/x' };
+  for (const id of ['slas', 'portal']) {
+    assert.deepEqual(jiraItemSays({ id, ok: false, detail: 'One is missing.', link }), { status: 'Not yet', line: 'One is missing.', link });
+  }
+  assert.deepEqual(jiraItemSays({ id: 'slas', ok: false }), { status: 'Not yet', line: null, link: null });
+});
+
+test('jiraItemSays knows the SLA item by the id the server gives it', () => {
+  const readiness = readFileSync(new URL('../src/lib/setup-readiness.js', import.meta.url), 'utf8');
+  assert.match(readiness.slice(readiness.indexOf('const FINISH_ITEMS')).slice(0, 300), /id: 'slas'/);
+});
+
 test('Set up: each Not yet item shows its one line of why, so Re-check visibly answers (Harsha, 20 Dec)', () => {
   const source = readFileSync(new URL('../static/hello-world/src/SetupWizard.js', import.meta.url), 'utf8');
   const items = source.slice(source.indexOf('function JiraItems'), source.indexOf('function Progress'));
-  assert.match(items, /!item\.ok && item\.detail && <div className="sw-hint sw-check-why">\{item\.detail\}<\/div>/);
+  assert.match(items, /const \{ status, line, link \} = jiraItemSays\(item\);/);
+  assert.match(items, /<span className="sw-check-status">\{status\}<\/span>/);
+  assert.match(items, /\{line && <div className="sw-hint sw-check-why">\{line\}<\/div>\}/);
+  assert.ok(!/All done\./.test(source), 'no line above the items says more than they do');
 });
 
 test('the technician link is a real link on the Set up screen and on every visit panel (Harsha, 20 Dec)', () => {
@@ -205,7 +238,7 @@ test('the technician link is a real link on the Set up screen and on every visit
   assert.match(panel, /href=\{url\}\s+target="_blank"/);
   assert.match(panel, />\s*Open in technician app\s*</);
   // Shown whatever the visit's state: after the dispatch or trip view, before the Auditor.
-  assert.match(panel, /<VisitDispatch answer=\{answer\} reload=\{load\} \/>\}\s*<TechnicianAppLink \/>\s*<AuditorBar \/>/);
+  assert.match(panel, /<VisitDispatch answer=\{answer\} reload=\{load\} \/>\)\}\s*<TechnicianAppLink \/>\s*<AuditorBar \/>/);
 });
 
 test('every server call of the manager page, the widget and the visit panel exists on their resolver (manager-resolver)', () => {
@@ -223,4 +256,18 @@ test('every server call of the manager page, the widget and the visit panel exis
     }
   }
   assert.ok(defined.has('getTechnicianAppUrl'));
+});
+
+test('every user-facing technician link points to the single technician app URL across all sites and installs (Harsha, 22 and 27 Dec)', () => {
+  const EXPECTED = 'https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts/go';
+  const config = readFileSync(new URL('../src/config.js', import.meta.url), 'utf8');
+  assert.match(config, new RegExp(`TECHNICIAN_APP_URL\\s*=\\s*'${EXPECTED.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`));
+  const frontDoor = readFileSync(new URL('../src/front-door.js', import.meta.url), 'utf8');
+  assert.match(frontDoor, /export async function shareUrl\(\)\s*\{\s*return TECHNICIAN_APP_URL;\s*\}/);
+  const index = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  assert.match(index, /url:\s*share,\s*shareUrl:\s*share/);
+  const panel = readFileSync(new URL('../static/hello-world/src/FieldTripPanel.js', import.meta.url), 'utf8');
+  assert.match(panel, /setUrl\(result\.shareUrl \|\| result\.url\)/);
+  const app = readFileSync(new URL('../static/hello-world/src/App.js', import.meta.url), 'utf8');
+  assert.match(app, /app\.shareUrl \|\| app\.url/);
 });

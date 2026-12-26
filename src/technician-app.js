@@ -31,8 +31,9 @@
 //   POST /api/round-trip              { base, latitude?, longitude?, accuracy? }
 //                                     where my round trip starts and ends: a
 //                                     saved location, or 'here' (where I am now)
-//   POST /api/day/start               { points? }   start sharing location
-//   POST /api/day/end                 { points? }   stop sharing location
+//   POST /api/day/start               { points: [point]? }  go on duty, with
+//                                     where I am now → { located, … }
+//   POST /api/day/end                 go off duty
 //   POST /api/location                { points, jobsVersion } → { jobsChanged }
 //   GET  /api/jobs?lat=..&lon=..&order=..&nav=2
 //                                     my open jobs, in my chosen order; nav=2:
@@ -134,7 +135,7 @@ import { jobsForPage } from './lib/directions.js';
 import { TRIP_LABELS } from './lib/trip-capture.js';
 import { visitSpaceFor, visitSpacesFrom } from './field-visit-config.js';
 import { MAX_POINTS_PER_UPLOAD, ROUTE_SETTINGS, SESSION_RECHECK_MINUTES, TRAFFIC_SETTINGS } from './config.js';
-import { fetchRouteMatrix } from './ola-maps.js';
+import { fetchRouteMatrix } from './route-matrix.js';
 import { learnTraffic } from './traffic.js';
 import { describeProfile, trafficScale } from './lib/traffic.js';
 import { TECHNICIAN_PAGE_HTML } from './technician-page.js';
@@ -142,6 +143,7 @@ import { FRONT_DOOR_HTML } from './front-door-page.js';
 import { encodeChoices } from './lib/front-door.js';
 import { SERVICE_WORKER_JS } from './service-worker.js';
 import { handleMobileTrip, readMobileTrip } from './mobile-trips.js';
+import { MAX_READING_ACCURACY_M } from './lib/mobile-trips.js';
 import { mobileAuth } from './mobile-auth.js';
 import { withRequestBudget } from './lib/request.js';
 
@@ -317,15 +319,14 @@ function signInRequired(message) {
 
 async function handleApi(match, request) {
   const token = getBearerToken(request.headers);
-  const session = await getSession(token);
+  // This site's settings are read once for the whole request.
+  const [session, site] = await Promise.all([getSession(token), loadSite()]);
 
   if (!session) {
     return signInRequired('Please sign in with Atlassian.');
   }
 
-  // This site's settings, read once for the whole request. Without a space
-  // there is nothing to do but sign out.
-  const site = await loadSite();
+  // Without a space there is nothing to do but sign out.
   if (!Object.keys(site.spaces).length && match.name !== 'signOut') {
     return jsonResponse(409, { error: NOT_SET_UP, code: 'NOT_SET_UP' });
   }
@@ -472,10 +473,11 @@ async function handleApi(match, request) {
 }
 
 async function handleMe(session, site) {
-  const [status, jobsVersion, preferences] = await Promise.all([
+  const [status, jobsVersion, preferences, locations] = await Promise.all([
     getTechnicianStatus(session.accountId, site.timeZone),
     getJobsVersion(session.accountId),
-    getPreferences(session.accountId)
+    getPreferences(session.accountId),
+    getSavedLocations(session.accountId)
   ]);
 
   return jsonResponse(200, {
@@ -495,7 +497,7 @@ async function handleMe(session, site) {
     jobOrders: OFFERED_JOB_ORDERS,
     // Saved locations from the copy (no Jira call); the round-trip sheet
     // reads them from Jira when it opens (GET /api/places).
-    ...placesReply(await getSavedLocations(session.accountId), preferences.roundTrip)
+    ...placesReply(locations, preferences.roundTrip)
   });
 }
 
@@ -581,9 +583,13 @@ async function handleDay(session, request, onDuty) {
   const body = parseJsonBody(request, 50000);
   if (!body.ok) return errorResponse(400, 'Send a JSON body.');
 
-  const duty = await setDuty(session, onDuty);
+  // A day starts without a position too; `located` tells the page to say so.
+  const read = onDuty ? validateLocationBatch(body.data, MAX_POINTS_PER_UPLOAD) : { ok: false };
+  const newest = read.ok ? read.value.at(-1) : null;
+  const point = newest?.accuracy != null && newest.accuracy <= MAX_READING_ACCURACY_M ? newest : null;
+  const duty = await setDuty(session, onDuty, point);
 
-  return jsonResponse(200, { onDuty: duty.onDuty, dayStartedAt: duty.dayStartedAt || null });
+  return jsonResponse(200, { onDuty: duty.onDuty, dayStartedAt: duty.dayStartedAt || null, located: Boolean(point) });
 }
 
 async function handleSaveLocation(session, site, request) {
@@ -651,13 +657,13 @@ async function handleListJobs(session, site, request) {
   }
   const start = origin || base;
 
-  const travelMatrix = start ? await fetchRouteMatrix(start, jobs, base,
-    isDistanceOrder(order) ? {} : { orderedJobs: facts }) : null;
+  const matrix = start ? fetchRouteMatrix(start, jobs, base,
+    { accountId: session.accountId, ...(isDistanceOrder(order) ? {} : { orderedJobs: facts }) }) : null;
 
   // Ola's drive times are for traffic right now. Learn from them how
   // traffic changes through the day, then time each later leg for the hour
   // it will be driven (lib/traffic.js).
-  const trafficProfile = await learnTraffic(travelMatrix, now, site.timeZone);
+  const [travelMatrix, trafficProfile] = await Promise.all([matrix, learnTraffic(matrix, now, site.timeZone)]);
   const traffic = trafficScale(trafficProfile, now, { ...TRAFFIC_SETTINGS, timeZone: site.timeZone });
 
   // A job the technician is already on (on site, or a trip started) leads
@@ -705,7 +711,7 @@ async function handleListJobs(session, site, request) {
       totalKm: plan.totalKm,
       byRoad: plan.byRoad
     },
-    distanceSource: travelMatrix ? 'ola_maps' : 'estimate',
+    distanceSource: travelMatrix ? 'road' : 'estimate',
     // How much time-of-day traffic has been learned so far (hour slots with
     // samples, and samples in all).
     traffic: describeProfile(trafficProfile),
@@ -763,11 +769,12 @@ async function handleTransition(session, site, issueKey, request) {
   if (!input.ok) return errorResponse(400, input.error);
 
   // The cached job also gives the summary to remember if this closes it.
-  const job = await getCachedJob(session.accountId, issueKey);
-
   // The transition's screen, read fresh: only its fields are sent, and
   // required ones are checked here first so the message names them.
-  const { transitions, issueFields } = await loadTransitionScreens(session, issueKey, { spaces: site.spaces });
+  const [job, { transitions, issueFields }] = await Promise.all([
+    getCachedJob(session.accountId, issueKey),
+    loadTransitionScreens(session, issueKey, { spaces: site.spaces })
+  ]);
   if (!(await requireOwnJob(session, site, issueKey, issueFields))) return errorResponse(404, NOT_YOUR_JOB);
   if (tripTransitionIds({ projectId: issueFields.project.id }, site).has(input.value.transitionId)) {
     return errorResponse(409, 'Use the Start trip or End trip button: it records your location.');
@@ -909,7 +916,7 @@ async function handleArrive(session, site, issueKey, request) {
   const duty = await getDuty(session.accountId);
 
   await Promise.all([
-    savePoints(session, [{ ...location.value, recordedAt: arrivedAt }], { updatePosition: duty?.onDuty === true }),
+    savePoints(session, [{ ...location.value, recordedAt: arrivedAt, issueKey }], { updatePosition: duty?.onDuty === true }),
     updateTechnicianStatus(session, { currentJob: { key: issueKey, summary: job?.summary || issueKey, arrivedAt } }),
     transitionId ? refreshAfterChange(issueKey, site) : null
   ]);

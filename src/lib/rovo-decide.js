@@ -10,7 +10,7 @@ import { measuredByText, stateText } from './rovo-answers.js';
 
 export const DECIDE_SETTINGS = { candidates: 15, visitsPerRun: 20, shownPerPage: 5, reasonMax: 120 };
 
-/** buildPlan / roadPairs settings for a run: every candidate on the row, so all are measured by road. */
+/** buildPlan / roadPairs settings for a run: every candidate on the row, so the map is asked about all of them. */
 export const decidePlanSettings = { ...PLAN_SETTINGS, shown: DECIDE_SETTINGS.candidates, onRow: DECIDE_SETTINGS.candidates };
 
 const minutesSince = (iso, now) => {
@@ -53,9 +53,6 @@ export function waitingForMap(assignedRows) {
 export function briefAnswer({ space, plan, now = Date.now(), measuredAt = null, more = 0, waitingFor = new Map(), openVisits = null }) {
   const waiting = plan?.waiting || [];
   const shown = waiting.slice(0, DECIDE_SETTINGS.visitsPerRun);
-  if (shown.some((row) => (row.options || []).slice(0, DECIDE_SETTINGS.candidates).some((option) => !option.byRoad))) {
-    return { error: 'Ola Maps could not measure every candidate. Try Let Rovo decide again.' };
-  }
   return {
     space: space?.key || null,
     measuredAt,
@@ -66,6 +63,8 @@ export function briefAnswer({ space, plan, now = Date.now(), measuredAt = null, 
         roadKm: option.km,
         roadMinutes: option.minutes,
         measuredBy: measuredByText(option),
+        // When they were where the distance starts from: between trips, maybe hours ago.
+        positionAt: option.seenAt || null,
         ...(option.fromApproximate ? { fromApproximate: true } : {}),
         now: stateText(option.state),
         alreadyWaitingForThem: waitingFor.get(option.accountId) || null,

@@ -522,21 +522,35 @@ test('equally supported buildings over 50 m through 1 km keep the Geoapify point
   assertEmpty(decideIndia(pairAt(1000.001)), 'unresolved', 'maps-conflict');
 });
 
-test('two conflicting answers from just one map do not qualify for the two-map fallback', () => {
-  const attempts = [geo(), geo(north(180))].map((match) => ({ geoapify: ok(match), ola: failed('empty') }));
-  assertEmpty(decide(attempts), 'unresolved', 'maps-conflict');
+test('the attempt whose answers are least apart is the pair, and the better of the two is the pin (Harsha, 27 Dec)', () => {
+  // The three attempts are kilometres from each other, and 300, 120 and 700 m apart within.
+  const attempts = (extra = {}) => [[0, 300], [2000, 120], [5000, 700]].map(([from, gap]) => pair(geo({ ...north(from), ...extra }), place(north(from + gap))));
+  const tied = decide(attempts());
+  assert.deepEqual([tied.state, tied.source, tied.point, tied.reason, Math.round(tied.apartM)], ['approximate', 'geoapify', north(2000), 'maps-apart', 120]);
+  const doubtful = decide(attempts({ confidence: 0.5 }));
+  assert.deepEqual([doubtful.source, doubtful.point], ['ola', north(2120)]);
 });
 
-test('support across attempts separates equal evidence, whichever map has it', () => {
-  const far = north(180);
-  const once = pair(geo(), place(far));
-  const geoAgain = { geoapify: ok(geo()), ola: failed('empty') };
-  const olaAgain = { geoapify: failed('empty'), ola: ok(place(far)) };
-  const first = decide([once, geoAgain]);
-  assert.deepEqual([first.state, first.source, first.reason], ['approximate', 'geoapify', 'maps-apart']);
-  const second = decide([once, olaAgain]);
-  assert.deepEqual([second.state, second.source, second.reason], ['approximate', 'ola', 'maps-apart']);
-  assert.deepEqual(decide([once, geoAgain, olaAgain]), first, 'level again, keep the Geoapify point');
+test('a building the maps place 300 m apart is nearer the customer than a street they agree on', () => {
+  const street = pair(geo(ON_STREET), place({ ...ON_STREET, ...north(5) }));
+  for (const attempts of [[pairAt(300).attempts[0], street], [street, pairAt(300).attempts[0]]]) {
+    assert.deepEqual([decide(attempts).reason, Math.round(decide(attempts).apartM)], ['maps-apart', 300]);
+  }
+  // Too far apart to be the building: the street they agree on is what is left.
+  assert.equal(decide([pairAt(1001).attempts[0], street]).reason, 'street-agreed');
+});
+
+test('the maps may find the place in different attempts', () => {
+  const at = (metres) => decide([{ geoapify: ok(geo()), ola: failed('empty') }, { geoapify: failed('empty'), ola: ok(place(north(metres))) }]);
+  assert.deepEqual([at(10).state, at(10).reason], ['approximate', 'evidence-short'], 'never exact');
+  assert.deepEqual([at(1000).state, at(1000).reason], ['approximate', 'maps-apart']);
+  assertEmpty(at(1000.1), 'unresolved', 'maps-conflict');
+});
+
+test('one map that gives two places for the address: approximate through 1 km, no pin beyond', () => {
+  const at = (metres) => decide([geo(), geo(north(metres))].map((match) => ({ geoapify: ok(match), ola: failed('empty') })));
+  assert.deepEqual([at(1000).state, at(1000).reason, at(1000).point], ['approximate', 'one-map', HERE]);
+  assertEmpty(at(1000.1), 'unresolved', 'maps-conflict');
 });
 
 test('equal evidence within 50 m keeps Geoapify\'s point even when Ola found it first', () => {
@@ -552,26 +566,11 @@ test('a Geoapify building it is not sure of is weaker evidence than the same fro
   assert.deepEqual([decision.state, decision.source, decision.reason], ['approximate', 'ola', 'maps-apart']);
 });
 
-test('two sure places over 1,000 m apart stay a conflict, whatever else agrees', () => {
-  const attempts = [pair(geo({ confidence: 0.5 }), place(north(10))), { geoapify: failed('empty'), ola: ok(place(north(3000))) }];
-  assertEmpty(decide(attempts), 'unresolved', 'maps-conflict');
-});
-
-test('over 1,000 m the stronger rule applies: only a building that is surely the right one', () => {
-  // Ola: the named building in the named locality. Geoapify: the same name under another locality.
+test('over 1,000 m apart there is no pin, however sure one map is of the building', () => {
   const doubtful = { localities: ['Other Nagar'], formattedAddress: `Sample Residency, Other Nagar - ${PIN}`, street: null, houseNumber: null };
-  const at = (metres, mine, theirs) => decide(pair(geo(mine), place({ ...theirs, ...north(metres) })));
-  for (const metres of [1000, 1000.1, 3000]) {
-    const decision = at(metres, doubtful, {});
-    assert.deepEqual([decision.state, decision.source, decision.reason], ['approximate', 'ola', 'maps-apart'], `${metres} m`);
-  }
-  // Neither is sure of its locality: fine at 1,000 m, empty just over.
-  const vague = { ...doubtful, houseNumber: '12' };
-  assert.equal(at(1000, doubtful, vague).state, 'approximate');
-  assertEmpty(at(1000.1, doubtful, vague), 'unresolved', 'maps-conflict');
-  // Both are sure: empty, even though one says more.
-  assertEmpty(at(1000.1, { houseNumber: null }, {}), 'unresolved', 'maps-conflict');
-  assert.equal(at(1000, { houseNumber: null }, {}).state, 'approximate');
+  const at = (metres) => decide(pair(geo(doubtful), place(north(metres))));
+  assert.deepEqual([at(1000).state, at(1000).source, at(1000).reason], ['approximate', 'ola', 'maps-apart']);
+  for (const metres of [1000.1, 3000]) assertEmpty(at(metres), 'unresolved', 'maps-conflict');
 });
 
 test('swapping the maps swaps the answer: neither has a standing advantage', () => {
@@ -593,11 +592,12 @@ test('swapping the maps swaps the answer: neither has a standing advantage', () 
 
 const ON_STREET = { kind: 'street', name: 'Example Road', houseNumber: null, precision: 'street', formattedAddress: `Example Road, Demo Nagar, Testpur - ${PIN}` };
 
-test('only the street: used when both maps put it within 50 m in the same locality', () => {
+test('only the street: used when both maps have it in the same locality, through 1 km', () => {
   const at = (metres, mine = {}, theirs = {}) => decide(pair(geo({ ...ON_STREET, ...mine }), place({ ...ON_STREET, ...theirs, ...north(metres) })));
   const tied = at(50);
   assert.deepEqual([tied.state, tied.source, tied.reason], ['approximate', 'geoapify', 'street-agreed']);
-  assertEmpty(at(50.1), 'unresolved', 'maps-conflict');
+  for (const metres of [50.1, 1000]) assert.deepEqual([at(metres).state, at(metres).reason], ['approximate', 'maps-apart']);
+  assertEmpty(at(1000.1), 'unresolved', 'maps-conflict');
   assertEmpty(at(10, { street: 'Other Road', name: 'Other Road', formattedAddress: `Other Road, Demo Nagar - ${PIN}` }), 'unresolved', 'street-unconfirmed');
   assertEmpty(at(10, { localities: ['Other Nagar'], formattedAddress: `Example Road, Other Nagar - ${PIN}` }), 'unresolved', 'street-unconfirmed');
   assertEmpty(decide({ geoapify: ok(geo(ON_STREET)), ola: failed('empty') }), 'unresolved', 'street-unconfirmed');
@@ -607,7 +607,7 @@ test('two other buildings on the right street count as the street, no more', () 
   const other = (name) => ({ name, houseNumber: null, formattedAddress: `${name}, Example Road, Demo Nagar - ${PIN}` });
   const near = decide(pair(geo(other('Blue Mart')), place({ ...other('Green Mart'), ...north(20) })));
   assert.deepEqual([near.state, near.reason], ['approximate', 'street-agreed']);
-  assert.equal(decide(pair(geo(other('Blue Mart')), place({ ...other('Green Mart'), ...north(200) }))).point, null);
+  assert.equal(decide(pair(geo(other('Blue Mart')), place({ ...other('Green Mart'), ...north(1001) }))).point, null);
 });
 
 // ── Outages ───────────────────────────────────────────────────────────────
@@ -670,7 +670,6 @@ test('three searches: as written, tidied, and focused', () => {
 });
 
 test('the first search is the address exactly, and a search is never listed twice', () => {
-  assert.deepEqual(queriesForIndia(ADDRESS), [ADDRESS], 'already tidy, nothing to drop');
   assert.equal(queriesForIndia('  Odd   text ,Testpur 560999 ')[0], '  Odd   text ,Testpur 560999 ');
   for (const address of [ADDRESS, withTower, VILLAGE, 'x', 'near Testing Hospital', '1st Floor', `Opp Testing Hospital Demo Nagar Testpur ${PIN}`, 'ಮಾದರಿ ನಗರ 560999']) {
     const queries = queriesForIndia(address);
@@ -680,6 +679,17 @@ test('the first search is the address exactly, and a search is never listed twic
     assert.ok(queries.every((query) => /[\p{L}\p{N}]/u.test(query)));
   }
   for (const nothing of ['', '   ', null, undefined, 42]) assert.deepEqual(queriesForIndia(nothing), []);
+});
+
+test('an address with nothing to tidy still gets other searches: the building in its town, the house on its street', () => {
+  assert.deepEqual(queriesForIndia(ADDRESS), [ADDRESS, `Sample Residency, Testpur, Karnataka ${PIN}`, `12 Example Road, Demo Nagar, Testpur, Karnataka ${PIN}`]);
+  assert.deepEqual(queriesForIndia(`Flat 3, Tower B, Sample Park, No 12, Example Road, Demo Nagar, Testpur ${PIN}`).slice(1),
+    [`Flat 3, Tower B, Sample Park, Demo Nagar, Testpur ${PIN}`, `No 12, Example Road, Demo Nagar, Testpur ${PIN}`]);
+  assert.deepEqual(queriesForIndia(`Sample Hall, Old Quarter, Demo Nagar, Testpur, Karnataka ${PIN}`).slice(1), [`Sample Hall, Testpur, Karnataka ${PIN}`]);
+  // No building is named, or there is nothing to leave out.
+  for (const address of [`12 Example Road, Demo Nagar, Testpur ${PIN}`, `#42, 3rd Cross, 5th Main, Demo Nagar, Testpur ${PIN}`, `Tower B, Example Road, Testpur ${PIN}`, `Sample Works, Testpur ${PIN}`]) {
+    assert.deepEqual(queriesForIndia(address), [address]);
+  }
 });
 
 test('the focused search keeps gates, towers, blocks, house numbers, villages and the PIN', () => {

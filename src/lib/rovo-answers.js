@@ -44,11 +44,12 @@ export function stateText(state) {
   return 'free';
 }
 
-const BY_ROAD = 'Ola Maps road route, asked just now';
+// Ola Maps' times are for the traffic now; another service's are not.
+const byRoadText = (source) => (source ? `${source} road route without live traffic, asked just now` : 'Ola Maps road route, asked just now');
 
 /** How a distance on the grid was measured (buildPlan option), and from what when that is not where they are. */
-export function measuredByText({ byRoad, fromApproximate }) {
-  return `${byRoad ? BY_ROAD : 'road estimate'}${fromApproximate ? ', from the approximate pin of their last visit' : ''}`;
+export function measuredByText({ byRoad, fromApproximate, roadSource }) {
+  return `${byRoad ? byRoadText(roadSource) : 'road estimate'}${fromApproximate ? ', from the approximate pin of their last visit' : ''}`;
 }
 
 /**
@@ -60,7 +61,7 @@ export function needsText(needs, reachKm, pinNote = null) {
     case 'location':
       return pinNote ? [pinNote.text, pinNote.fix].filter(Boolean).join(' ') : 'The site has no location yet, so there are no distances.';
     case 'nobody':
-      return 'Nobody is on duty.';
+      return 'Nobody is on duty with a recent position.';
     case 'far':
       return `Nobody on duty is within ${reachKm} km.`;
     case 'busy':
@@ -87,6 +88,8 @@ export function candidatesAnswer(grid, issueKey) {
   const { row, waiting } = found;
   const options = row.options || [];
   const suggested = options.find((option) => option.accountId === row.suggested) || null;
+  const assignedTo = (accountId) =>
+    (grid.plan.assigned || []).find((other) => other.key !== issueKey && other.assignee?.accountId === accountId)?.key || null;
 
   return {
     visit: {
@@ -116,8 +119,12 @@ export function candidatesAnswer(grid, issueKey) {
       roadKm: option.km,
       roadMinutes: option.minutes,
       measuredBy: measuredByText(option),
+      // When they were where the distance starts from: between trips, maybe hours ago.
+      positionAt: option.seenAt || null,
       now: stateText(option.state),
-      alreadyWaitingForThem: option.busyWith || null,
+      alreadyWaitingForThem: assignedTo(option.accountId),
+      // Planned for them on the page, but nobody has assigned it.
+      pageSuggestsThemFor: assignedTo(option.accountId) ? null : option.busyWith || null,
       isAssignee: option.mine === true
     })),
     reachKm: grid.reachKm,
@@ -370,8 +377,6 @@ export function trailAnswer({ issue, space, capture = {}, refusals = null, histo
   const others = otherFields(issue, [...trailFields(space), space?.addressField]);
   answer.evidence = {
     attachments: attachmentFacts(fields.attachment, answer.timeline),
-    // Rovo and Forge can't look inside a Jira attachment (24 Dec 2026).
-    attachmentContentsRead: false,
     otherFields: others.fields,
     placesLeftOut: others.placesLeftOut,
     forms: formFacts(forms.forms),

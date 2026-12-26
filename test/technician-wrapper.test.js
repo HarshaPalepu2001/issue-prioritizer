@@ -78,12 +78,17 @@ test('overdue location stays visible without an option to stop sharing', async (
   assert.match(page.byId('nativeTrip').textContent, /overdue/);
   assert.deepEqual(actionLabels(page.byId('nativeTrip')), ['End trip']);
 });
-test('Android start day changes availability without collecting or uploading GPS', async () => {
-  const page = openPage({ native }); await page.settle(); await page.settle();
-  page.byId('startDay').listeners.click[0](); await page.settle();
+test('Android start day goes on duty even when the phone cannot say where it is, and says what that costs', async () => {
+  const page = openPage({ native: (cmd, args) => {
+    if (cmd === 'location') throw new Error("Turn on your phone's location.");
+    return native(cmd, args);
+  } });
+  await flush(page);
+  page.byId('startDay').listeners.click[0](); await flush(page);
   const request = page.nativeCalls.find((call) => call.command === 'api' && call.args.path === '/api/day/start');
   assert.deepEqual(request.args.body, {});
-  assert.equal(page.nativeCalls.some((call) => call.command === 'location'), false);
+  assert.equal(page.byId('dutyText').textContent, 'On duty');
+  assert.match(page.byId('banner').textContent, /dispatch can’t measure from you until your first trip\. Turn on your phone's location\./);
 });
 test('plain jobs retain the existing Jira arrival action in the wrapper', async () => {
   const page = openPage({ native }); await page.settle(); await page.settle();
@@ -139,7 +144,7 @@ test('planning GPS fix runs on page open when jobOrder is best (native and brows
   assert.equal(browser.requests.some((req) => /\/api\/(location|mobile\/trip\/points|mobile\/trips\/)/.test(req.url)), false);
 });
 
-test('Start my day with jobOrder best sends {} to /api/day/start, reads planning GPS once, and never uploads live points', async () => {
+test('Start my day sends where it was pressed, plans from the same reading, and never uploads live points', async () => {
   const bestJobs = { ...JOBS, order: 'best' };
   const geo = makeGeolocation();
   const page = openPage({
@@ -148,7 +153,7 @@ test('Start my day with jobOrder best sends {} to /api/day/start, reads planning
     respond: (url) => {
       if (url.includes('/api/me')) return { body: BEST_ME };
       if (url.includes('/api/mobile/trip')) return { body: { trip: null, owned: false } };
-      if (url.includes('/api/day/start')) return { body: { dayStartedAt: '2026-12-09T10:05:00.000Z' } };
+      if (url.includes('/api/day/start')) return { body: { dayStartedAt: '2026-12-09T10:05:00.000Z', located: true } };
       return { body: bestJobs };
     }
   });
@@ -161,8 +166,10 @@ test('Start my day with jobOrder best sends {} to /api/day/start, reads planning
 
   const dayStart = page.requests.find((req) => req.url.includes('/api/day/start'));
   assert.ok(dayStart);
-  assert.equal(dayStart.body, '{}');
-  assert.equal(geo.calls.length, openGeoCount + 1);
+  const { points } = JSON.parse(dayStart.body);
+  assert.deepEqual(points.map((point) => [point.latitude, point.longitude, point.accuracy]), [[12.9716, 77.5946, 14]]);
+  assert.equal(page.byId('banner').textContent, 'You are on duty.');
+  assert.ok(geo.calls.length > openGeoCount, 'read when it is pressed');
   const afterStartJobs = page.requests.filter((req) => req.url.includes('/api/jobs')).slice(openJobsCount);
   assert.ok(afterStartJobs.some((req) => /lat=12\.9716&lon=77\.5946&acc=14&at=/.test(req.url)));
   assert.equal(page.requests.some((req) => /\/api\/(location|mobile\/trip\/points|mobile\/trips\/)/.test(req.url)), false);
@@ -195,7 +202,7 @@ test('switching order to Best trip reads fresh planning GPS and sends lat/lon/ac
   assert.equal(page.requests.some((req) => /\/api\/(location|mobile\/trip\/points|mobile\/trips\/)/.test(req.url)), false);
 });
 
-test('GPS denied on Start my day or switching to Best trip still loads jobs cleanly without error banner', async () => {
+test('GPS denied on Start my day or switching to Best trip still loads jobs, and Start my day says dispatch cannot measure', async () => {
   const deniedGeo = makeGeolocation({ error: { code: 1 } });
   const slaMe = { ...BEST_ME, jobOrder: 'sla' };
   const page = openPage({
@@ -223,7 +230,8 @@ test('GPS denied on Start my day or switching to Best trip still loads jobs clea
   await flush(page);
   assert.equal(page.byId('dutyText').textContent, 'On duty');
   assert.ok(page.requests.filter((req) => req.url.includes('/api/jobs')).length > beforeStartCount);
-  assert.equal(page.byId('banner').classList.contains('error'), false);
+  assert.equal(page.requests.find((req) => req.url.includes('/api/day/start')).body, '{}');
+  assert.match(page.byId('banner').textContent, /^You are on duty, but dispatch can’t measure from you until your first trip\. Location permission is off\./);
 });
 
 test('loadJobs sequence guard prevents an earlier slow locationless response from overwriting a newer planned list', async () => {
@@ -488,13 +496,13 @@ test('browser Start trip discloses tracking, starts its watch automatically, and
   assert.equal(page.requests.some((req) => req.url.endsWith('/api/signout')), true);
 });
 
-test('Android start day with jobOrder best sends {} and fetches planning GPS once without uploading points', async () => {
+test('Android start day sends where it was pressed and plans from that one reading, without uploading points', async () => {
   const bestJobs = { ...JOBS, order: 'best' };
   const page = openPage({
     native: (cmd, args) => {
-      if (cmd === 'location') return { latitude: 12.9716, longitude: 77.5946, accuracy: 9, recordedAt: '2026-12-09T10:05:00.000Z', isMock: false };
+      if (cmd === 'location') return { latitude: 12.9716, longitude: 77.5946, accuracy: 9, recordedAt: new Date().toISOString(), isMock: false };
       if (cmd === 'api' && args.path === '/api/me') return { status: 200, body: BEST_ME };
-      if (cmd === 'api' && args.path === '/api/day/start') return { status: 200, body: { dayStartedAt: '2026-12-09T10:05:00.000Z' } };
+      if (cmd === 'api' && args.path === '/api/day/start') return { status: 200, body: { dayStartedAt: '2026-12-09T10:05:00.000Z', located: true } };
       if (cmd === 'api' && args.path.startsWith('/api/jobs')) return { status: 200, body: bestJobs };
       return native(cmd, args);
     }
@@ -508,8 +516,8 @@ test('Android start day with jobOrder best sends {} and fetches planning GPS onc
   await flush(page);
 
   const dayStart = page.nativeCalls.find((call) => call.command === 'api' && call.args.path === '/api/day/start');
-  assert.deepEqual(dayStart.args.body, {});
-  assert.equal(page.nativeCalls.filter((call) => call.command === 'location').length, openLocations + 1);
+  assert.deepEqual(dayStart.args.body.points.map((point) => [point.latitude, point.longitude, point.accuracy]), [[12.9716, 77.5946, 9]]);
+  assert.equal(page.nativeCalls.filter((call) => call.command === 'location').length, openLocations + 1, 'one GPS wait, not one for the day and one for the plan');
   const afterJobCalls = page.nativeCalls.filter((call) => call.command === 'api' && call.args.path.startsWith('/api/jobs')).slice(openJobCalls);
   assert.ok(afterJobCalls.some((call) => /lat=12\.9716&lon=77\.5946&acc=9&at=/.test(call.args.path)));
   assert.equal(page.nativeCalls.some((call) => call.command === 'api' && /\/api\/(location|mobile\/trip\/points|mobile\/trips\/)/.test(call.args.path)), false);

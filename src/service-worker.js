@@ -10,7 +10,10 @@
 // worker never keeps ticket data (the page saves its own last job list).
 //
 // No connection: the kept copy still opens. An error answer is never kept;
-// a 404 or 410 (the web trigger is gone) forgets the copy.
+// a 404 or 410 (the web trigger is gone) forgets the copy. A 424 does not:
+// a removed app answers it, but so does a live one whose run failed once, and
+// a technician out in the field must not lose the page over that. The front
+// door (front-door-page.js) keeps people off a removed site instead.
 //
 // Retiring it: change this script to call self.registration.unregister().
 // It is served no-store, so browsers fetch it again on every open and pick

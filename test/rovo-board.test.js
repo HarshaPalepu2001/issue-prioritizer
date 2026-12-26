@@ -69,7 +69,7 @@ test('RovoBoard passes WIDGET_ASSIGN_OPTIONS for every widget choice, including 
   // All three choice paths (App pick, NearbyGrid, RovoPicks) go through choose(...) into that single AssignBar.
   assert.match(source, /onClick=\{\(\) => choose\(row, fromOption\(app\)\)\}/);
   assert.match(source, /onPick=\{\(option\) => choose\(row, fromOption\(option\)\)\}/);
-  assert.match(source, /onPick=\{\(pick\) => choose\(row, fromRovo\(pick\), true\)\}/);
+  assert.match(source, /onPick=\{\(pick\) => choose\(row, toPick\(pick\), true\)\}/);
 });
 
 const FV = SPACES[11924];
@@ -243,13 +243,13 @@ test('The Field Trip panel assigns with the same trip re-check as the widget', (
 test('Rovo assign-visit re-checks that the technician has not started a trip, as the widget does', () => {
   const source = readFileSync(new URL('../src/rovo-actions.js', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('export async function rovoAssignVisit'), source.indexOf('export async function rovoVisitTrail'));
-  assert.match(body, /assignVisit\(issueKey, accountId, \{\}, region, \{ expectedAssignee, notOnTrip: true \}, site\)/);
+  assert.match(body, /assignVisit\(issueKey, accountId, \{\}, region, \{ expectedAssignee, notOnTrip: true, withoutForm: true \}, site\)/);
 });
 
 test('RovoBoardEdit handles a rejected or failed getDispatchGrid cleanly and renders .rb.flag.error', () => {
   const source = readFileSync(new URL('../static/hello-world/src/RovoBoard.js', import.meta.url), 'utf8');
   const body = source.slice(source.indexOf('export function RovoBoardEdit'), source.indexOf('const WAITING_TEXT'));
-  assert.match(body, /invoke\('getDispatchGrid',\s*\{\s*\}\)/);
+  assert.match(body, /invoke\('getDispatchGrid', \{ spacesOnly: true \}\)/);
   assert.match(body, /if \(grid\?\.success === false\)/);
   assert.match(body, /\.catch\(\(caught\) => \{\s*if \(live\) setError\(caught\?\.message \|\| 'Could not load spaces\.'\);\s*\}\)/);
   assert.match(body, /if \(error\) return <div className="rb flag error">\{error\}<\/div>;/);
@@ -261,4 +261,13 @@ test('Manager VisitRow resets AssignBar with key={picked.accountId} when switchi
   const bars = body.match(/<AssignBar\b[\s\S]*?\/>/g) || [];
   assert.equal(bars.length, 1);
   assert.match(bars[0], /\bkey=\{picked\.accountId\}/);
+});
+
+test('the manager page, the panel and the Dispatcher give a true reason when nobody can be measured', () => {
+  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  // People can be on duty with a phone that stopped reporting, so none of them says "nobody on duty".
+  assert.match(read('static/hello-world/src/Manager.js'), /case 'nobody': return 'Nobody on duty with a recent position';/);
+  // The panel also leaves out those on the way, whose position is known and recent.
+  assert.match(read('static/hello-world/src/FieldTripPanel.js'), /nobody: 'Nobody free with a known position\.'/);
+  assert.match(read('rovo/dispatcher-prompt.md'), /never shorten it to "nobody is on duty"/);
 });
