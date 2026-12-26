@@ -11,7 +11,9 @@ Stable facts. Jira configuration ids for FV (fields, statuses, transitions, scre
 | App's Jira account (assignee lock) | `712020:638d53dc-426a-47af-add0-6684eee849f1` |
 | Forge developer space "Field Trip" | `da5cfce5-c45a-4797-bbf3-f1f045291a21` |
 | Manager page (dev) | `/jira/apps/3216065c-522b-4e0a-9134-31d9dd5e46ff/ed669b5c-75ea-438b-85e9-c23985d3e645` |
-| Test dashboard for the Rovo widget | "Field Trip (test)", id 10474 (private) |
+| Manager page (production) | `/jira/apps/3216065c-522b-4e0a-9134-31d9dd5e46ff/00d3e529-f373-48f2-8bff-15d380f64b3e` |
+| Queue page "Distance Prioritizer" (production) | `/jira/servicedesk/projects/{key}/queues/apps/3216065c-522b-4e0a-9134-31d9dd5e46ff/00d3e529-f373-48f2-8bff-15d380f64b3e` (Jira shows no link to it while "Queues as tabs" is on) |
+| Test dashboard for the Rovo widget | "Field Trip (test)", id 10474 (private); its gadget is development's and no longer shows |
 | FV space | project 11924, service desk 601, work type 10755, field scheme 302 |
 | DIST space (older demo) | project 11920, portal 598; Customer Address customfield_13631, Urgency customfield_10070, Time to done customfield_10657 |
 | Spec doc (claude.ai, Harsha's login) | https://claude.ai/artifact/UqdAfXVSYJBcNewJbQZ9Gj |
@@ -37,7 +39,9 @@ Ola Maps: 100K pairs/month free per API, then ₹0.199 per pair; since Sep 2026 
 - `src/index.js` — Forge entry points (resolvers, triggers). `src/rovo-actions.js` — Rovo action handlers (manifest `rovo-actions.<export>`).
 - `src/technician-app.js` (web trigger API + page) and `src/technician-page.js` (the HTML: one self-contained page, strict CSP, inline only, text via `textContent`).
 - `src/visit-jira.js` + `src/lib/trip-capture.js` — Start/End trip. `src/lib/visit-rules.js` — the visit rules, shared by the validator and the capture. `src/lib/workflow-validator.js` — the one validator.
-- `src/lib/route.js`, `src/lib/job-order.js` — trip engine and orders. `src/lib/geocoding.js`, `src/geo.js`, `src/ola-maps.js` — locations and road distances. `src/lib/traffic.js` — time-of-day traffic.
+- `src/lib/route.js`, `src/lib/job-order.js` — trip engine and orders. `src/lib/geocoding.js`, `src/geo.js` — locations. `src/lib/traffic.js` — time-of-day traffic.
+- `src/route-matrix.js` — every road distance (job list, queue page, dispatch): `src/ola-maps.js` in India, `src/geoapify-route.js` elsewhere, chosen by `src/lib/road-route.js`. Outside India the legs between customer sites are kept in `sitelegs:<accountId>` (500 newest, 30 days); legs from a technician are asked every time.
+- `src/lib/technician-status.js` `lastKnownPosition` — where dispatch measures a technician from: their open trip, else the newer of where their last trip ended (`mobiletrip:<accountId>`) and where they started the day (`techpos:<accountId>`).
 - `src/dispatch.js` + `src/lib/dispatch-grid.js` — manager page plan. `src/rovo-runs.js` + `src/lib/rovo-decide.js` — Let Rovo decide.
 - **The two-map check of new visits** (built 23 Dec, off). `src/visit-destination.js` — the visit's pin record, its lock, publishing to Jira, corrections. `src/pin-worker.js` — the queue consumer that asks the maps. `src/pin-providers.js` — one call to one map. `src/pin-permissions.js` — who may set a pin. `src/trip-destination.js` — the frozen destination of a trip. `src/navigation.js` — where Navigate goes, asked at each tap. `src/app-account.js` — the app's own Jira account id.
 - Its rules, all pure: `src/lib/visit-destination.js` (which visits, what Navigate gets, what every reader shows), `src/lib/india-geocoding.js` + `src/lib/india-address.js` (what two answers prove), `src/lib/pin-run.js` (attempts, waits, limits), `src/lib/pin-publish.js` (whose change counts), `src/lib/trip-snapshot.js`, `src/lib/directions.js` (the Google link; what older pages get), `src/lib/pin-text.js` (every sentence about a pin), `src/lib/safe-error.js` (what a log may say).
@@ -67,7 +71,7 @@ Android: new visits need APK 0.2.2 (`visitNavigation` in `android/README.md`).
 
 ## Commands
 
-- Tests: `npm test`. Lint the manifest: `forge lint`.
+- Tests: `npm test`. Lint the manifest: `forge lint`. Needs Forge CLI 16 or later (Node 24.22.1 or later): 14.x rejects `app.rovo`.
 - Deploy: `npm run deploy` (builds `static/hello-world`, then `forge deploy --non-interactive -e development`). Plain `forge deploy` ships a stale Custom UI build.
 - After a scope or egress change: deploy, then `forge install --non-interactive --upgrade --site mgtechdemo.atlassian.net --product jira --environment development`. Scope changes force a major version; batch them.
 - Logs: `forge logs -e development --since 15m`.

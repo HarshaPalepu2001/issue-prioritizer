@@ -4,6 +4,33 @@ Everything Harsha (the product owner) has decided across the Claude Code session
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 27 December 2026 — Judge in any country, one link, pins, Start my day, earliest technician
+
+What is built and what is not: `state.md`, 27 Dec.
+
+- **One technician link.** Harsha: "Any new download in any jira instance should use one webpage link for the technicians webapp", ending in `/go`. Supersedes the 22 Dec address without `/go`.
+- **One site at a time.** "what they selected we want that only to show, if they want to go to another site well log out and log in." If Atlassian returns several approved sites for the account, the person picks one at the door.
+- **Pins.** "if the approximation is >50 m and >1KM them we say approximate location, if its greater then no location." Read as: over 50 m and up to 1 km is approximate, over 1 km is no pin. "exact location has a hardend endtrip rule, if the location is approximate no such rule applies". Coordinates a person types never change and are exact.
+- **India.** "if both geoapify and ola show pin that are less than 50m apart then only its exact, else we try hard to bring down the apart distance for 3 times, least of all trails is the first filter, most accurate in that duo becomes the approximate pin". Supersedes 24 Dec "Stronger evidence still wins" and the street-only 50 m rule. Agent's choice, to confirm: exact also needs both maps to identify the customer's own building (confidence 0.9 or more), because a wrong exact pin blocks End trip.
+- **Outside India** the 22 Dec postcode rule stays: only Geoapify answers there, so there is no second map to compare.
+- **Start my day records one position.** "we will record location from the technician and from that we give them an order to deliver the job … that location is used for dispatcher purposes as well". Supersedes 8 Dec (a toggle with no location). Still no all-day tracking.
+- **Start trip also starts the day.** Harsha, after a trip ran while the page said "Off duty": "Start trip also marks you on duty, using its own position; no deploy". Start my day is not required first. A technician already on duty keeps their day and its start time.
+- **Dispatcher.** "based on all available technician locations it will understand the distance in between then and suggest who can close this field trip at earliest. That's the main job of the dispatcher agent". Exact and approximate pins both count.
+  - Rovo's order (supersedes the "decide run" order in the 9 Dec spec): free technicians by road minutes, then those on site, then anyone with a visit already waiting for them. Workload and SLA settle near equals.
+  - Agent's choices, for Harsha to change: nobody farther than **50 km** is suggested (`PLAN_SETTINGS.reachKm`, was a placeholder of 15); when a map does not answer, a run goes on with road estimates marked as estimates, instead of stopping.
+  - A technician between trips is measured from where they started the day or ended their last visit, however long ago. The page and Rovo say when that was.
+- **Auditor.** "see if we can extend that capability to read attachments in the issue as well".
+  - Built: text files up to 10 KB, at most 5 per visit. Photos and PDFs are listed, not read: a Forge action can hand an agent only text, and Rovo reads images only when a person adds them to the chat ([ROVO-388](https://jira.atlassian.com/browse/ROVO-388)). Whether our agent can read one added to the chat is not tested.
+- **Distance.** "distance we show in the webapp page and the navigate should be almost same for al the times". Open: for automatic pins Navigate sends the address text (23 Dec), so Google can place the site elsewhere.
+
+## 26 December 2026 — Dispatch abroad, assigning in new spaces, `/go`, duty wording
+
+- Harsha, on the 25 Dec review: "Fix all four. Fix dispatch abroad, new-space assigning, stuck /go and the duty wording; no deploy".
+- Rule: dispatch distances follow the 12 Dec "Maps outside India" rule, as Start trip does: Ola Maps in India, Geoapify elsewhere. An Ola failure in India is not replaced by Geoapify. A technician with no road to the site is no candidate.
+- Rule: where no form is shown ("Assign N suggested", the Dispatcher) and the space has no region centres, Visit Region is All areas. On the Assign form people still pick (24 Dec).
+- Rule (agent's choice): `/go` stops at a site that does not answer and offers sign-in, but never forgets it, because Forge gives a live app's failed run the same 424 as a removed app.
+- Rule: "nobody on duty" is only said with "with a recent position", as people can be on duty with a phone that stopped reporting.
+
 ## 24 December 2026 — One set of agents: the app's own
 
 - Harsha, seeing Field Visit Auditor beside the app's agents in Jira's Agents menu: "remove the studio made agents, auditor and dispatcher I don't want duplicate agents please"; then, told it is permanent and what it could read that ours cannot: "Yes, delete it".
@@ -35,7 +62,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 
 - Harsha: "visit region in prod has only all areas can we put north, east, west south and central please also push that to prod".
 - Rule: Set up gives Visit Region the options All areas, North, South, East, West, Central (the five as on mgtechdemo's FV, in its order). "All areas" stays (agent's choice): the judge instructions tell people to pick it, and it suits a team with no regions.
-- New spaces have no region centres, so the app does not fill the region in; people pick it on Assign, as before.
+- New spaces have no region centres, so the app does not fill the region in; people pick it on Assign, as before. **Superseded 26 Dec for "Assign N suggested" and the Dispatcher only**, which show no form: they send All areas.
 
 ## 24 December 2026 — The resolution SLA is "<KEY> Resolution time" in new spaces
 
@@ -52,7 +79,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 
 - Harsha said “Let's keep the approximate pin up to 1 km as you recommended.”
 - For new visits under the two-map rules, if both maps equally support the requested premises or campus in the full PIN code and disagree by more than 50 m through 1,000 m inclusive, use Geoapify’s actual point as approximate. Show the gap. Navigate uses the request address. End records the distance without a radius refusal.
-- This supersedes the 23 December rule that blocked these ties. Ties beyond 1 km stay unresolved. Stronger evidence still wins under the existing rules. Street-only matches still need agreement within 50 m. No change to older visits.
+- This supersedes the 23 December rule that blocked these ties. Ties beyond 1 km stay unresolved. Stronger evidence still wins under the existing rules. Street-only matches still need agreement within 50 m. (Last two sentences superseded 27 December: the closest of three tries decides.) No change to older visits.
 
 ## 23 December 2026 — Field visit address, navigation and arrival
 
@@ -79,7 +106,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 ## 22 December 2026 — Single technician app URL across all sites and installs
 
 - Harsha, after seeing `…/x1/eUvSuQPsby7OjHOKx3-hVTW2AB8` in the issue panel: "only one technican app we need to show and ask people to use irrespective of what site what install and that site is https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts".
-- Rule: `TECHNICIAN_APP_URL` in `src/config.js` is `https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts`. `shareUrl()` (`src/front-door.js`) returns it unconditionally (ignoring `FRONT_DOOR_URL` and per-install `getAppUrl()`), `technicianAppUrl()` (`src/index.js`) returns it for both `url` and `shareUrl`, and `FieldTripPanel.js`, `App.js`, and `SetupWizard.js` all show and open it.
+- Rule (address superseded 27 December: it now ends in `/go`): `TECHNICIAN_APP_URL` in `src/config.js` is `https://3216065c-522b-4e0a-9134-31d9dd5e46ff.hello.atlassian-dev.net/x1/k_bRtzDdBZtyzKpbH7YzkDmhcts`. `shareUrl()` (`src/front-door.js`) returns it unconditionally (ignoring `FRONT_DOOR_URL` and per-install `getAppUrl()`), `technicianAppUrl()` (`src/index.js`) returns it for both `url` and `shareUrl`, and `FieldTripPanel.js`, `App.js`, and `SetupWizard.js` all show and open it.
 
 ## 22 December 2026 — Exact means within 50 m; no postcode, no pin
 
@@ -511,7 +538,7 @@ When Harsha decides something new, add it here in the same change as the code, w
 - **Customer location comes from the typed address only** (30 Nov). No DIGIPIN ("we want agents / customers to give … address only"), no Mappls, no self-hosted OSRM, no arrival-GPS prompts: don't re-propose unless Harsha raises them.
 - **Stack** (30 Nov–1 Dec): Geoapify geocode (India only) checked against the address's 6-digit PIN code; Ola geocode as second opinion; mismatch → "Location uncertain", not used. Road distance and time from Ola Distance Matrix (≤ 50 pairs per call). "accurate (almost) and free."
 - **One pin per request, absolute consistency** (1 Dec, Navigate superseded for new visits on 23 Dec): the same pin drives every distance, the manager's map and Navigate. Most precise match inside the PIN code (building > street > area; the house number must be one the customer wrote; "Near X" landmarks don't count). Harsha does not expect approximate pins: "if a site has a way to approximately pin the location of customer then only its there, else its not there."
-- **Live location only En Route** (8 Dec): "My manager wants to know where am I only from en-route to in-progress … Not 24 hrs." En Route = live position; In Progress = the customer's Site Coordinates (End trip proved ≤ 50 m); between visits = last customer site. "Start my day" becomes a log in / log off availability toggle with no location. Availability should become something Rovo can act on (where it lives is open). Supersedes the handoff's "captured at two moments only, never tracked"; the trip sheet text still says "It is not tracked" and must be updated. HR/legal sign-off still open.
+- **Live location only En Route** (8 Dec): "My manager wants to know where am I only from en-route to in-progress … Not 24 hrs." En Route = live position; In Progress = the customer's Site Coordinates (End trip proved ≤ 50 m); between visits = last customer site. "Start my day" becomes a log in / log off availability toggle with no location (superseded 27 December: it records one position). Availability should become something Rovo can act on (where it lives is open). Supersedes the handoff's "captured at two moments only, never tracked"; the trip sheet text still says "It is not tracked" and must be updated. HR/legal sign-off still open.
 - **Live tracking from Start trip to End trip, for any issue** (9 Dec): "we will purposefully live track location of the technician from start trip to end trip, that can be for any issue they choose in app, the moment they click start trip it will send what jira wants and also live tracks his location until he ends the trip, rest all will be absolutely there just that this additional thing will be added." This is what the Android app's native service does. Consent and work only: "we are storing location upon consent and only work related apart from that we don't save right, same way" (8 Dec). Built in `v6.28.0` for both Android (native background service) and browser (foreground while page stays open); Start/End day no longer collects or shares location (superseded the earlier "not built yet" / all-day browser status; see 9 Dec and 10 Dec decisions above). Details: `docs/project/android-app.md`.
 - **Route matrix** (8 Dec): site-to-site legs are cached forever (sites don't move); each refresh asks Ola only technician → each open job (n pairs, not (n+1)·n), always fresh. "THAT'S IT, Simple right."
 

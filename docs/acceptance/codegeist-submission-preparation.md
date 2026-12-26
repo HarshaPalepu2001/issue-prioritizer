@@ -21,31 +21,9 @@ Deadline: 22 December 2026, noon Pacific time / 23 December 2026, 1:30 a.m. Indi
 - [ ] Confirm entrant/team ownership, eligibility and rights to all code, names, visuals, music and third-party services. Verify permission to use any real customer, location or other personal data in the public video.
 - [ ] Review the completed entry and submit before the deadline. Save evidence of Devpost's submission confirmation.
 
-## Draft judge instructions — rehearse before sending
+## Judge instructions and project description
 
-1. Open the supplied **Forge installation link** and install Field Trip for Jira on your Atlassian Cloud site. You need Jira Service Management and a site administrator who can configure the service space. Enable Rovo where available for the agent features. A production installation and its app permissions are required.
-2. In Jira, open **Apps → Field Trip → Set up**. Choose a new Field Visits space, name and key, and select people who can be assigned visits. The first selected person is the space lead. Check the country and time zone: the country controls address lookup. Start setup; if Jira times out, use **Retry** to continue the saved run.
-3. At **Finish in Jira**, complete both items. The wizard supplies site-specific field IDs and buttons to open Jira or ask Rovo. Rovo may perform only part of the task, so check its response and finish any missing work in Jira:
-   - Put **Book a field visit** in the General portal group. Add Site Address, Visit Type, Preferred Visit Date, Description and Attachment to its portal form. Use the field IDs shown by the wizard to distinguish same-named fields.
-   - Create or configure the six requested SLAs. Use the exact site-specific names and conditions in the wizard's Rovo message. The template is: dispatch (2 h), start trip (1 h), arrive on site (8 h), resolution (16 h), collect feedback (16 h), and on-site time (no goal); no pauses, using the sample 9–5 calendar for goals. The readiness check currently checks for the six fields, not all their goal or timing conditions: verify those in Jira.
-4. Select **Re-check** until both items are Done. If duplicate SLA names make the result ambiguous, follow the wizard's instruction to create a test visit and re-check. Do not assume a Rovo response means the setup succeeded.
-5. Create a test visit using a complete, real address you can safely reach. Inspect the resulting location before starting. Assign an eligible person, open the technician link shown in Field Trip, sign in with that person's Atlassian account and grant only the permissions needed to test. On a phone, allow location when prompted.
-6. Start the trip, view its progress from the Jira issue, and end it at the site. Complete the visit with the required checklist and proof. Inspect the issue's Field Trip panel and ask Field Trip Auditor what happened. Ask Field Trip Dispatcher for a recommendation using suitable on-duty test data. Actual screens and prerequisites must be confirmed in the rehearsal.
-7. For the MCP bonus, in Rovo Studio connect the Field Trip tools to a custom agent and ask it about the test visit; check the answer against the issue. External MCP clients require separate site-admin enablement; do not assume that is enabled. See [Atlassian's MCP instructions](https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/).
-
-The service uses provider credentials configured by the app operator; judges should not be asked for the operator's secrets. Confirm actual availability, coverage and quotas during the rehearsal.
-
-## Draft project description
-
-**Field Trip — field service built into Jira Service Management**
-
-Field teams need more than a ticket: someone has to choose a technician, get them to the right site, record the visit, and explain what happened later. Field Trip brings those steps into Jira Service Management.
-
-A dispatcher can view field visits and technician context, then use the Field Trip Dispatcher Rovo agent to help decide who should take a visit. A technician signs in on a phone, sees assigned work, and starts and ends a trip from the field. The Jira issue brings together visit progress, the on-site checklist and proof. The read-only Field Trip Auditor answers questions about the recorded visit trail.
-
-Field Trip is built on Atlassian Forge and integrates with Jira Service Management and Rovo. Its Forge Rovo MCP module exposes read-only Field Trip actions as tools for other agents. A setup wizard creates much of the service-space configuration; a Jira administrator finishes the portal and SLA configuration and verifies it with the wizard.
-
-**Suggested category:** Apps for Specialized Industries, positioning the app for field-service operations. **Suggested bonuses:** Best Agents and Best app with Atlassian MCP, after both are demonstrated. Do not claim Teamwork Graph or Marketplace bonuses without separate evidence.
+Replaced 22 December by [codegeist-devpost-entry.md](codegeist-devpost-entry.md): the Devpost text, bonus write-ups and testing instructions, ready to paste. Its opening list says what must be settled before submitting. The 20 December drafts that were here are in git history (`e6b7c9d`).
 
 ## Suggested video outline — under five minutes
 

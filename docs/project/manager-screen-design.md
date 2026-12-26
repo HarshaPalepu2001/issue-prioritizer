@@ -87,7 +87,7 @@ The "Field Trip" page under Apps (`jira:globalPage` `field-trip-manager`). The l
 - If no suggestion is possible, the row says it needs the manager, and why:
   - no site location;
   - nobody on duty;
-  - nobody within reach (`reachKm`, 15 km, a placeholder);
+  - nobody within reach (`reachKm`, 50 km, a placeholder);
   - everyone within reach is busy.
 - The manager assigns one row, or the whole plan in one click.
 
@@ -268,7 +268,7 @@ Harsha has OK'd the test. But the working tree also holds the uncommitted, unrev
 - **Log in / log off:** where does it live? It is in app storage today. A JSM Assets "Technician" record was proposed so it is visible and searchable in JSM. Rovo reads it through an action either way.
 - **Thresholds:**
   - The running-late margin. This ties to the handoff's open travel-time threshold.
-  - `reachKm`, now a 15 km placeholder.
+  - `reachKm`, now a 50 km placeholder.
 - **A technician who falls sick while En Route:** the assignee is locked from Start trip on. What should the manager do with that visit?
 - **Codegeist (22 Dec) or Android first?** This decides:
   - how soon steps 2 and 3 happen;

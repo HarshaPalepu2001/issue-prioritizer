@@ -94,7 +94,7 @@ The widget then shows the **app's numbers** next to each name, so Rovo's text ca
 
 **The Dispatcher's instructions** gain a "decide run" mode:
 - call get-dispatch-brief;
-- for each visit, rank the pool by the facts (SLA risk first, then road time, free before on site, nobody twice where it can be helped, region);
+- for each visit, rank the pool by the facts (SLA risk first, then road time, free before on site, nobody twice where it can be helped, region) (superseded 27 December 2026: who can finish earliest, `decisions.md`);
 - call put-rovo-picks once per visit;
 - say "Picks for N visits are on your board" in the panel;
 - not ask questions.
