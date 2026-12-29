@@ -1,5 +1,12 @@
 # Current state
 
+> **30 Dec 2026 · Production 4.46.0: abroad, "350 Main Street" keeps its exact pin (Harsha: "Make the house-number fix, deploy to production").** `checkHouseNumber` (`src/lib/geocoding.js`) ignored a number before Main, Cross, St, Lane, Road or Avenue as an Indian road name ("100 Feet Road"), so such addresses abroad became approximate. Now only when the match is in India or names no country. Also on `codegeist` and `main`.
+> - **What is live is not a commit:** `7f68056` + `docs/project/production-4.46.0.patch` (checked: rebuilds the deployed code). Use it as the base of the next production deploy. Both mgtechdemo-only switches are unchanged. No permission change.
+> - 1,673 tests pass in the copy, 1,688 here; build fine, lint "No issues found" (permission check skipped). No errors or warnings in 30 minutes of production logs.
+> - **Checked live:** SJT-5 (1639A Main North Rd, Salisbury East, mgtechdemo) was approximate, 3 m from Google's pin; after its address was retyped it is exact.
+> - **Existing visits keep their pin** until their address changes: nothing is looked up again, and `GEOCODER_VERSION` stays 11.
+> - **Test tickets, label `pin-check-test`, all open and unassigned:** SJT-3 to SJT-6 on mgtechdemo, all exact, 2 to 22 m from Google. FV-2 to FV-5 on nz9mpc9p: FV-3 and FV-5 exact, at the same point as the French address database (BAN); FV-2 and FV-4 approximate, because BAN has the street but not the number.
+
 > **27 Dec 2026, 22:10 IST · Production 4.45.0: the Dispatcher keeps the distance list in km order (Harsha: "Fix and deploy").** 4.44.0 plus one sentence in `rovo/dispatcher-prompt.md`, also in this tree; distances still on for mgtechdemo only. Checked in the Dispatcher chat on BV, 22:12 IST: for Siddu and Suriya, BV-2 is quicker than BV-5 but farther, and stays last. No errors in the logs. An instruction, not code: Rovo can still slip. 1,672 tests pass in the copy, lint "No issues found" (permission check skipped).
 
 > **27 Dec 2026, 21:01 IST · Production 4.44.0: the Dispatcher says how far one technician is from every visit not started, on mgtechdemo only (Harsha: "deploy it to prod but only on mgtechdemo", then "Deploy with the switch").** From a copy of 4.43.0 plus only this change. No permission change.

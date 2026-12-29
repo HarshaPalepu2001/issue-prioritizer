@@ -329,6 +329,25 @@ test('road names, floors, sectors and the PIN code are not house numbers', () =>
   assert.equal(ok('Floor 3, Tower B, Sector 2, Noida 201301', '2'), 'street');
 });
 
+test('abroad, a number before Main, Cross, St or Lane is the house number', () => {
+  const at = (address, houseNumber, countryCode) => checkHouseNumber(address, { precision: 'exact', houseNumber, countryCode }).precision;
+  // SJT-5, 30 Dec: 3 m from Google's pin, yet approximate.
+  assert.equal(at('1639A Main North Rd, Salisbury East SA 5109, Australia', '1639A', 'au'), 'exact');
+  assert.equal(at('350 Main Street, Springfield, MA 01105, USA', '350', 'us'), 'exact');
+  assert.equal(at('100 St Kilda Rd, Southbank VIC 3006, Australia', '100', 'au'), 'exact');
+  assert.equal(at('12 Cross Street, London N1 2BA, UK', '12', 'gb'), 'exact');
+  assert.equal(at('20 Lane Cove Rd, Ryde NSW 2112, Australia', '20', 'au'), 'exact');
+  // Singapore's postcodes look like Indian PIN codes.
+  assert.equal(at('10 Cross Street, Singapore 238801', '10', 'sg'), 'exact');
+
+  // Still the wrong building, or a floor.
+  assert.equal(at('350 Main Street, Springfield, MA 01105, USA', '352', 'us'), 'street');
+  assert.equal(at('Level 5, 100 St Kilda Rd, Southbank VIC 3006, Australia', '5', 'au'), 'street');
+  // In India the number names the road.
+  assert.equal(at('Plot No. 2012, 100 Feet Road, Bengaluru 560038', '100', 'in'), 'street');
+  assert.equal(at('Plot No. 7, 12 Main, Bengaluru 560038', '12', 'in'), 'street');
+});
+
 test('a landmark the customer is only near is not their exact address', () => {
   const near = 'No. 5, 2nd Cross, Near Forum Mall, Koramangala, Bengaluru 560095';
   const mall = { precision: 'exact', name: 'Forum Mall', houseNumber: null };

@@ -216,16 +216,16 @@ function leadingHouseNumber(text) {
   return /^[1-9]\d{5}$/.test(value) ? null : value;
 }
 
-// Words that turn the number before them into a road name ("100 Feet Road",
-// "5th Main") and words that make the number after them a floor, sector and
-// so on rather than a house number ("Floor 3", "Sector 2").
+// Words that turn the number before them into a road name in India ("100 Feet
+// Road", "12 Main"; abroad "350 Main Street" is a house) and words that make
+// the number after them a floor, sector and so on ("Floor 3", "Sector 2").
 const NUMBER_NAMES_ROAD = new Set(['feet', 'ft', 'road', 'rd', 'cross', 'main', 'street', 'st', 'lane', 'avenue']);
 const NUMBER_IS_NOT_HOUSE = new Set(['floor', 'sector', 'phase', 'stage', 'block', 'tower', 'wing', 'level', 'ward', 'km']);
 // "No.12", "H.No.8-2-293", "Door No:45", "Plot No 7", "#12/3" → the number.
 const HOUSE_PREFIX = /^(?:h\.?\s*no|door\s*no|plot\s*no|flat\s*no|no|#)[.:#]*/i;
 
 /** The house numbers a customer wrote in their address (normalised). */
-function writtenHouseNumbers(address) {
+function writtenHouseNumbers(address, isAbroad) {
   const pinCode = extractPinCode(address);
   // A plain word ("Road", "Floor."), lower case; null for anything with
   // digits ("3rd", "1st"), so ordinals are never read as road words.
@@ -238,7 +238,7 @@ function writtenHouseNumbers(address) {
     words.forEach((word, i) => {
       const value = normaliseHouseNumber(word.replace(HOUSE_PREFIX, ''));
       if (!/\d/.test(value) || value === pinCode) return;
-      if (NUMBER_NAMES_ROAD.has(plainWord(words[i + 1])) || NUMBER_IS_NOT_HOUSE.has(plainWord(words[i - 1]))) return;
+      if ((!isAbroad && NUMBER_NAMES_ROAD.has(plainWord(words[i + 1]))) || NUMBER_IS_NOT_HOUSE.has(plainWord(words[i - 1]))) return;
       numbers.push(value);
     });
   }
@@ -256,7 +256,8 @@ export function checkHouseNumber(address, candidate) {
   if (!candidate || candidate.precision !== 'exact' || !candidate.houseNumber) return candidate;
 
   const wanted = normaliseHouseNumber(candidate.houseNumber);
-  return writtenHouseNumbers(address).includes(wanted) ? candidate : { ...candidate, precision: 'street' };
+  const isAbroad = Boolean(candidate.countryCode) && candidate.countryCode !== 'in';
+  return writtenHouseNumbers(address, isAbroad).includes(wanted) ? candidate : { ...candidate, precision: 'street' };
 }
 
 const LANDMARK_WORDS = /\b(?:near|opp\.?|opposite|behind|beside|next\s+to|adjacent\s+to|close\s+to)\b/i;
