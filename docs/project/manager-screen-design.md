@@ -7,7 +7,7 @@ Built (8 Dec 2026, uncommitted):
 - Six `action` modules in `issue-prioritizer/src/rovo-actions.js`, answers in `src/lib/rovo-answers.js`:
   - the Dispatcher's four: `get-needs-attention`, `get-visit-candidates`, `get-technician-day`, `assign-visit`;
   - `get-visit-trail` and `get-period-summary`, which the Dispatcher also uses, so period and audit questions can be asked from the page (`rovo.open` opens only this app's own agents).
-- `rovo:mcp` **Field Trip** (`field-trip-mcp`): every read-only action, for Field Visit Auditor in Rovo Studio. `assign-visit` is not exposed there.
+- `rovo:mcp` **Field Trip** (`field-trip-mcp`): every read-only action (not `get-technician-distances`, 27 Dec), for Field Visit Auditor in Rovo Studio. `assign-visit` is not exposed there.
 - On the page: "Brief me" in the header and "Ask Dispatcher" on each "Needs you" visit, both shown only when `rovo.isEnabled()` is true. If `rovo.open` fails, the page shows the prompt to type into Rovo chat (the fallback for test 1).
 - The grid now also returns `underWay` and `freeByRegion` for the Dispatcher; the page doesn't draw them yet.
 - `app.rovo` metadata is ready in a comment in manifest.yml. Forge CLI 14.1 rejects it, so the CLI must be upgraded before 5 Jan 2027.
@@ -82,7 +82,7 @@ The "Field Trip" page under Apps (`jira:globalPage` `field-trip-manager`). The l
 
 **The plan:**
 - One row per visit waiting for a technician, and per assigned visit whose trip has not started.
-- Each row shows the nearest technicians: road km and minutes, from live positions.
+- Each row shows the nearest technicians: road km and minutes, from live positions. Nobody who is on the way to a visit (27 Dec).
 - The plan suggests a technician for each row: the nearest one on duty who has no other visit waiting for them. The longest-waiting visit gets its pick first.
 - If no suggestion is possible, the row says it needs the manager, and why:
   - no site location;
@@ -155,6 +155,7 @@ A brief drawn inside the page would need a different route. We have not research
 | `get-needs-attention` | GET | space (optional) | The "needs you" rows with their reason, waiting since and SLA clocks; late trips; team summary; regions short of technicians | `loadDispatchGrid` |
 | `get-visit-candidates` | GET | issue key | The visit's facts, and up to 8 nearest technicians who are logged in. For each: road km and minutes from Ola asked now, state, the visit they are busy with, visits done today | the plan's ranking for one row, plus `fetchPairs` |
 | `get-technician-day` | GET | technician | Logged in or off; today's visits by stage; current visit | technician status, jobs |
+| `get-technician-distances` (27 Dec) | GET | technician; space (optional) | Road km and minutes to every visit whose trip has not started, nearest first; what they are doing; when their position was taken. Someone on the way is skipped, with that visit's key | the grid's reads, plus `fetchRoadLegsFrom` |
 | `assign-visit` | UPDATE | issue key, technician account id | Done; or Jira's refusal word for word; or "fill in … in Jira first" | `assignVisit`, unchanged |
 
 ### Rules for every action

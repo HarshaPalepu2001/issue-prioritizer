@@ -12,7 +12,7 @@ Stable facts. Jira configuration ids for FV (fields, statuses, transitions, scre
 | Forge developer space "Field Trip" | `da5cfce5-c45a-4797-bbf3-f1f045291a21` |
 | Manager page (dev) | `/jira/apps/3216065c-522b-4e0a-9134-31d9dd5e46ff/ed669b5c-75ea-438b-85e9-c23985d3e645` |
 | Manager page (production) | `/jira/apps/3216065c-522b-4e0a-9134-31d9dd5e46ff/00d3e529-f373-48f2-8bff-15d380f64b3e` |
-| Queue page "Distance Prioritizer" (production) | `/jira/servicedesk/projects/{key}/queues/apps/3216065c-522b-4e0a-9134-31d9dd5e46ff/00d3e529-f373-48f2-8bff-15d380f64b3e` (Jira shows no link to it while "Queues as tabs" is on) |
+| Queue page "Technician Dashboard" (production) | `/jira/servicedesk/projects/{key}/queues/apps/3216065c-522b-4e0a-9134-31d9dd5e46ff/00d3e529-f373-48f2-8bff-15d380f64b3e` (Jira shows no link to it while "Queues as tabs" is on) |
 | Test dashboard for the Rovo widget | "Field Trip (test)", id 10474 (private); its gadget is development's and no longer shows |
 | FV space | project 11924, service desk 601, work type 10755, field scheme 302 |
 | DIST space (older demo) | project 11920, portal 598; Customer Address customfield_13631, Urgency customfield_10070, Time to done customfield_10657 |

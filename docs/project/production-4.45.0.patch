@@ -1,0 +1,1024 @@
+diff --git a/manifest.yml b/manifest.yml
+index b93b041..e3e84da 100644
+--- a/manifest.yml
++++ b/manifest.yml
+@@ -130,6 +130,7 @@ modules:
+         - put-rovo-picks
+         - get-visit-candidates
+         - get-technician-day
++        - get-technician-distances
+         - assign-visit
+         - get-visit-trail
+         - get-period-summary
+@@ -183,7 +184,7 @@ modules:
+           required: false
+           description: Key of the field visit space, such as FV. Leave empty for the manager's first space.
+     # "Let Rovo decide" (docs/superpowers/specs/2026-12-09-rovo-decides-widget-design.md):
+-    # the widget opens the Dispatcher with a run id; Rovo reads the brief,
++    # the widget opens the Dispatcher; Rovo reads the brief of that run,
+     # then hands back its ranked picks per visit, which appear in the widget.
+     - key: get-dispatch-brief
+       name: Get the facts for a Let Rovo decide run
+@@ -195,11 +196,11 @@ modules:
+         technicians (logged in, not on the way) with road km and minutes and
+         what they are doing now.
+       inputs:
+-        runId:
+-          title: Run ID
++        issueKey:
++          title: Visit key
+           type: string
+-          required: true
+-          description: The run id from the message, such as r-abc123def456.
++          required: false
++          description: The visit's key when the message names one, such as FV-23. Leave out otherwise.
+     - key: put-rovo-picks
+       name: Show my picks for a visit
+       function: rovo-picks-fn
+@@ -208,11 +209,6 @@ modules:
+         Shows the agent's ranked technicians for one visit of a "Let Rovo
+         decide" run in the manager's Field Trip widget. Changes nothing in Jira.
+       inputs:
+-        runId:
+-          title: Run ID
+-          type: string
+-          required: true
+-          description: The run id from the message.
+         issueKey:
+           title: Visit key
+           type: string
+@@ -258,6 +254,26 @@ modules:
+           type: string
+           required: false
+           description: Key of the field visit space, such as FV. Leave empty for the manager's first space.
++    - key: get-technician-distances
++      name: Get a technician's distances
++      function: rovo-tech-distances-fn
++      actionVerb: GET
++      description: >-
++        One technician's road km and minutes to every visit whose trip has
++        not started, what they are doing now, and when their position was
++        taken. Use for how far a technician is from several or all visits,
++        or where a technician is. Never returns a place.
++      inputs:
++        technician:
++          title: Technician
++          type: string
++          required: true
++          description: The technician's name (or part of it) or Atlassian account ID.
++        space:
++          title: Space key
++          type: string
++          required: false
++          description: Key of the field visit space, such as FV. Leave empty for the manager's first space.
+     - key: assign-visit
+       name: Assign a visit
+       function: rovo-assign-fn
+@@ -358,6 +374,8 @@ modules:
+       handler: rovo-actions.rovoVisitCandidates
+     - key: rovo-tech-day-fn
+       handler: rovo-actions.rovoTechnicianDay
++    - key: rovo-tech-distances-fn
++      handler: rovo-actions.rovoTechnicianDistances
+     - key: rovo-assign-fn
+       handler: rovo-actions.rovoAssignVisit
+     - key: rovo-trail-fn
+diff --git a/rovo/dispatcher-prompt.md b/rovo/dispatcher-prompt.md
+index d079631..bbf535f 100644
+--- a/rovo/dispatcher-prompt.md
++++ b/rovo/dispatcher-prompt.md
+@@ -14,11 +14,11 @@ You are Field Trip Dispatcher. You help the manager of a field service team in J
+ 
+ # Let Rovo decide runs
+ 
+-When the message is "Let Rovo decide run <runId>", the manager clicked Let Rovo decide in the Field Trip widget. When it is "Let Rovo decide run <runId> for FV-23", they clicked it in the Field Trip panel on that one visit, and the brief covers only that visit. Your picks appear in that widget or panel, not in this chat. Work without asking anything:
++When the message is only "Let Rovo decide", the manager clicked Let Rovo decide in the Field Trip widget. When it is "Let Rovo decide for FV-23", they clicked it in the Field Trip panel on that one visit, and the brief covers only that visit. Your picks appear in that widget or panel, not in this chat. Work without asking anything:
+ 
+-1. Call get-dispatch-brief with that runId.
+-2. For every visit in it, oldest first, skipping visits with noneAvailable: rank its candidates, best first, up to 15. The best is whoever can finish this visit earliest: free technicians by road minutes; then those on site, who leave only when that visit is done; then anyone with a visit already waiting for them (alreadyWaitingForThem), who does that one first. Put someone on site above a free technician only when the free one's drive is far longer, and say so. Between near equals: fewer openVisits (their Assigned, En Route and In Progress visits; null means not counted, so don't use it), then the same region. When two visits have the same best technician and another good option exists, the visit whose SLA clock is at risk (break or about to break) gets them, else the older one. A candidate with isAssignee true already has this visit: rank them like anyone else, and say "keep" in the reason if they stay first.
+-3. Call put-rovo-picks once for that visit: runId, issueKey, and picks as a JSON array [{"accountId":"…","reason":"…"}] using only that visit's candidates' accountIds. Each reason is one line, at most 120 characters, naming the deciding fact ("closest free, dispatch SLA safe", "only one free within 10 km"). Do not repeat distances in the reason unless they decide it: the widget shows Field Trip's numbers.
++1. Call get-dispatch-brief: pass the visit's key as issueKey when the message names one, else pass nothing.
++2. For every visit in it, oldest first, skipping visits with noneAvailable: rank its candidates, best first, up to 15. The best is whoever can finish this visit earliest: free technicians by road minutes; then those on site, who leave only when that visit is done; then anyone with a visit already waiting for them (alreadyWaitingForThem), who does that one first. Put someone on site above a free technician only when the free one's drive is far longer, and say so. Between near equals: the same region. When two visits have the same best technician and another good option exists, the visit whose SLA clock is at risk (break or about to break) gets them, else the older one. A candidate with isAssignee true already has this visit: rank them like anyone else, and say "keep" in the reason if they stay first.
++3. Call put-rovo-picks once for that visit: issueKey, and picks as a JSON array [{"accountId":"…","reason":"…"}] using only that visit's candidates' accountIds. Each reason is one line, at most 120 characters, naming the deciding fact ("closest free, dispatch SLA safe", "only one free within 10 km"). Do not repeat distances in the reason unless they decide it: the widget shows Field Trip's numbers.
+ 4. If put-rovo-picks answers ok: false, fix what it says and send that visit once more.
+ 5. At the end write one line: "Picks for N visits are on your board." Add "M more visits were not included" if the brief's more is above 0. If N is 0, say why instead, from the visits' needs: "Nobody is available for the N waiting visits" (needs nobody, far or busy), or "FV-21 has no site location yet" (needs location). Assign nothing and ask nothing in a run; the manager assigns from the widget or panel.
+ 
+@@ -47,6 +47,9 @@ If no key can be found, ask for one.
+ - "What needs me now?", "Brief me": get-needs-attention. Answer in this order: SLA clocks already broken or about to break (minutes left), visits that need the manager and why, trips on the way for a long time, regions short of free technicians, and how many visits the page plan can assign in one click. Mention phones not reporting if any.
+ - "Who should take FV-23?": get-visit-candidates. Recommend whoever can finish it earliest. Start from the page's suggestion (pageSuggestion): the nearest free technician. Recommend someone else only for a reason you can show: an SLA clock that would break, the suggested technician already has a visit waiting (alreadyWaitingForThem) or is still on another visit, region. pageSuggestsThemFor is a visit the page plans for them that nobody has assigned yet: they are still free, so name it only when it decides. Give the reason in one line: road km and minutes, free or busy, SLA time left, region. If needsManager is set, explain it and give the best option from the list, if any.
+ - "Ravi is off sick. Who takes his visits?": get-technician-day for Ravi, then get-visit-candidates for each visit in canBeReassigned, leaving Ravi out. Propose one line per visit: visit, technician, why. After the manager approves, assign them one at a time and report each result. List lockedToThem visits separately with the lock note.
++- "How far is Ravi from these visits?", "Where is Ravi?": get-technician-distances. Say what he is doing now, then list every visit it returns with road km and minutes, nearest first, and when his position was taken (positionAt). Keep the visits in the order returned, by road km, even when a farther one takes fewer minutes. Never name a place: if asked where he is, say Field Trip gives distances, not locations. If there is a note instead of distances, repeat it.
++- A technician on the way to a visit is skipped until End trip: say which visit they are on the way to and that they count again once that trip ends. Give no distance for them.
++- A suggestion does not mean nearest: the page gives each technician one visit, and the oldest visit chooses first. Never say someone is closer unless you have both distances.
+ - "Are we short anywhere?": get-needs-attention, regions part: waiting visits against free technicians per region.
+ - "How did we do this week?", "Who needs help or coaching?", "Did we keep our promises?": get-period-summary (last 7 days unless a period is named; dates as YYYY-MM-DD). Quote the numbers it gives. Do not rank or judge a technician on fewer than 3 visits. Say the counts were made by Field Trip from the visits' Jira fields.
+ - "What happened on FV-12?", "Can I trust FV-12?": get-visit-trail. Answer the 8 audit questions in order: technician, when assigned, trip started, arrived on site, work completed, proof submitted, closed, customer feedback. With work completed, give the work summary, customer sign-off and whether a revisit is needed (`completion`); with feedback, when the call was and who logged it. For a field named in `fieldsNotSetUp`, say Field Trip doesn't read it in this space, not "not recorded". If `arrivalCheck.limitApplied` is false or `trip.arrivalPin` is "approximate", say the pin was approximate and the 50 m rule did not apply; the distance is then no exception. Then the trip readings (GPS accuracy, mock location), then every entry of `exceptions` in its own words, or "No exceptions"; never add one of your own. An empty answer already says why ("not there yet", "not recorded" or "cancelled before this"): repeat it. A time in Proof Submitted At means the photos and the checklist were both submitted. A reading with no mockLocation value is "not recorded", never "no mock location". Give every time here with its date, refused trip taps included.
+diff --git a/src/config.js b/src/config.js
+index 511b6ff..f3fb0af 100644
+--- a/src/config.js
++++ b/src/config.js
+@@ -41,6 +41,14 @@ export const pinRollout = () => ({
+ });
+ 
+ // ── Dispatching ───────────────────────────────────────────────────────────
++// Whether this installation leaves technicians on the way out of Nearest
++// technicians: on for the one installation id in
++// FIELD_TRIP_HIDE_ON_THE_WAY_INSTALLATION, off everywhere when it is not set.
++// shortcut: one installation at a time; make it the rule everywhere and drop
++// the variable once Harsha has tried it on mgtechdemo (27 Dec 2026).
++export const hidesOnTheWay = (installationId) =>
++  Boolean(installationId) && process.env.FIELD_TRIP_HIDE_ON_THE_WAY_INSTALLATION === installationId;
++
+ // What Jira must allow someone to dispatch a space's visits: the manager
+ // page and Retry lookup require this. Native pin edits follow Jira edit rights.
+ export const DISPATCH_PERMISSIONS = ['BROWSE_PROJECTS', 'ASSIGN_ISSUES'];
+diff --git a/src/dispatch.js b/src/dispatch.js
+index 88e2f87..13a470f 100644
+--- a/src/dispatch.js
++++ b/src/dispatch.js
+@@ -31,15 +31,15 @@
+ // The page loads on open, on coming back to the tab and on Refresh; it
+ // never polls.
+ 
+-import api, { NeedsAuthenticationError, route } from '@forge/api';
++import api, { getAppContext, NeedsAuthenticationError, route } from '@forge/api';
+ import { requestJiraWithDeadline } from './lib/request.js';
+-import { DISPATCH_PERMISSIONS, MAX_TICKETS, OLA_MAPS_SETTINGS } from './config.js';
++import { DISPATCH_PERMISSIONS, hidesOnTheWay, MAX_TICKETS, OLA_MAPS_SETTINGS } from './config.js';
+ import { ensureOk } from './jira.js';
+ import { readCachedJobs } from './jobs.js';
+ import { readRegisteredTrips } from './visit-jira.js';
+ import { locateTickets } from './geo.js';
+ import { withDestinations } from './visit-destination.js';
+-import { fetchRoadLegs } from './route-matrix.js';
++import { fetchRoadLegs, fetchRoadLegsFrom } from './route-matrix.js';
+ import { learnTraffic } from './traffic.js';
+ import { getDuty, listTechnicianLocations } from './sessions.js';
+ import { getTransitionRules } from './workflow-rules.js';
+@@ -53,6 +53,7 @@ import {
+   buildPlan,
+   countQueries,
+   dispatchStatuses,
++  distancesFrom,
+   focusVisit,
+   freeByRegion,
+   GRID_LIMITS,
+@@ -241,8 +242,9 @@ export async function loadDispatchGrid(requestedSpaceId, site) {
+   // rows is measured by road. Everything else stays a road estimate, marked
+   // on the page.
+   const centres = space.visit.regions?.centres || [];
++  const hideOnTheWay = hidesOnTheWay(getAppContext().installationAri?.installationId);
+   const planWith = (travelMatrix) =>
+-    buildPlan({ waiting: waitingRows, assigned: assignedRows, technicians: measurable, states, travelMatrix, centres });
++    buildPlan({ waiting: waitingRows, assigned: assignedRows, technicians: measurable, states, travelMatrix, centres, hideOnTheWay });
+   const points = new Map([...waitingRows, ...assignedRows].map((ticket) => [ticket.key, visitPoint(ticket)]));
+   const measuring = measureByRoad(planWith, points, measurable, fetchRoadLegs, {
+     limit: OLA_MAPS_SETTINGS.maxDispatcherTickets
+@@ -262,7 +264,11 @@ export async function loadDispatchGrid(requestedSpaceId, site) {
+     team: teamSummary({ known, onDuty, states, assigned: assignedRows }),
+     regions: (space.visit.regions?.centres || []).map((centre) => centre.name),
+     // Everyone the manager may pick instead of a suggestion.
+-    people: people.map((person) => ({ ...person, onDuty: onDutyIds.has(person.accountId) })),
++    people: people.map((person) => ({
++      ...person,
++      onDuty: onDutyIds.has(person.accountId),
++      onTheWay: hideOnTheWay && states.get(person.accountId)?.kind === 'road'
++    })),
+     plan,
+     // More waiting visits than the page shows (the oldest are shown).
+     waitingCapped: !waitingRead.complete,
+@@ -365,6 +371,34 @@ export async function loadVisitDispatch(issueKey, projectId, site) {
+   return visitDispatchAnswer({ space: { id: space.id, key: space.key }, brief, plan });
+ }
+ 
++/**
++ * One technician against every visit of `space` whose trip has not started
++ * (src/rovo-actions.js get-technician-distances), for lib/rovo-answers.js
++ * technicianDistancesAnswer. `choose(people)` picks them among those the
++ * viewer may assign: { person }, or the answer to give instead.
++ * Someone on the way to a visit is skipped (Harsha, 27 Dec), by Jira's
++ * statuses now: no distances, and no map is asked. En Route visits of other
++ * spaces are not seen.
++ * Cost: readSpace's reads, then one map request per 50 visits.
++ */
++export async function loadTechnicianDistances(space, choose, site) {
++  const { waitingRead, waitingRows, assignedRows, active, statuses, people, measurable, states } = await readSpace(space, {}, site);
++  const picked = await choose(people);
++  if (!picked.person) return picked;
++
++  const { accountId } = picked.person;
++  // Asked of the visits: in `states` on site hides on the way.
++  const trip = active.find((ticket) => ticket.assignee.accountId === accountId && String(ticket.statusId) === statuses.enRoute);
++  const state = trip ? { kind: 'road', key: trip.key } : states.get(accountId) || null;
++  const tech = measurable.find((entry) => entry.accountId === accountId) || null;
++  const found = { person: picked.person, space, tech, state, rows: null, more: !waitingRead.complete };
++  if (trip || !tech?.seenAt) return found;
++
++  const tickets = [...waitingRows, ...assignedRows];
++  const pairs = tickets.map(visitPoint).filter(Boolean).map((to) => ({ from: tech, to }));
++  return { ...found, rows: distancesFrom(tech, tickets, await fetchRoadLegsFrom(pairs)) };
++}
++
+ /**
+  * The visits with the point each is measured to (lib/dispatch-grid.js
+  * visitPoint). A visit under the two-map check has it, or none yet, from its
+diff --git a/src/index.js b/src/index.js
+index 6f96ebd..d93fdef 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -305,7 +305,7 @@ managerResolver.define('startRovoRun', (req) =>
+       const visitKey = req.payload?.forThisVisit === true ? panelIssueKey(req) : null;
+       if (req.payload?.forThisVisit === true && !visitKey) return { success: false, message: 'Open Let Rovo decide on a visit.' };
+       const [{ runId }, live] = await Promise.all([createRun({ accountId, spaceId: space.id, visitKey }), subscribeToken(accountId)]);
+-      const prompt = visitKey ? `Let Rovo decide run ${runId} for ${visitKey}` : `Let Rovo decide run ${runId}`;
++      const prompt = visitKey ? `Let Rovo decide for ${visitKey}` : 'Let Rovo decide';
+       return { success: true, runId, prompt, ...live };
+     } catch (error) {
+       return pageError(error, 'Starting Let Rovo decide');
+diff --git a/src/lib/browser-trip-client.js b/src/lib/browser-trip-client.js
+index 2fab1cf..5c11300 100644
+--- a/src/lib/browser-trip-client.js
++++ b/src/lib/browser-trip-client.js
+@@ -103,7 +103,12 @@ export const BROWSER_TRIP_CLIENT_JS = String.raw`function createBrowserTripClien
+     } finally { flushing = false; releaseIdle(); }
+   }
+   async function status(reconcile) {
+-    if (!reconcile || busy) return snapshot();
++    if (busy) return snapshot();
++    if (!reconcile) {
++      // Stopped while in front (GPS or network lost): every check tries again, so a driver need not tap.
++      if (resumable() && visible()) { try { await resume(); } catch { /* Resume sharing stays offered. */ } }
++      return snapshot();
++    }
+     let owner = false;
+     try { await lease(); owner = true; } catch { /* Observer tabs may read, never mutate a trip. */ }
+     if (owner) await syncStop();
+diff --git a/src/lib/dispatch-grid.js b/src/lib/dispatch-grid.js
+index 1515ca2..308f5df 100644
+--- a/src/lib/dispatch-grid.js
++++ b/src/lib/dispatch-grid.js
+@@ -327,6 +327,23 @@ function rankFor(point, technicians, travelMatrix, settings) {
+     );
+ }
+ 
++/**
++ * One technician against each of `tickets`, nearest first, measured as the
++ * rows are (rankFor): { ticket, located, km, minutes, byRoad, roadSource }.
++ * `km` is null, and the visit last, where there is no location yet
++ * (`located` false) or no road leads there.
++ */
++export function distancesFrom(tech, tickets, travelMatrix = null, settings = ROUTE_SETTINGS) {
++  return tickets
++    .map((ticket) => {
++      const point = visitPoint(ticket);
++      const [entry] = point ? rankFor(point, [tech], travelMatrix, settings) : [];
++      const { km = null, minutes = null, byRoad = false, roadSource = null } = entry || {};
++      return { ticket, located: Boolean(point), km, minutes, byRoad, roadSource };
++    })
++    .sort((a, b) => Number(a.km === null) - Number(b.km === null) || a.km - b.km);
++}
++
+ /** Keep `pinned` among the first `onRow` of `ranked`, order otherwise kept. */
+ function pinOnRow(ranked, pinnedId, onRow) {
+   if (!pinnedId) return ranked;
+@@ -348,6 +365,8 @@ function pinOnRow(ranked, pinnedId, onRow) {
+  *   states              technicianStates(...)
+  *   travelMatrix        road legs (lib/road-route.js createLegLookup)
+  *   centres             the space's region centres, or none
++ *   hideOnTheWay        leave out technicians on the way to a visit, except
++ *                       a row's own assignee (config.js hidesOnTheWay)
+  * Returns { waiting, assigned }, rows of
+  *   { key, summary, address, created, slas, region, located, assignee,
+  *     suggested, needs, options, pinNote }
+@@ -377,7 +396,8 @@ export function buildPlan({
+   travelMatrix = null,
+   centres = [],
+   settings = ROUTE_SETTINGS,
+-  plan = PLAN_SETTINGS
++  plan = PLAN_SETTINGS,
++  hideOnTheWay = false
+ }) {
+   // Who already has a visit waiting for them: assigned ones first (their
+   // oldest), then this plan's suggestions.
+@@ -398,8 +418,11 @@ export function buildPlan({
+ 
+   // The longest-waiting visit chooses first (rows come oldest first). A free
+   // technician within reach is suggested before one still on a trip or on
+-  // site, who would come only after finishing.
+-  const pickable = (entry) => entry.km <= plan.reachKm && !holds.has(entry.tech.accountId);
++  // site, who would come only after finishing. With hideOnTheWay, nobody on
++  // the way is suggested or listed: their distance from here says nothing
++  // about when they could come.
++  const hidden = (entry) => hideOnTheWay && states.get(entry.tech.accountId)?.kind === 'road';
++  const pickable = (entry) => entry.km <= plan.reachKm && !holds.has(entry.tech.accountId) && !hidden(entry);
+   const free = (entry) => !states.has(entry.tech.accountId);
+   for (const row of waitingRows) {
+     if (!row.point) row.needs = 'location';
+@@ -416,7 +439,8 @@ export function buildPlan({
+ 
+   const toRow = ({ ticket, point, ranked, suggested, needs }) => {
+     const assigneeId = ticket.assignee?.accountId || null;
+-    const listed = pinOnRow(ranked, suggested || assigneeId, plan.onRow).slice(0, plan.shown);
++    const listable = ranked.filter((entry) => entry.tech.accountId === assigneeId || !hidden(entry));
++    const listed = pinOnRow(listable, suggested || assigneeId, plan.onRow).slice(0, plan.shown);
+     return {
+       key: ticket.key,
+       summary: ticket.summary,
+diff --git a/src/lib/rovo-answers.js b/src/lib/rovo-answers.js
+index b5488ca..9a7f159 100644
+--- a/src/lib/rovo-answers.js
++++ b/src/lib/rovo-answers.js
+@@ -670,6 +670,44 @@ export function technicianDayAnswer({ person, status, visits = [], statuses, now
+   };
+ }
+ 
++// ── A technician's distances (get-technician-distances) ───────────────────
++
++/** Why there are no distances, or null. On the way counts first: they are skipped until End trip (Harsha, 27 Dec). */
++function noDistancesText({ person, space, tech, state, rows }) {
++  const name = person.displayName;
++  if (state?.kind === 'road') return `${name} is on the way to ${state.key}. There are no distances for them until End trip.`;
++  if (!tech) return `${name} is not logged in to Field Trip, so there is no position to measure from.`;
++  if (!rows) return `${name} is on duty, but their phone has not reported a recent position, so there are no distances.`;
++  return rows.length ? null : `No visit in ${space.key} is waiting to start.`;
++}
++
++/**
++ * One technician against every visit whose trip has not started, nearest
++ * first (src/dispatch.js loadTechnicianDistances): distances, and when the
++ * position was taken, never where.
++ *   tech   their status while on duty, null when logged off
++ *   state  what they are doing (technicianStates), on the way first
++ *   rows   distancesFrom's, or null when they were not measured
++ */
++export function technicianDistancesAnswer({ person, space, tech, state, rows, more }) {
++  return {
++    technician: person.displayName,
++    accountId: person.accountId,
++    now: tech || state?.kind === 'road' ? stateText(state) : 'logged off',
++    positionAt: rows ? tech.seenAt : null,
++    visits: (rows || []).map(({ ticket, located, km, minutes, byRoad, roadSource }) => ({
++      key: ticket.key,
++      stage: ticket.assignee ? 'assigned, trip not started' : 'waiting for a technician',
++      roadKm: km,
++      roadMinutes: minutes,
++      measuredBy: km !== null ? measuredByText({ byRoad, roadSource, fromApproximate: tech.positionApproximate }) : located ? 'no road leads to this visit from where they are' : null,
++      siteNote: located ? (ticket.sitePrecision !== 'exact' && ticket.pinNote?.text) || null : needsText('location', null, ticket.pinNote)
++    })),
++    moreVisitsThanRead: more,
++    note: noDistancesText({ person, space, tech, state, rows })
++  };
++}
++
+ // ── Period summary (get-period-summary) ───────────────────────────────────
+ 
+ const DATE = /^\d{4}-\d{2}-\d{2}$/;
+diff --git a/src/route-matrix.js b/src/route-matrix.js
+index b5c43a6..3895def 100644
+--- a/src/route-matrix.js
++++ b/src/route-matrix.js
+@@ -31,6 +31,12 @@ export const fetchRoadLegs = createLegLookup({
+   geoapify: fetchLegs
+ });
+ 
++/** The same from one starting point to many visits: one request per 50 visits, not one each. */
++export const fetchRoadLegsFrom = createLegLookup({
++  ola: (pairs, notServed) => fetchPairs(pairs, { notServed }),
++  geoapify: fetchLegs
++});
++
+ /** Legs between customer sites, each asked of Geoapify once. */
+ async function siteLegs(accountId, pairs) {
+   if (!pairs.length) return new Map();
+diff --git a/src/rovo-actions.js b/src/rovo-actions.js
+index ce02b5d..7ddbed6 100644
+--- a/src/rovo-actions.js
++++ b/src/rovo-actions.js
+@@ -1,8 +1,9 @@
+ // Field Trip's Rovo actions (manifest.yml `action` modules):
+ //   - the tools of the Field Trip Dispatcher agent (rovo:agent), opened from
+ //     the manager page's "Brief me" and "Ask Dispatcher" buttons;
+-//   - the read-only ones are also the tools of the Field Trip Auditor agent,
+-//     and offered to other Rovo agents through the app's rovo:mcp module.
++//   - the read-only ones, but for get-technician-distances, are also the
++//     tools of the Field Trip Auditor agent, and offered to other Rovo
++//     agents through the app's rovo:mcp module.
+ // Design: docs/manager-screen-design.md (sections 6 and 7).
+ //
+ // Rules:
+@@ -13,8 +14,9 @@
+ //     falls back to the app's own rights.
+ //   - Technicians' duty and live positions are the app's own data, so the
+ //     actions that use them (needs attention, candidates, technician day,
+-//     assign) answer only in spaces where the person may browse AND assign
+-//     visits, as the page does (src/dispatch.js dispatchSpaces). The audit
++//     technician distances, assign) answer only in spaces where the person
++//     may browse AND assign visits, as the page does (src/dispatch.js
++//     dispatchSpaces). The audit
+ //     tools (visit trail, period summary) read Jira, so Jira's browse
+ //     permission is enough. The one record of the app's own they use says how
+ //     exact the pin was and how far the arrival, no place, and is read only
+@@ -33,6 +35,10 @@
+ //   get-visit-candidates  1 issue read + one manager page load
+ //   get-technician-day    1 permission check per space, 1 people search,
+ //                         1 visit search, 1 storage read
++//   get-technician-distances
++//                         one manager page load without its counts and
++//                         rating, but one map request per 50 visits; none
++//                         for someone on the way, logged off or not reporting
+ //   assign-visit          2 issue reads + the page's Assign (2–4 Jira calls);
+ //                         1 storage read more on a new visit while the
+ //                         two-map check is on
+@@ -47,13 +53,13 @@
+ //                         loadReportFields)
+ //   get-period-summary    1 search per 100 visits, at most PERIOD_ISSUE_LIMIT
+ 
+-import api, { NeedsAuthenticationError, route } from '@forge/api';
++import api, { getAppContext, NeedsAuthenticationError, route } from '@forge/api';
+ import { requestJiraWithDeadline, withRequestBudget } from './lib/request.js';
+-import { MAX_TICKETS } from './config.js';
++import { hidesOnTheWay, MAX_TICKETS } from './config.js';
+ import { loadReportFields, loadSite } from './settings.js';
+ import { NOT_SET_UP } from './lib/settings-check.js';
+-import { assignablePeople, assignVisit, dispatchSpaces, loadDecideBrief, loadDispatchGrid, searchVisits } from './dispatch.js';
+-import { getRun, RUN_REFUSAL, saveBrief, savePicks } from './rovo-runs.js';
++import { assignablePeople, assignVisit, dispatchSpaces, loadDecideBrief, loadDispatchGrid, loadTechnicianDistances, searchVisits } from './dispatch.js';
++import { latestRun, RUN_REFUSAL, saveBrief, savePicks } from './rovo-runs.js';
+ import { acceptPicks, parsePicks } from './lib/rovo-decide.js';
+ import { getTechnicianStatus } from './sessions.js';
+ import { readTripPin } from './trip-destination.js';
+@@ -74,6 +80,7 @@ import {
+   periodWindow,
+   pickPerson,
+   technicianDayAnswer,
++  technicianDistancesAnswer,
+   historyValues,
+   trailAnswer,
+   trailFieldIds,
+@@ -82,6 +89,7 @@ import {
+ 
+ const ASK_FOR_KEY = 'Name the visit by its key, for example FV-23.';
+ const NO_DISPATCH = "You can't assign visits in any field visit space, so Field Trip has nothing to show you.";
++const SITE_WITHOUT_DISTANCES = 'Field Trip does not give one technician’s distance to every visit on this site yet.';
+ const NEEDS_CONSENT =
+   'Field Trip needs your permission to read Jira as you. Open the Field Trip page under Apps once, choose Allow access, then ask again.';
+ /** Most visits one period summary reads (10 Jira pages). */
+@@ -317,12 +325,12 @@ function auditSpaceFor(typed, spaces) {
+ 
+ /**
+  * One technician of `space` from a name or account id, among the people
+- * the person asking may assign there. Returns { person } or { error } /
+- * { choices } for Rovo to ask which.
++ * the person asking may assign there (`people`, when already read). Returns
++ * { person } or { error } / { choices } for Rovo to ask which.
+  */
+-async function technicianFor(space, typed) {
++async function technicianFor(space, typed, people = null) {
+   if (!String(typed ?? '').trim()) return { error: 'Say which technician, by name.' };
+-  const picked = pickPerson(await assignablePeople(space), typed);
++  const picked = pickPerson(people ?? (await assignablePeople(space)), typed);
+   if (picked.person) return picked;
+   if (picked.choices) {
+     return {
+@@ -369,18 +377,20 @@ const askerOf = (context) => context?.principal?.accountId || context?.accountId
+  * get-dispatch-brief (GET): what Rovo weighs in one "Let Rovo decide" run,
+  * started from the widget or, for one visit, the Field Trip panel
+  * (src/rovo-runs.js): the oldest unassigned visits (or that one visit)
+- * and, for each, the available technicians with road km and minutes.
++ * and, for each, the available technicians with road km and minutes. The chat
++ * names no run: it is the asker's latest, for the visit named or the space.
+  */
+ export async function rovoDispatchBrief(payload, context) {
+   return answer('get-dispatch-brief', payload, context, async (site) => {
+-    const runId = String(payload?.runId ?? '').trim();
+-    const run = await getRun(runId, askerOf(context));
+-    if (!run) return { error: RUN_REFUSAL };
++    const found = await latestRun(askerOf(context), issueKeyFrom(payload));
++    if (!found) return { error: RUN_REFUSAL };
++    const { runId, run } = found;
+     // A run started from the Field Trip panel on one visit covers that visit only.
+     const brief = await loadDecideBrief(run.spaceId, { visitKey: run.visitKey || null }, site);
+     if (brief.error) return brief;
+     await saveBrief(runId, run, brief);
+-    return { runId, ...brief };
++    // The open-visit count is for the manager's panel only: it includes the visit being decided.
++    return { ...brief, visits: brief.visits.map((visit) => ({ ...visit, candidates: visit.candidates.map(({ openVisits, ...candidate }) => candidate) })) };
+   });
+ }
+ 
+@@ -391,12 +401,16 @@ export async function rovoDispatchBrief(payload, context) {
+  */
+ export async function rovoPutPicks(payload, context) {
+   return answer('put-rovo-picks', payload, context, async (site) => {
+-    const runId = String(payload?.runId ?? '').trim();
+-    const run = await getRun(runId, askerOf(context));
+-    if (!run) return { ok: false, error: RUN_REFUSAL };
++    const asker = askerOf(context);
+     const issueKey = issueKeyFrom(payload);
+-    const visit = (run.brief?.visits || []).find((entry) => entry.key === issueKey);
+-    if (!visit) return { ok: false, error: `${issueKey || 'That visit'} is not in this run. Call get-dispatch-brief first, then send picks for its visits.` };
++    // Rovo's review card shows every input, so there is no run id: it is the asker's newest run whose brief has this visit.
++    const visitIn = (found) => found?.run.brief?.visits.find((entry) => entry.key === issueKey);
++    const [found] = (await Promise.all([latestRun(asker, issueKey), latestRun(asker)]))
++      .filter(visitIn)
++      .sort((a, b) => Date.parse(b.run.createdAt) - Date.parse(a.run.createdAt));
++    if (!found) return { ok: false, error: `${issueKey || 'That visit'} is not in your latest run, or the run has expired. Call get-dispatch-brief first, then send picks for its visits.` };
++    const { runId, run } = found;
++    const visit = visitIn(found);
+ 
+     const parsed = parsePicks(payload?.picks);
+     if (parsed.error) return { ok: false, error: parsed.error };
+@@ -446,6 +460,19 @@ export async function rovoTechnicianDay(payload, context) {
+   });
+ }
+ 
++/** get-technician-distances (GET): how far one technician is from every visit not started, no place. */
++export async function rovoTechnicianDistances(payload, context) {
++  return answer('get-technician-distances', payload, context, async (site) => {
++    // shortcut: on for the one site config.js hidesOnTheWay names (Harsha, 27 Dec: "only on mgtechdemo"); drop both checks together.
++    if (!hidesOnTheWay(getAppContext().installationAri?.installationId)) return { note: SITE_WITHOUT_DISTANCES };
++    const found = await dispatchSpaceFor(payload?.space, site);
++    if (found.error) return found;
++    const space = found.space.entry;
++    const measured = await loadTechnicianDistances(space, (people) => technicianFor(space, payload?.technician, people), site);
++    return measured.person ? technicianDistancesAnswer(measured) : measured;
++  });
++}
++
+ /** assign-visit (UPDATE): assign one visit, as the person asking. */
+ export async function rovoAssignVisit(payload, context) {
+   return answer('assign-visit', payload, context, async (site) => {
+diff --git a/static/hello-world/src/Manager.js b/static/hello-world/src/Manager.js
+index 9c182f4..3c45f63 100644
+--- a/static/hello-world/src/Manager.js
++++ b/static/hello-world/src/Manager.js
+@@ -493,7 +493,7 @@ function VisitRow({ row, now, reachKm, people, picked, expanded, bulkNote, disab
+                   <option value="" disabled>Choose</option>
+                   {others.map((person) => (
+                     <option key={person.accountId} value={person.accountId}>
+-                      {person.displayName}{person.onDuty ? '' : ' (off duty)'}
++                      {person.displayName}{person.onTheWay ? ' (on the way)' : person.onDuty ? '' : ' (off duty)'}
+                     </option>
+                   ))}
+                 </select>
+diff --git a/test/browser-trip-client.test.js b/test/browser-trip-client.test.js
+index f106e71..540f0cc 100644
+--- a/test/browser-trip-client.test.js
++++ b/test/browser-trip-client.test.js
+@@ -106,6 +106,23 @@ test('denied GPS on return leaves the trip interrupted, with Resume sharing stil
+   s.deps.geolocation.getCurrentPosition = get;
+   await s.client.resume(); assert.equal(s.state().phase, 'active');
+ });
++// BV-4, 27 Dec: in front and signed in, yet "Sharing stopped" until a tap.
++test('sharing that stopped with the page in front resumes at a later check, once GPS is back', async () => {
++  const s = setup(); await s.client.start('DIST-44');
++  const get = s.deps.geolocation.getCurrentPosition;
++  s.deps.geolocation.getCurrentPosition = (_, error) => error();
++  await s.client.interrupt();
++  await s.client.status(false); assert.equal(s.state().phase, 'interrupted'); assert.equal(s.hasWatch(), false);
++  s.deps.geolocation.getCurrentPosition = get;
++  await s.client.status(false); assert.equal(s.state().phase, 'active'); assert.equal(s.hasWatch(), true);
++});
++test('the later check never resumes a page in the background, and says nothing while offline', async () => {
++  const s = setup(); await s.client.start('DIST-44');
++  s.visible(false); await s.client.interrupt();
++  await s.client.status(false); assert.equal(s.state().phase, 'interrupted');
++  s.visible(true); s.offline(true);
++  const view = await s.client.status(false); assert.equal(view.trip.phase, 'interrupted'); assert.equal(s.hasWatch(), false);
++});
+ test('a tab that does not own the trip never resumes it', async () => {
+   let locked = false;
+   const acquire = async () => { if (locked) return null; locked = true; return () => { locked = false; }; };
+diff --git a/test/dispatch-grid.test.js b/test/dispatch-grid.test.js
+index 0f88c79..1cbc055 100644
+--- a/test/dispatch-grid.test.js
++++ b/test/dispatch-grid.test.js
+@@ -1,3 +1,4 @@
++import { hidesOnTheWay } from '../src/config.js';
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import {
+@@ -490,3 +491,55 @@ test('tripRefusal names the technician and the visit', () => {
+   assert.equal(tripRefusal('Ravi', 'FV-31'), 'Ravi just started a trip to FV-31. Pick another.');
+   assert.equal(tripRefusal('', 'FV-31'), 'The technician just started a trip to FV-31. Pick another.');
+ });
++
++const onTheWayPlan = (extra) => buildPlan({
++  waiting: [ticket('FV-1', '1', { siteCoordinates: indiranagar })],
++  assigned: [ticket('FV-2', '10842', { siteCoordinates: indiranagar, assignee: person('free', 'Free One') })],
++  technicians: [tech('road', 'On The Way', east(indiranagar, 1)), tech('site', 'On Site', east(indiranagar, 2)), tech('free', 'Free One', east(indiranagar, 3))],
++  states: new Map([['road', { kind: 'road', key: 'FV-9' }], ['site', { kind: 'site', key: 'FV-8' }]]),
++  ...extra
++});
++const listed = (row) => row.options.map((option) => option.accountId);
++
++test('buildPlan with hideOnTheWay leaves technicians on the way out and keeps those on site', () => {
++  const plan = onTheWayPlan({ hideOnTheWay: true });
++  assert.deepEqual(listed(plan.waiting[0]), ['site', 'free']);
++  assert.deepEqual(listed(plan.assigned[0]), ['site', 'free']);
++  assert.equal(plan.waiting[0].suggested, 'site');
++});
++
++test('buildPlan without hideOnTheWay lists and suggests them as before', () => {
++  const plan = onTheWayPlan();
++  assert.deepEqual(listed(plan.waiting[0]), ['road', 'site', 'free']);
++  assert.deepEqual(listed(plan.assigned[0]), ['road', 'site', 'free']);
++  assert.equal(plan.waiting[0].suggested, 'road');
++});
++
++test('buildPlan with hideOnTheWay suggests nobody when everyone near is on the way', () => {
++  const [row] = onTheWayPlan({ hideOnTheWay: true, assigned: [], technicians: [tech('road', 'On The Way', indiranagar)] }).waiting;
++  assert.deepEqual([row.suggested, row.needs, row.options], [null, 'busy', []]);
++});
++
++test('buildPlan with hideOnTheWay still shows the assignee of a visit who is on the way to another one', () => {
++  const [row] = onTheWayPlan({
++    hideOnTheWay: true, waiting: [],
++    assigned: [ticket('FV-2', '10842', { siteCoordinates: indiranagar, assignee: person('road', 'On The Way') })]
++  }).assigned;
++  assert.deepEqual(row.options.filter((option) => option.mine).map((option) => option.accountId), ['road']);
++});
++
++test('hidesOnTheWay is on for the one installation named, and off when nothing is set', () => {
++  const name = 'FIELD_TRIP_HIDE_ON_THE_WAY_INSTALLATION';
++  const before = process.env[name];
++  try {
++    delete process.env[name];
++    assert.equal(hidesOnTheWay('install-a'), false);
++    assert.equal(hidesOnTheWay(undefined), false);
++    process.env[name] = 'install-a';
++    assert.equal(hidesOnTheWay('install-a'), true);
++    assert.equal(hidesOnTheWay('install-b'), false);
++    assert.equal(hidesOnTheWay(undefined), false);
++  } finally {
++    if (before === undefined) delete process.env[name]; else process.env[name] = before;
++  }
++});
+diff --git a/test/dispatch-legs.test.js b/test/dispatch-legs.test.js
+index 203b64c..eedf2e1 100644
+--- a/test/dispatch-legs.test.js
++++ b/test/dispatch-legs.test.js
+@@ -117,7 +117,7 @@ test('dispatch.js measures with both services, and the page is told whether anyt
+   const read = (file) => readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+   assert.match(read('route-matrix.js'), /fetchRoadLegs = createLegLookup\(\{\s*ola: \(pairs, notServed\) => fetchPairs\(pairs, \{ byDestination: true, notServed \}\),\s*geoapify: fetchLegs\s*\}\)/);
+   for (const file of ['dispatch.js', 'index.js']) {
+-    assert.match(read(file), /import \{ fetchRoadLegs \} from '\.\/route-matrix\.js'/, `${file}: the manager page and the queue page`);
++    assert.match(read(file), /import \{ fetchRoadLegs\b.* \} from '\.\/route-matrix\.js'/, `${file}: the manager page and the queue page`);
+     assert.match(read(file), /distanceSource: travelMatrix \? 'road' : 'estimate'/);
+   }
+   const page = readFileSync(new URL('../static/hello-world/src/Manager.js', import.meta.url), 'utf8');
+diff --git a/test/rovo-board.test.js b/test/rovo-board.test.js
+index 6c9af26..6fdf697 100644
+--- a/test/rovo-board.test.js
++++ b/test/rovo-board.test.js
+@@ -271,3 +271,12 @@ test('the manager page, the panel and the Dispatcher give a true reason when nob
+   assert.match(read('static/hello-world/src/FieldTripPanel.js'), /nobody: 'Nobody free with a known position\.'/);
+   assert.match(read('rovo/dispatcher-prompt.md'), /never shorten it to "nobody is on duty"/);
+ });
++
++test('the board hides technicians on the way only where the switch is on, and then marks them under Someone else', () => {
++  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
++  const dispatch = read('src/dispatch.js');
++  assert.match(dispatch, /const hideOnTheWay = hidesOnTheWay\(getAppContext\(\)\.installationAri\?\.installationId\);/);
++  assert.match(dispatch, /buildPlan\(\{ waiting: waitingRows, [^}]*hideOnTheWay \}\)/);
++  assert.match(dispatch, /onTheWay: hideOnTheWay && states\.get\(person\.accountId\)\?\.kind === 'road'/);
++  assert.match(read('static/hello-world/src/Manager.js'), /person\.onTheWay \? ' \(on the way\)' : person\.onDuty \? '' : ' \(off duty\)'/);
++});
+diff --git a/test/rovo-runs.test.js b/test/rovo-runs.test.js
+index 3c7f75c..0a9b738 100644
+--- a/test/rovo-runs.test.js
++++ b/test/rovo-runs.test.js
+@@ -1,5 +1,12 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { backendModule } from './backend-fixture.js';
++import { MGTECHDEMO_SPACES } from './fixtures/mgtechdemo-settings.js';
++import * as spaces from '../src/spaces.js';
++import { dispatchStatuses } from '../src/lib/dispatch-grid.js';
++import { parsePicks } from '../src/lib/rovo-decide.js';
++import { issueKeyFrom } from '../src/lib/rovo-answers.js';
+ import { channelFor, latestRunKey, newRunId, ownsRun, readPicks, RUN_ID, savePicks } from '../src/rovo-runs.js';
+ 
+ test('newRunId matches r- and 12 lowercase characters, different every time', () => {
+@@ -71,3 +78,82 @@ test('readPicks handles legacy stored entries that have no revision field yet',
+   assert.deepEqual(read.picks, { 'FV-23': [{ accountId: 'tech-1' }] });
+   assert.deepEqual(read.revisions, { 'FV-23': { revision: 0, at: '2026-12-09T14:00:00.000Z' } });
+ });
++
++// Harsha, 27 Dec: no run id in the Rovo chat. The app finds the run itself.
++function rovoRuns(kept) {
++  const saved = [], briefs = [];
++  const actions = backendModule('rovo-actions.js', {
++    ...spaces,
++    dispatchStatuses,
++    issueKeyFrom,
++    parsePicks,
++    acceptPicks: (picks) => ({ accepted: picks, dropped: 0 }),
++    withClockTimes: (result) => result,
++    loadSite: async () => ({ spaces: MGTECHDEMO_SPACES, timeZone: 'Asia/Kolkata' }),
++    withRequestBudget: (work) => work(),
++    NeedsAuthenticationError: class extends Error {},
++    RUN_REFUSAL: 'refused',
++    latestRun: async (accountId, visitKey = null) => kept[`${accountId}:${visitKey}`] ?? null,
++    loadDecideBrief: async (spaceId, { visitKey }) => ({ visits: [{ key: visitKey ?? 'FV-1', candidates: [{ accountId: 'tech-1', openVisits: 1 }] }] }),
++    saveBrief: async (runId, run, brief) => { saved.push(runId); briefs.push(brief); },
++    savePicks: async (runId, owner, visitKey) => { saved.push(`${runId} ${owner} ${visitKey}`); },
++    console: { log() {}, error() {} }
++  }, ['rovoDispatchBrief', 'rovoPutPicks']);
++  return { ...actions, saved, briefs };
++}
++const keptRun = (runId, createdAt, keys, visitKey = null) =>
++  ({ runId, run: { owner: 'acc-1', spaceId: '1', visitKey, createdAt, brief: keys && { visits: keys.map((key) => ({ key })) } } });
++
++test('the brief finds the asker\'s own latest run, for the visit named or for the space, and never names it', async () => {
++  const { rovoDispatchBrief, saved } = rovoRuns({
++    'acc-1:FV-23': keptRun('r-visit', '2026-12-27T10:00:00Z', null, 'FV-23'),
++    'acc-1:null': keptRun('r-space', '2026-12-27T10:00:00Z', null)
++  });
++  const ask = (payload, accountId = 'acc-1') => rovoDispatchBrief(payload, { accountId });
++
++  assert.equal('runId' in await ask({ issueKey: 'FV-23' }), false);
++  await ask({});
++  assert.deepEqual(saved, ['r-visit', 'r-space']);
++  assert.equal((await ask({ issueKey: 'FV-24' })).error, 'refused');
++  assert.equal((await ask({ issueKey: 'FV-23' }, 'acc-2')).error, 'refused');
++  assert.equal(saved.length, 2);
++});
++
++// Harsha, 27 Dec: "make it universal don't let rovo look at those". The count includes the visit being decided.
++test('Rovo never gets the open-visit count; the run keeps it for the manager\'s panel', async () => {
++  const { rovoDispatchBrief, briefs } = rovoRuns({ 'acc-1:FV-23': keptRun('r-visit', '2026-12-27T10:00:00Z', null, 'FV-23') });
++  const told = await rovoDispatchBrief({ issueKey: 'FV-23' }, { accountId: 'acc-1' });
++  assert.deepEqual(told.visits, [{ key: 'FV-23', candidates: [{ accountId: 'tech-1' }] }]);
++  assert.equal(briefs[0].visits[0].candidates[0].openVisits, 1);
++});
++
++test('picks go to the asker\'s newest run whose brief has that visit', async () => {
++  const picks = JSON.stringify([{ accountId: 'tech-1', reason: 'closest free' }]);
++  const put = (kept, issueKey = 'FV-23', accountId = 'acc-1') => {
++    const runs = rovoRuns(kept);
++    return runs.rovoPutPicks({ issueKey, picks }, { accountId }).then((answer) => ({ ok: answer.ok, saved: runs.saved }));
++  };
++  const visit = (at, keys = ['FV-23']) => keptRun('r-visit', at, keys, 'FV-23');
++  const space = (at, keys = ['FV-23', 'FV-24']) => keptRun('r-space', at, keys);
++  const [early, late] = ['2026-12-27T10:00:00Z', '2026-12-27T10:05:00Z'];
++
++  assert.deepEqual((await put({ 'acc-1:FV-23': visit(late), 'acc-1:null': space(early) })).saved, ['r-visit acc-1 FV-23']);
++  assert.deepEqual((await put({ 'acc-1:FV-23': visit(early), 'acc-1:null': space(late) })).saved, ['r-space acc-1 FV-23']);
++  // Newer, but Rovo has not read its brief yet: these picks are not for it.
++  assert.deepEqual((await put({ 'acc-1:FV-23': visit(late, null), 'acc-1:null': space(early) })).saved, ['r-space acc-1 FV-23']);
++  for (const refused of [await put({}), await put({ 'acc-1:null': space(late) }, 'FV-99'), await put({ 'acc-1:null': space(late) }, 'FV-23', 'acc-2')]) {
++    assert.deepEqual(refused, { ok: false, saved: [] });
++  }
++});
++
++test('the chat message the app sends is the one the Dispatcher is told to expect', () => {
++  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
++  const sent = read('../src/index.js').match(/const prompt = visitKey \? `([^`]+)` : '([^']+)';/);
++  assert.ok(sent, 'no message without a run id');
++  const told = read('../rovo/dispatcher-prompt.md');
++  assert.ok(told.includes(`"${sent[1].replace('${visitKey}', 'FV-23')}"`));
++  assert.ok(told.includes(`"${sent[2]}"`));
++  assert.doesNotMatch(told, /openVisits/);
++  // Rovo shows every input of put-rovo-picks on its review card.
++  assert.doesNotMatch(told + read('../manifest.yml'), /runId/);
++});
+diff --git a/test/technician-distances.test.js b/test/technician-distances.test.js
+new file mode 100644
+index 0000000..cfd933a
+--- /dev/null
++++ b/test/technician-distances.test.js
+@@ -0,0 +1,211 @@
++// get-technician-distances: one technician against every visit whose trip has
++// not started (Harsha, 27 Dec: "it should ask the forge app for the details").
++// The real action, loader and answer; only Jira, storage and the maps are faked.
++
++import { test } from 'node:test';
++import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { backendModule } from './backend-fixture.js';
++import * as config from '../src/config.js';
++import * as spaces from '../src/spaces.js';
++import * as dispatchGrid from '../src/lib/dispatch-grid.js';
++import * as request from '../src/lib/request.js';
++import * as rovoAnswers from '../src/lib/rovo-answers.js';
++import * as rovoDecide from '../src/lib/rovo-decide.js';
++import * as tickets from '../src/lib/tickets.js';
++import * as transitionScreen from '../src/lib/transition-screen.js';
++import { pairKey } from '../src/lib/ola-maps.js';
++import { createLegLookup } from '../src/lib/road-route.js';
++import { NOT_SET_UP } from '../src/lib/settings-check.js';
++import { MGTECHDEMO_SPACES } from './fixtures/mgtechdemo-settings.js';
++
++const SITE = { spaces: { 11924: MGTECHDEMO_SPACES['11924'] }, timeZone: 'Asia/Kolkata' };
++const PIN = MGTECHDEMO_SPACES['11924'].visit.fields.siteCoordinates;
++const [OPEN, ASSIGNED, EN_ROUTE, IN_PROGRESS] = ['1', '10842', '10893', '10005'];
++const route = (strings, ...values) => strings.reduce((path, part, i) => path + part + (values[i] ?? ''), '');
++const reply = (body) => ({ ok: true, status: 200, json: async () => body });
++
++const HERE = { latitude: 12.978369, longitude: 77.640833 };
++const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
++const suriya = (more = {}) => ({ accountId: 'suriya', displayName: 'Suriya K', onDuty: true, positionKind: 'day', recordedAt: '2026-12-27T12:02:00.000Z', ...HERE, ...more });
++const visit = (key, status, assignee = null, pin = '12.935242, 77.624480') => ({
++  key, id: key.slice(3),
++  fields: { project: { id: '11924' }, status: { id: status }, assignee: assignee && { accountId: assignee, displayName: assignee }, [PIN]: pin }
++});
++
++/** Asks how far `technician` is, in a space with these visits and technicians on duty. */
++async function ask({ visits = [], technicians = [suriya()], technician = 'suri', legs = () => ({ distanceKm: 14.28, travelMinutes: 38.4 }), isLast = true, notes = {}, space, names = ['Suriya K', 'Asha R'], installationId = 'mgtechdemo' } = {}) {
++  const asked = [];
++  const jira = async (path, options) => {
++    if (path.includes('/mypermissions')) return reply({ permissions: { BROWSE_PROJECTS: { havePermission: true }, ASSIGN_ISSUES: { havePermission: true } } });
++    if (path.includes('/project/search')) return reply({ values: [] });
++    if (path.includes('/user/assignable/search')) return reply(names.map((displayName) => ({ accountId: displayName.split(' ')[0].toLowerCase(), accountType: 'atlassian', displayName })));
++    const { jql, nextPageToken } = JSON.parse(options.body);
++    if (jql.includes('assignee IS EMPTY')) return reply(isLast ? { issues: visits.filter((v) => !v.fields.assignee), isLast } : { issues: nextPageToken ? [] : visits, isLast, nextPageToken: 'more' });
++    if (jql.includes('assignee IS NOT EMPTY')) return reply({ issues: visits.filter((v) => v.fields.assignee), isLast: true });
++    return reply({ issues: [], isLast: true });
++  };
++  const shared = {
++    api: { asUser: () => ({ requestJira: jira }) }, route, NeedsAuthenticationError: class extends Error {},
++    ...request, ...config, ...spaces, ...tickets, ...transitionScreen, ...dispatchGrid, ...rovoDecide,
++    console: { log() {}, warn() {}, error() {} }
++  };
++  const noMap = () => assert.fail('the lookup by visit is one request per visit');
++  const dispatch = backendModule('dispatch.js', {
++    ...shared,
++    ensureOk: async () => {},
++    withDestinations: async (list) => list.map((ticket) => ({ ...ticket, ...notes[ticket.key] })),
++    locateTickets: async (list) => list,
++    listTechnicianLocations: async () => technicians,
++    learnTraffic: async () => {},
++    readCachedJobs: async () => [],
++    readRegisteredTrips: async () => [],
++    fetchRoadLegs: noMap,
++    fetchRoadLegsFrom: async (pairs) => {
++      asked.push(pairs.length);
++      const found = pairs.map((pair) => [pairKey(pair.from, pair.to), legs(pair)]).filter(([, leg]) => leg);
++      return found.length ? new Map(found) : null;
++    }
++  }, ['assignablePeople', 'dispatchSpaces', 'loadTechnicianDistances']);
++  const { rovoTechnicianDistances } = backendModule('rovo-actions.js', { ...shared, ...rovoAnswers, ...dispatch, NOT_SET_UP, loadSite: async () => SITE, getAppContext: () => ({ installationAri: { installationId } }), hidesOnTheWay: (id) => id === 'mgtechdemo' }, ['rovoTechnicianDistances']);
++  const answer = await rovoTechnicianDistances({ technician, space }, {});
++
++  // Whatever the case: no key and no value is a place.
++  assert.deepEqual(rovoAnswers.withoutPlaces(answer), answer);
++  assert.doesNotMatch(JSON.stringify(answer), /12\.9|77\.6|latitude|longitude/i);
++  return { answer, mapRequests: asked.filter(Boolean) };
++}
++
++test('every visit not started is listed, nearest first, with when the position was taken', async () => {
++  const visits = [visit('FV-2', OPEN, null, '12.969800, 77.749990'), visit('FV-3', OPEN), visit('FV-5', ASSIGNED, 'asha', '12.900000, 77.600000'), visit('FV-9', IN_PROGRESS, 'asha')];
++  // By road FV-5 is far beyond the page's 50 km reach: still a fact to give.
++  const km = { 77.74999: 9, 77.62448: 14.28, 77.6: 61.04 };
++  const { answer, mapRequests } = await ask({ visits, legs: ({ to }) => ({ distanceKm: km[to.longitude], travelMinutes: 38.4 }) });
++  const measuredBy = 'Ola Maps road route, asked just now';
++  assert.deepEqual(answer, {
++    technician: 'Suriya K',
++    accountId: 'suriya',
++    now: 'free',
++    positionAt: '27 Dec 2026, 17:32',
++    visits: [
++      { key: 'FV-2', stage: 'waiting for a technician', roadKm: 9, roadMinutes: 38, measuredBy, siteNote: null },
++      { key: 'FV-3', stage: 'waiting for a technician', roadKm: 14.3, roadMinutes: 38, measuredBy, siteNote: null },
++      { key: 'FV-5', stage: 'assigned, trip not started', roadKm: 61, roadMinutes: 38, measuredBy, siteNote: null }
++    ],
++    moreVisitsThanRead: false,
++    note: null,
++    timeZone: 'Asia/Kolkata'
++  });
++  assert.deepEqual(mapRequests, [3], 'one question to the map for all of them');
++});
++
++test('several people match the name, or none: asked which, and no map', async () => {
++  const names = ['Suriya K', 'Suriya M'];
++  const several = await ask({ visits: [visit('FV-3', OPEN)], names });
++  assert.deepEqual(several.answer.choices, names);
++  assert.match(several.answer.note, /Ask which one/);
++  const none = await ask({ visits: [visit('FV-3', OPEN)], technician: 'Zoya' });
++  assert.match(none.answer.error, /Nobody you can assign in FV matches "Zoya"/);
++  assert.deepEqual([...several.mapRequests, ...none.mapRequests], []);
++});
++
++test('any other site, or an installation Forge does not name: switched off, before any Jira read or map', async () => {
++  for (const installationId of ['kb5k', null]) {
++    const { answer, mapRequests } = await ask({ visits: [visit('FV-3', OPEN)], installationId });
++    assert.deepEqual(answer, { note: 'Field Trip does not give one technician’s distance to every visit on this site yet.', timeZone: 'Asia/Kolkata' });
++    assert.deepEqual(mapRequests, []);
++  }
++});
++
++test('a space the manager may not dispatch in is refused', async () => {
++  assert.match((await ask({ space: 'XX' })).answer.error, /can't assign visits in XX/);
++});
++
++test('logged off, never signed in, or a phone that stopped reporting: no distances, and it says why', async () => {
++  for (const [why, technicians, now, note] of [
++    ['logged off', [suriya({ onDuty: false })], 'logged off', /not logged in/],
++    ['never signed in', [], 'logged off', /not logged in/],
++    ['stopped reporting', [suriya({ positionKind: 'gps', recordedAt: minutesAgo(45) })], 'free', /has not reported a recent position/],
++    ['started the day without GPS', [suriya({ latitude: null, longitude: null, recordedAt: null })], 'free', /has not reported a recent position/]
++  ]) {
++    const { answer, mapRequests } = await ask({ visits: [visit('FV-3', OPEN)], technicians });
++    assert.equal(answer.now, now, why);
++    assert.match(answer.note, note, why);
++    assert.deepEqual([answer.visits, answer.positionAt, mapRequests], [[], null, []], why);
++  }
++});
++
++test('on the way to a visit: skipped, that visit named, no map; also with another visit In Progress or one already theirs', async () => {
++  const technicians = [suriya({ positionKind: 'gps', recordedAt: minutesAgo(1) })];
++  const onTheWay = visit('FV-7', EN_ROUTE, 'suriya');
++  for (const others of [[], [visit('FV-6', IN_PROGRESS, 'suriya')], [visit('FV-5', ASSIGNED, 'suriya')]]) {
++    for (const active of [[...others, onTheWay], [onTheWay, ...others]]) {
++      const { answer, mapRequests } = await ask({ visits: [visit('FV-3', OPEN), ...active], technicians });
++      assert.equal(answer.now, 'on the way to FV-7');
++      assert.match(answer.note, /on the way to FV-7.*End trip/);
++      assert.deepEqual([answer.visits, answer.positionAt, mapRequests], [[], null, []]);
++    }
++  }
++  // Someone else on the way changes nothing for them.
++  const other = await ask({ visits: [visit('FV-3', OPEN), visit('FV-8', EN_ROUTE, 'asha')] });
++  assert.equal(other.answer.visits.length, 1);
++});
++
++test('once the trip has ended they count again: distances, and where they are by visit key', async () => {
++  const technicians = [suriya({ positionKind: 'site', positionApproximate: true })];
++  const { answer } = await ask({ visits: [visit('FV-3', OPEN), visit('FV-7', IN_PROGRESS, 'suriya')], technicians });
++  assert.equal(answer.now, 'on site at FV-7');
++  assert.equal(answer.note, null);
++  assert.deepEqual(answer.visits.map(({ key, roadKm }) => [key, roadKm]), [['FV-3', 14.3]]);
++  assert.match(answer.visits[0].measuredBy, /from the approximate pin of their last visit/);
++});
++
++test('no pin, an approximate pin, no road, a map that did not answer: each visit says so', async () => {
++  const visits = [visit('FV-1', OPEN, null, null), visit('FV-2', OPEN, null, null), visit('FV-3', OPEN), visit('FV-4', OPEN, null, '12.900000, 77.600000'), visit('FV-5', OPEN, null, '12.969800, 77.749990')];
++  const notes = {
++    'FV-2': { sitePrecision: null, pinNote: { text: 'We couldn’t confirm this address.', fix: 'Edit Site Coordinates in Jira.' } },
++    'FV-3': { sitePrecision: 'approximate', pinNote: { text: 'Approximate pin · Only one map found this address.', fix: 'Add the building.' } }
++  };
++  const legs = ({ to }) => ({ 77.62448: { distanceKm: 14.28, travelMinutes: 38.4, source: 'Geoapify' }, 77.6: { noRoad: true } })[to.longitude];
++  const { answer, mapRequests } = await ask({ visits, notes, legs });
++  const byKey = Object.fromEntries(answer.visits.map((v) => [v.key, v]));
++  assert.deepEqual([byKey['FV-1'].roadKm, byKey['FV-1'].measuredBy, byKey['FV-1'].siteNote], [null, null, 'The site has no location yet, so there are no distances.']);
++  assert.deepEqual([byKey['FV-2'].roadKm, byKey['FV-2'].siteNote], [null, 'We couldn’t confirm this address. Edit Site Coordinates in Jira.']);
++  assert.deepEqual([byKey['FV-3'].roadKm, byKey['FV-3'].siteNote], [14.3, 'Approximate pin · Only one map found this address.']);
++  assert.match(byKey['FV-3'].measuredBy, /^Geoapify/);
++  assert.deepEqual([byKey['FV-4'].roadKm, byKey['FV-4'].roadMinutes, byKey['FV-4'].measuredBy], [null, null, 'no road leads to this visit from where they are']);
++  assert.equal(byKey['FV-5'].measuredBy, 'road estimate');
++  assert.ok(byKey['FV-5'].roadKm > 0);
++  assert.deepEqual(answer.visits.map((v) => v.key).slice(0, 2).sort(), ['FV-3', 'FV-5'], 'those without a distance come last');
++  assert.deepEqual(mapRequests, [3], 'a visit without a pin is not asked about');
++});
++
++test('nothing waiting to start is said; a waiting list cut short is said too', async () => {
++  const none = await ask({ visits: [visit('FV-9', IN_PROGRESS, 'asha')] });
++  assert.deepEqual([none.answer.visits, none.answer.note, none.mapRequests], [[], 'No visit in FV is waiting to start.', []]);
++  const many = await ask({ visits: Array.from({ length: 100 }, (_, i) => visit(`FV-${i + 1}`, OPEN)), isLast: false });
++  assert.equal(many.answer.visits.length, 100);
++  assert.equal(many.answer.moreVisitsThanRead, true);
++});
++
++test('the lookup groups by where the technician is, on Ola Maps in India and Geoapify elsewhere', async () => {
++  const asked = [];
++  const { fetchRoadLegsFrom } = backendModule('route-matrix.js', {
++    createLegLookup, OLA_MAPS_SETTINGS: config.OLA_MAPS_SETTINGS,
++    fetchPairs: async (pairs, options) => { asked.push(['ola', pairs.length, options.byDestination]); return null; },
++    fetchLegs: async (pairs) => { asked.push(['geoapify', pairs.length]); return null; }
++  }, ['fetchRoadLegsFrom']);
++  await fetchRoadLegsFrom([{ from: HERE, to: { latitude: 12.9, longitude: 77.6 } }, { from: HERE, to: { latitude: 12.8, longitude: 77.6 } }]);
++  await fetchRoadLegsFrom([{ from: { latitude: 52.5, longitude: 13.4 }, to: { latitude: 52.6, longitude: 13.4 } }]);
++  assert.deepEqual(asked, [['ola', 2, undefined], ['geoapify', 1]]);
++});
++
++test('it is a read-only tool of the Dispatcher alone, and its instructions say when to use it', () => {
++  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
++  const manifest = read('manifest.yml');
++  assert.equal(manifest.match(/^\s+- get-technician-distances$/gm).length, 1);
++  assert.ok(manifest.indexOf('- get-technician-distances\n') < manifest.indexOf('key: field-trip-auditor'));
++  assert.match(manifest, /- key: get-technician-distances\n\s+name: .*\n\s+function: rovo-tech-distances-fn\n\s+actionVerb: GET/);
++  assert.match(manifest, /- key: rovo-tech-distances-fn\n\s+handler: rovo-actions\.rovoTechnicianDistances/);
++  assert.match(read('rovo/dispatcher-prompt.md'), /get-technician-distances.*Never name a place/);
++});
+diff --git a/test/unconfigured-site.test.js b/test/unconfigured-site.test.js
+index d1d4366..38712a1 100644
+--- a/test/unconfigured-site.test.js
++++ b/test/unconfigured-site.test.js
+@@ -47,6 +47,7 @@ test('every Rovo action answers "not set up", without a Jira call', async () =>
+     dispatchSpaces: s.record('dispatchSpaces'),
+     loadDecideBrief: s.record('loadDecideBrief'),
+     loadDispatchGrid: s.record('loadDispatchGrid'),
++    loadTechnicianDistances: s.record('loadTechnicianDistances'),
+     searchVisits: s.record('searchVisits'),
+     getRun: s.record('getRun'),
+     RUN_REFUSAL: 'refused',
+@@ -61,7 +62,7 @@ test('every Rovo action answers "not set up", without a Jira call', async () =>
+     ...rovoAnswers,
+     console: { log() {}, error() {} }
+   }, ['rovoNeedsAttention', 'rovoDispatchBrief', 'rovoPutPicks', 'rovoVisitCandidates', 'rovoTechnicianDay',
+-    'rovoAssignVisit', 'rovoVisitTrail', 'rovoPeriodSummary']);
++    'rovoTechnicianDistances', 'rovoAssignVisit', 'rovoVisitTrail', 'rovoPeriodSummary']);
+ 
+   const payload = { issueKey: 'FV-1', space: 'FV', runId: 'r-1', technician: 'Asha', technicianAccountId: 'a-1', from: '2026-12-01', to: '2026-12-10' };
+   for (const [name, action] of Object.entries(rovo)) {

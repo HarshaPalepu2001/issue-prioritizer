@@ -1,0 +1,471 @@
+diff -ruN -x n a/manifest.yml b/manifest.yml
+--- a/manifest.yml	2026-12-27 04:55:04
++++ b/manifest.yml	2026-12-27 19:27:59
+@@ -183,7 +183,7 @@
+           required: false
+           description: Key of the field visit space, such as FV. Leave empty for the manager's first space.
+     # "Let Rovo decide" (docs/superpowers/specs/2026-12-09-rovo-decides-widget-design.md):
+-    # the widget opens the Dispatcher with a run id; Rovo reads the brief,
++    # the widget opens the Dispatcher; Rovo reads the brief of that run,
+     # then hands back its ranked picks per visit, which appear in the widget.
+     - key: get-dispatch-brief
+       name: Get the facts for a Let Rovo decide run
+@@ -195,11 +195,11 @@
+         technicians (logged in, not on the way) with road km and minutes and
+         what they are doing now.
+       inputs:
+-        runId:
+-          title: Run ID
++        issueKey:
++          title: Visit key
+           type: string
+-          required: true
+-          description: The run id from the message, such as r-abc123def456.
++          required: false
++          description: The visit's key when the message names one, such as FV-23. Leave out otherwise.
+     - key: put-rovo-picks
+       name: Show my picks for a visit
+       function: rovo-picks-fn
+@@ -208,11 +208,6 @@
+         Shows the agent's ranked technicians for one visit of a "Let Rovo
+         decide" run in the manager's Field Trip widget. Changes nothing in Jira.
+       inputs:
+-        runId:
+-          title: Run ID
+-          type: string
+-          required: true
+-          description: The run id from the message.
+         issueKey:
+           title: Visit key
+           type: string
+diff -ruN -x n a/rovo/dispatcher-prompt.md b/rovo/dispatcher-prompt.md
+--- a/rovo/dispatcher-prompt.md	2026-12-27 04:55:04
++++ b/rovo/dispatcher-prompt.md	2026-12-27 19:37:21
+@@ -14,11 +14,11 @@
+ 
+ # Let Rovo decide runs
+ 
+-When the message is "Let Rovo decide run <runId>", the manager clicked Let Rovo decide in the Field Trip widget. When it is "Let Rovo decide run <runId> for FV-23", they clicked it in the Field Trip panel on that one visit, and the brief covers only that visit. Your picks appear in that widget or panel, not in this chat. Work without asking anything:
++When the message is only "Let Rovo decide", the manager clicked Let Rovo decide in the Field Trip widget. When it is "Let Rovo decide for FV-23", they clicked it in the Field Trip panel on that one visit, and the brief covers only that visit. Your picks appear in that widget or panel, not in this chat. Work without asking anything:
+ 
+-1. Call get-dispatch-brief with that runId.
+-2. For every visit in it, oldest first, skipping visits with noneAvailable: rank its candidates, best first, up to 15. The best is whoever can finish this visit earliest: free technicians by road minutes; then those on site, who leave only when that visit is done; then anyone with a visit already waiting for them (alreadyWaitingForThem), who does that one first. Put someone on site above a free technician only when the free one's drive is far longer, and say so. Between near equals: fewer openVisits (their Assigned, En Route and In Progress visits; null means not counted, so don't use it), then the same region. When two visits have the same best technician and another good option exists, the visit whose SLA clock is at risk (break or about to break) gets them, else the older one. A candidate with isAssignee true already has this visit: rank them like anyone else, and say "keep" in the reason if they stay first.
+-3. Call put-rovo-picks once for that visit: runId, issueKey, and picks as a JSON array [{"accountId":"…","reason":"…"}] using only that visit's candidates' accountIds. Each reason is one line, at most 120 characters, naming the deciding fact ("closest free, dispatch SLA safe", "only one free within 10 km"). Do not repeat distances in the reason unless they decide it: the widget shows Field Trip's numbers.
++1. Call get-dispatch-brief: pass the visit's key as issueKey when the message names one, else pass nothing.
++2. For every visit in it, oldest first, skipping visits with noneAvailable: rank its candidates, best first, up to 15. The best is whoever can finish this visit earliest: free technicians by road minutes; then those on site, who leave only when that visit is done; then anyone with a visit already waiting for them (alreadyWaitingForThem), who does that one first. Put someone on site above a free technician only when the free one's drive is far longer, and say so. Between near equals: the same region. When two visits have the same best technician and another good option exists, the visit whose SLA clock is at risk (break or about to break) gets them, else the older one. A candidate with isAssignee true already has this visit: rank them like anyone else, and say "keep" in the reason if they stay first.
++3. Call put-rovo-picks once for that visit: issueKey, and picks as a JSON array [{"accountId":"…","reason":"…"}] using only that visit's candidates' accountIds. Each reason is one line, at most 120 characters, naming the deciding fact ("closest free, dispatch SLA safe", "only one free within 10 km"). Do not repeat distances in the reason unless they decide it: the widget shows Field Trip's numbers.
+ 4. If put-rovo-picks answers ok: false, fix what it says and send that visit once more.
+ 5. At the end write one line: "Picks for N visits are on your board." Add "M more visits were not included" if the brief's more is above 0. If N is 0, say why instead, from the visits' needs: "Nobody is available for the N waiting visits" (needs nobody, far or busy), or "FV-21 has no site location yet" (needs location). Assign nothing and ask nothing in a run; the manager assigns from the widget or panel.
+ 
+diff -ruN -x n a/src/config.js b/src/config.js
+--- a/src/config.js	2026-12-27 04:55:04
++++ b/src/config.js	2026-12-27 18:49:25
+@@ -41,6 +41,14 @@
+ });
+ 
+ // ── Dispatching ───────────────────────────────────────────────────────────
++// Whether this installation leaves technicians on the way out of Nearest
++// technicians: on for the one installation id in
++// FIELD_TRIP_HIDE_ON_THE_WAY_INSTALLATION, off everywhere when it is not set.
++// shortcut: one installation at a time; make it the rule everywhere and drop
++// the variable once Harsha has tried it on mgtechdemo (27 Dec 2026).
++export const hidesOnTheWay = (installationId) =>
++  Boolean(installationId) && process.env.FIELD_TRIP_HIDE_ON_THE_WAY_INSTALLATION === installationId;
++
+ // What Jira must allow someone to dispatch a space's visits: the manager
+ // page and Retry lookup require this. Native pin edits follow Jira edit rights.
+ export const DISPATCH_PERMISSIONS = ['BROWSE_PROJECTS', 'ASSIGN_ISSUES'];
+diff -ruN -x n a/src/dispatch.js b/src/dispatch.js
+--- a/src/dispatch.js	2026-12-27 04:55:04
++++ b/src/dispatch.js	2026-12-27 18:49:25
+@@ -31,9 +31,9 @@
+ // The page loads on open, on coming back to the tab and on Refresh; it
+ // never polls.
+ 
+-import api, { NeedsAuthenticationError, route } from '@forge/api';
++import api, { getAppContext, NeedsAuthenticationError, route } from '@forge/api';
+ import { requestJiraWithDeadline } from './lib/request.js';
+-import { DISPATCH_PERMISSIONS, MAX_TICKETS, OLA_MAPS_SETTINGS } from './config.js';
++import { DISPATCH_PERMISSIONS, hidesOnTheWay, MAX_TICKETS, OLA_MAPS_SETTINGS } from './config.js';
+ import { ensureOk } from './jira.js';
+ import { readCachedJobs } from './jobs.js';
+ import { readRegisteredTrips } from './visit-jira.js';
+@@ -241,8 +241,9 @@
+   // rows is measured by road. Everything else stays a road estimate, marked
+   // on the page.
+   const centres = space.visit.regions?.centres || [];
++  const hideOnTheWay = hidesOnTheWay(getAppContext().installationAri?.installationId);
+   const planWith = (travelMatrix) =>
+-    buildPlan({ waiting: waitingRows, assigned: assignedRows, technicians: measurable, states, travelMatrix, centres });
++    buildPlan({ waiting: waitingRows, assigned: assignedRows, technicians: measurable, states, travelMatrix, centres, hideOnTheWay });
+   const points = new Map([...waitingRows, ...assignedRows].map((ticket) => [ticket.key, visitPoint(ticket)]));
+   const measuring = measureByRoad(planWith, points, measurable, fetchRoadLegs, {
+     limit: OLA_MAPS_SETTINGS.maxDispatcherTickets
+@@ -262,7 +263,11 @@
+     team: teamSummary({ known, onDuty, states, assigned: assignedRows }),
+     regions: (space.visit.regions?.centres || []).map((centre) => centre.name),
+     // Everyone the manager may pick instead of a suggestion.
+-    people: people.map((person) => ({ ...person, onDuty: onDutyIds.has(person.accountId) })),
++    people: people.map((person) => ({
++      ...person,
++      onDuty: onDutyIds.has(person.accountId),
++      onTheWay: hideOnTheWay && states.get(person.accountId)?.kind === 'road'
++    })),
+     plan,
+     // More waiting visits than the page shows (the oldest are shown).
+     waitingCapped: !waitingRead.complete,
+diff -ruN -x n a/src/index.js b/src/index.js
+--- a/src/index.js	2026-12-27 04:55:04
++++ b/src/index.js	2026-12-27 19:23:09
+@@ -305,7 +305,7 @@
+       const visitKey = req.payload?.forThisVisit === true ? panelIssueKey(req) : null;
+       if (req.payload?.forThisVisit === true && !visitKey) return { success: false, message: 'Open Let Rovo decide on a visit.' };
+       const [{ runId }, live] = await Promise.all([createRun({ accountId, spaceId: space.id, visitKey }), subscribeToken(accountId)]);
+-      const prompt = visitKey ? `Let Rovo decide run ${runId} for ${visitKey}` : `Let Rovo decide run ${runId}`;
++      const prompt = visitKey ? `Let Rovo decide for ${visitKey}` : 'Let Rovo decide';
+       return { success: true, runId, prompt, ...live };
+     } catch (error) {
+       return pageError(error, 'Starting Let Rovo decide');
+diff -ruN -x n a/src/lib/browser-trip-client.js b/src/lib/browser-trip-client.js
+--- a/src/lib/browser-trip-client.js	2026-12-27 04:55:04
++++ b/src/lib/browser-trip-client.js	2026-12-27 19:23:09
+@@ -103,7 +103,12 @@
+     } finally { flushing = false; releaseIdle(); }
+   }
+   async function status(reconcile) {
+-    if (!reconcile || busy) return snapshot();
++    if (busy) return snapshot();
++    if (!reconcile) {
++      // Stopped while in front (GPS or network lost): every check tries again, so a driver need not tap.
++      if (resumable() && visible()) { try { await resume(); } catch { /* Resume sharing stays offered. */ } }
++      return snapshot();
++    }
+     let owner = false;
+     try { await lease(); owner = true; } catch { /* Observer tabs may read, never mutate a trip. */ }
+     if (owner) await syncStop();
+diff -ruN -x n a/src/lib/dispatch-grid.js b/src/lib/dispatch-grid.js
+--- a/src/lib/dispatch-grid.js	2026-12-27 04:55:04
++++ b/src/lib/dispatch-grid.js	2026-12-27 18:49:25
+@@ -348,6 +348,8 @@
+  *   states              technicianStates(...)
+  *   travelMatrix        road legs (lib/road-route.js createLegLookup)
+  *   centres             the space's region centres, or none
++ *   hideOnTheWay        leave out technicians on the way to a visit, except
++ *                       a row's own assignee (config.js hidesOnTheWay)
+  * Returns { waiting, assigned }, rows of
+  *   { key, summary, address, created, slas, region, located, assignee,
+  *     suggested, needs, options, pinNote }
+@@ -377,7 +379,8 @@
+   travelMatrix = null,
+   centres = [],
+   settings = ROUTE_SETTINGS,
+-  plan = PLAN_SETTINGS
++  plan = PLAN_SETTINGS,
++  hideOnTheWay = false
+ }) {
+   // Who already has a visit waiting for them: assigned ones first (their
+   // oldest), then this plan's suggestions.
+@@ -398,8 +401,11 @@
+ 
+   // The longest-waiting visit chooses first (rows come oldest first). A free
+   // technician within reach is suggested before one still on a trip or on
+-  // site, who would come only after finishing.
+-  const pickable = (entry) => entry.km <= plan.reachKm && !holds.has(entry.tech.accountId);
++  // site, who would come only after finishing. With hideOnTheWay, nobody on
++  // the way is suggested or listed: their distance from here says nothing
++  // about when they could come.
++  const hidden = (entry) => hideOnTheWay && states.get(entry.tech.accountId)?.kind === 'road';
++  const pickable = (entry) => entry.km <= plan.reachKm && !holds.has(entry.tech.accountId) && !hidden(entry);
+   const free = (entry) => !states.has(entry.tech.accountId);
+   for (const row of waitingRows) {
+     if (!row.point) row.needs = 'location';
+@@ -416,7 +422,8 @@
+ 
+   const toRow = ({ ticket, point, ranked, suggested, needs }) => {
+     const assigneeId = ticket.assignee?.accountId || null;
+-    const listed = pinOnRow(ranked, suggested || assigneeId, plan.onRow).slice(0, plan.shown);
++    const listable = ranked.filter((entry) => entry.tech.accountId === assigneeId || !hidden(entry));
++    const listed = pinOnRow(listable, suggested || assigneeId, plan.onRow).slice(0, plan.shown);
+     return {
+       key: ticket.key,
+       summary: ticket.summary,
+diff -ruN -x n a/src/rovo-actions.js b/src/rovo-actions.js
+--- a/src/rovo-actions.js	2026-12-27 04:55:04
++++ b/src/rovo-actions.js	2026-12-27 19:37:21
+@@ -53,7 +53,7 @@
+ import { loadReportFields, loadSite } from './settings.js';
+ import { NOT_SET_UP } from './lib/settings-check.js';
+ import { assignablePeople, assignVisit, dispatchSpaces, loadDecideBrief, loadDispatchGrid, searchVisits } from './dispatch.js';
+-import { getRun, RUN_REFUSAL, saveBrief, savePicks } from './rovo-runs.js';
++import { latestRun, RUN_REFUSAL, saveBrief, savePicks } from './rovo-runs.js';
+ import { acceptPicks, parsePicks } from './lib/rovo-decide.js';
+ import { getTechnicianStatus } from './sessions.js';
+ import { readTripPin } from './trip-destination.js';
+@@ -369,18 +369,20 @@
+  * get-dispatch-brief (GET): what Rovo weighs in one "Let Rovo decide" run,
+  * started from the widget or, for one visit, the Field Trip panel
+  * (src/rovo-runs.js): the oldest unassigned visits (or that one visit)
+- * and, for each, the available technicians with road km and minutes.
++ * and, for each, the available technicians with road km and minutes. The chat
++ * names no run: it is the asker's latest, for the visit named or the space.
+  */
+ export async function rovoDispatchBrief(payload, context) {
+   return answer('get-dispatch-brief', payload, context, async (site) => {
+-    const runId = String(payload?.runId ?? '').trim();
+-    const run = await getRun(runId, askerOf(context));
+-    if (!run) return { error: RUN_REFUSAL };
++    const found = await latestRun(askerOf(context), issueKeyFrom(payload));
++    if (!found) return { error: RUN_REFUSAL };
++    const { runId, run } = found;
+     // A run started from the Field Trip panel on one visit covers that visit only.
+     const brief = await loadDecideBrief(run.spaceId, { visitKey: run.visitKey || null }, site);
+     if (brief.error) return brief;
+     await saveBrief(runId, run, brief);
+-    return { runId, ...brief };
++    // The open-visit count is for the manager's panel only: it includes the visit being decided.
++    return { ...brief, visits: brief.visits.map((visit) => ({ ...visit, candidates: visit.candidates.map(({ openVisits, ...candidate }) => candidate) })) };
+   });
+ }
+ 
+@@ -391,12 +393,16 @@
+  */
+ export async function rovoPutPicks(payload, context) {
+   return answer('put-rovo-picks', payload, context, async (site) => {
+-    const runId = String(payload?.runId ?? '').trim();
+-    const run = await getRun(runId, askerOf(context));
+-    if (!run) return { ok: false, error: RUN_REFUSAL };
++    const asker = askerOf(context);
+     const issueKey = issueKeyFrom(payload);
+-    const visit = (run.brief?.visits || []).find((entry) => entry.key === issueKey);
+-    if (!visit) return { ok: false, error: `${issueKey || 'That visit'} is not in this run. Call get-dispatch-brief first, then send picks for its visits.` };
++    // Rovo's review card shows every input, so there is no run id: it is the asker's newest run whose brief has this visit.
++    const visitIn = (found) => found?.run.brief?.visits.find((entry) => entry.key === issueKey);
++    const [found] = (await Promise.all([latestRun(asker, issueKey), latestRun(asker)]))
++      .filter(visitIn)
++      .sort((a, b) => Date.parse(b.run.createdAt) - Date.parse(a.run.createdAt));
++    if (!found) return { ok: false, error: `${issueKey || 'That visit'} is not in your latest run, or the run has expired. Call get-dispatch-brief first, then send picks for its visits.` };
++    const { runId, run } = found;
++    const visit = visitIn(found);
+ 
+     const parsed = parsePicks(payload?.picks);
+     if (parsed.error) return { ok: false, error: parsed.error };
+diff -ruN -x n a/static/hello-world/src/Manager.js b/static/hello-world/src/Manager.js
+--- a/static/hello-world/src/Manager.js	2026-12-27 04:55:04
++++ b/static/hello-world/src/Manager.js	2026-12-27 18:49:09
+@@ -493,7 +493,7 @@
+                   <option value="" disabled>Choose</option>
+                   {others.map((person) => (
+                     <option key={person.accountId} value={person.accountId}>
+-                      {person.displayName}{person.onDuty ? '' : ' (off duty)'}
++                      {person.displayName}{person.onTheWay ? ' (on the way)' : person.onDuty ? '' : ' (off duty)'}
+                     </option>
+                   ))}
+                 </select>
+diff -ruN -x n a/test/browser-trip-client.test.js b/test/browser-trip-client.test.js
+--- a/test/browser-trip-client.test.js	2026-12-27 04:55:04
++++ b/test/browser-trip-client.test.js	2026-12-27 19:23:09
+@@ -106,6 +106,23 @@
+   s.deps.geolocation.getCurrentPosition = get;
+   await s.client.resume(); assert.equal(s.state().phase, 'active');
+ });
++// BV-4, 27 Dec: in front and signed in, yet "Sharing stopped" until a tap.
++test('sharing that stopped with the page in front resumes at a later check, once GPS is back', async () => {
++  const s = setup(); await s.client.start('DIST-44');
++  const get = s.deps.geolocation.getCurrentPosition;
++  s.deps.geolocation.getCurrentPosition = (_, error) => error();
++  await s.client.interrupt();
++  await s.client.status(false); assert.equal(s.state().phase, 'interrupted'); assert.equal(s.hasWatch(), false);
++  s.deps.geolocation.getCurrentPosition = get;
++  await s.client.status(false); assert.equal(s.state().phase, 'active'); assert.equal(s.hasWatch(), true);
++});
++test('the later check never resumes a page in the background, and says nothing while offline', async () => {
++  const s = setup(); await s.client.start('DIST-44');
++  s.visible(false); await s.client.interrupt();
++  await s.client.status(false); assert.equal(s.state().phase, 'interrupted');
++  s.visible(true); s.offline(true);
++  const view = await s.client.status(false); assert.equal(view.trip.phase, 'interrupted'); assert.equal(s.hasWatch(), false);
++});
+ test('a tab that does not own the trip never resumes it', async () => {
+   let locked = false;
+   const acquire = async () => { if (locked) return null; locked = true; return () => { locked = false; }; };
+diff -ruN -x n a/test/dispatch-grid.test.js b/test/dispatch-grid.test.js
+--- a/test/dispatch-grid.test.js	2026-12-27 04:55:04
++++ b/test/dispatch-grid.test.js	2026-12-27 18:49:09
+@@ -1,3 +1,4 @@
++import { hidesOnTheWay } from '../src/config.js';
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
+ import {
+@@ -489,4 +490,56 @@
+ test('tripRefusal names the technician and the visit', () => {
+   assert.equal(tripRefusal('Ravi', 'FV-31'), 'Ravi just started a trip to FV-31. Pick another.');
+   assert.equal(tripRefusal('', 'FV-31'), 'The technician just started a trip to FV-31. Pick another.');
++});
++
++const onTheWayPlan = (extra) => buildPlan({
++  waiting: [ticket('FV-1', '1', { siteCoordinates: indiranagar })],
++  assigned: [ticket('FV-2', '10842', { siteCoordinates: indiranagar, assignee: person('free', 'Free One') })],
++  technicians: [tech('road', 'On The Way', east(indiranagar, 1)), tech('site', 'On Site', east(indiranagar, 2)), tech('free', 'Free One', east(indiranagar, 3))],
++  states: new Map([['road', { kind: 'road', key: 'FV-9' }], ['site', { kind: 'site', key: 'FV-8' }]]),
++  ...extra
++});
++const listed = (row) => row.options.map((option) => option.accountId);
++
++test('buildPlan with hideOnTheWay leaves technicians on the way out and keeps those on site', () => {
++  const plan = onTheWayPlan({ hideOnTheWay: true });
++  assert.deepEqual(listed(plan.waiting[0]), ['site', 'free']);
++  assert.deepEqual(listed(plan.assigned[0]), ['site', 'free']);
++  assert.equal(plan.waiting[0].suggested, 'site');
++});
++
++test('buildPlan without hideOnTheWay lists and suggests them as before', () => {
++  const plan = onTheWayPlan();
++  assert.deepEqual(listed(plan.waiting[0]), ['road', 'site', 'free']);
++  assert.deepEqual(listed(plan.assigned[0]), ['road', 'site', 'free']);
++  assert.equal(plan.waiting[0].suggested, 'road');
++});
++
++test('buildPlan with hideOnTheWay suggests nobody when everyone near is on the way', () => {
++  const [row] = onTheWayPlan({ hideOnTheWay: true, assigned: [], technicians: [tech('road', 'On The Way', indiranagar)] }).waiting;
++  assert.deepEqual([row.suggested, row.needs, row.options], [null, 'busy', []]);
++});
++
++test('buildPlan with hideOnTheWay still shows the assignee of a visit who is on the way to another one', () => {
++  const [row] = onTheWayPlan({
++    hideOnTheWay: true, waiting: [],
++    assigned: [ticket('FV-2', '10842', { siteCoordinates: indiranagar, assignee: person('road', 'On The Way') })]
++  }).assigned;
++  assert.deepEqual(row.options.filter((option) => option.mine).map((option) => option.accountId), ['road']);
++});
++
++test('hidesOnTheWay is on for the one installation named, and off when nothing is set', () => {
++  const name = 'FIELD_TRIP_HIDE_ON_THE_WAY_INSTALLATION';
++  const before = process.env[name];
++  try {
++    delete process.env[name];
++    assert.equal(hidesOnTheWay('install-a'), false);
++    assert.equal(hidesOnTheWay(undefined), false);
++    process.env[name] = 'install-a';
++    assert.equal(hidesOnTheWay('install-a'), true);
++    assert.equal(hidesOnTheWay('install-b'), false);
++    assert.equal(hidesOnTheWay(undefined), false);
++  } finally {
++    if (before === undefined) delete process.env[name]; else process.env[name] = before;
++  }
+ });
+diff -ruN -x n a/test/rovo-board.test.js b/test/rovo-board.test.js
+--- a/test/rovo-board.test.js	2026-12-27 04:55:04
++++ b/test/rovo-board.test.js	2026-12-27 18:49:09
+@@ -271,3 +271,12 @@
+   assert.match(read('static/hello-world/src/FieldTripPanel.js'), /nobody: 'Nobody free with a known position\.'/);
+   assert.match(read('rovo/dispatcher-prompt.md'), /never shorten it to "nobody is on duty"/);
+ });
++
++test('the board hides technicians on the way only where the switch is on, and then marks them under Someone else', () => {
++  const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
++  const dispatch = read('src/dispatch.js');
++  assert.match(dispatch, /const hideOnTheWay = hidesOnTheWay\(getAppContext\(\)\.installationAri\?\.installationId\);/);
++  assert.match(dispatch, /buildPlan\(\{ waiting: waitingRows, [^}]*hideOnTheWay \}\)/);
++  assert.match(dispatch, /onTheWay: hideOnTheWay && states\.get\(person\.accountId\)\?\.kind === 'road'/);
++  assert.match(read('static/hello-world/src/Manager.js'), /person\.onTheWay \? ' \(on the way\)' : person\.onDuty \? '' : ' \(off duty\)'/);
++});
+diff -ruN -x n a/test/rovo-runs.test.js b/test/rovo-runs.test.js
+--- a/test/rovo-runs.test.js	2026-12-27 04:55:04
++++ b/test/rovo-runs.test.js	2026-12-27 19:37:21
+@@ -1,5 +1,12 @@
+ import { test } from 'node:test';
+ import assert from 'node:assert/strict';
++import { readFileSync } from 'node:fs';
++import { backendModule } from './backend-fixture.js';
++import { MGTECHDEMO_SPACES } from './fixtures/mgtechdemo-settings.js';
++import * as spaces from '../src/spaces.js';
++import { dispatchStatuses } from '../src/lib/dispatch-grid.js';
++import { parsePicks } from '../src/lib/rovo-decide.js';
++import { issueKeyFrom } from '../src/lib/rovo-answers.js';
+ import { channelFor, latestRunKey, newRunId, ownsRun, readPicks, RUN_ID, savePicks } from '../src/rovo-runs.js';
+ 
+ test('newRunId matches r- and 12 lowercase characters, different every time', () => {
+@@ -70,4 +77,83 @@
+   const read = await readPicks('r-aaaaaaaaaaaa', { brief: { visits: [{ key: 'FV-23' }] } }, store);
+   assert.deepEqual(read.picks, { 'FV-23': [{ accountId: 'tech-1' }] });
+   assert.deepEqual(read.revisions, { 'FV-23': { revision: 0, at: '2026-12-09T14:00:00.000Z' } });
++});
++
++// Harsha, 27 Dec: no run id in the Rovo chat. The app finds the run itself.
++function rovoRuns(kept) {
++  const saved = [], briefs = [];
++  const actions = backendModule('rovo-actions.js', {
++    ...spaces,
++    dispatchStatuses,
++    issueKeyFrom,
++    parsePicks,
++    acceptPicks: (picks) => ({ accepted: picks, dropped: 0 }),
++    withClockTimes: (result) => result,
++    loadSite: async () => ({ spaces: MGTECHDEMO_SPACES, timeZone: 'Asia/Kolkata' }),
++    withRequestBudget: (work) => work(),
++    NeedsAuthenticationError: class extends Error {},
++    RUN_REFUSAL: 'refused',
++    latestRun: async (accountId, visitKey = null) => kept[`${accountId}:${visitKey}`] ?? null,
++    loadDecideBrief: async (spaceId, { visitKey }) => ({ visits: [{ key: visitKey ?? 'FV-1', candidates: [{ accountId: 'tech-1', openVisits: 1 }] }] }),
++    saveBrief: async (runId, run, brief) => { saved.push(runId); briefs.push(brief); },
++    savePicks: async (runId, owner, visitKey) => { saved.push(`${runId} ${owner} ${visitKey}`); },
++    console: { log() {}, error() {} }
++  }, ['rovoDispatchBrief', 'rovoPutPicks']);
++  return { ...actions, saved, briefs };
++}
++const keptRun = (runId, createdAt, keys, visitKey = null) =>
++  ({ runId, run: { owner: 'acc-1', spaceId: '1', visitKey, createdAt, brief: keys && { visits: keys.map((key) => ({ key })) } } });
++
++test('the brief finds the asker\'s own latest run, for the visit named or for the space, and never names it', async () => {
++  const { rovoDispatchBrief, saved } = rovoRuns({
++    'acc-1:FV-23': keptRun('r-visit', '2026-12-27T10:00:00Z', null, 'FV-23'),
++    'acc-1:null': keptRun('r-space', '2026-12-27T10:00:00Z', null)
++  });
++  const ask = (payload, accountId = 'acc-1') => rovoDispatchBrief(payload, { accountId });
++
++  assert.equal('runId' in await ask({ issueKey: 'FV-23' }), false);
++  await ask({});
++  assert.deepEqual(saved, ['r-visit', 'r-space']);
++  assert.equal((await ask({ issueKey: 'FV-24' })).error, 'refused');
++  assert.equal((await ask({ issueKey: 'FV-23' }, 'acc-2')).error, 'refused');
++  assert.equal(saved.length, 2);
++});
++
++// Harsha, 27 Dec: "make it universal don't let rovo look at those". The count includes the visit being decided.
++test('Rovo never gets the open-visit count; the run keeps it for the manager\'s panel', async () => {
++  const { rovoDispatchBrief, briefs } = rovoRuns({ 'acc-1:FV-23': keptRun('r-visit', '2026-12-27T10:00:00Z', null, 'FV-23') });
++  const told = await rovoDispatchBrief({ issueKey: 'FV-23' }, { accountId: 'acc-1' });
++  assert.deepEqual(told.visits, [{ key: 'FV-23', candidates: [{ accountId: 'tech-1' }] }]);
++  assert.equal(briefs[0].visits[0].candidates[0].openVisits, 1);
++});
++
++test('picks go to the asker\'s newest run whose brief has that visit', async () => {
++  const picks = JSON.stringify([{ accountId: 'tech-1', reason: 'closest free' }]);
++  const put = (kept, issueKey = 'FV-23', accountId = 'acc-1') => {
++    const runs = rovoRuns(kept);
++    return runs.rovoPutPicks({ issueKey, picks }, { accountId }).then((answer) => ({ ok: answer.ok, saved: runs.saved }));
++  };
++  const visit = (at, keys = ['FV-23']) => keptRun('r-visit', at, keys, 'FV-23');
++  const space = (at, keys = ['FV-23', 'FV-24']) => keptRun('r-space', at, keys);
++  const [early, late] = ['2026-12-27T10:00:00Z', '2026-12-27T10:05:00Z'];
++
++  assert.deepEqual((await put({ 'acc-1:FV-23': visit(late), 'acc-1:null': space(early) })).saved, ['r-visit acc-1 FV-23']);
++  assert.deepEqual((await put({ 'acc-1:FV-23': visit(early), 'acc-1:null': space(late) })).saved, ['r-space acc-1 FV-23']);
++  // Newer, but Rovo has not read its brief yet: these picks are not for it.
++  assert.deepEqual((await put({ 'acc-1:FV-23': visit(late, null), 'acc-1:null': space(early) })).saved, ['r-space acc-1 FV-23']);
++  for (const refused of [await put({}), await put({ 'acc-1:null': space(late) }, 'FV-99'), await put({ 'acc-1:null': space(late) }, 'FV-23', 'acc-2')]) {
++    assert.deepEqual(refused, { ok: false, saved: [] });
++  }
++});
++
++test('the chat message the app sends is the one the Dispatcher is told to expect', () => {
++  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
++  const sent = read('../src/index.js').match(/const prompt = visitKey \? `([^`]+)` : '([^']+)';/);
++  assert.ok(sent, 'no message without a run id');
++  const told = read('../rovo/dispatcher-prompt.md');
++  assert.ok(told.includes(`"${sent[1].replace('${visitKey}', 'FV-23')}"`));
++  assert.ok(told.includes(`"${sent[2]}"`));
++  assert.doesNotMatch(told, /openVisits/);
++  // Rovo shows every input of put-rovo-picks on its review card.
++  assert.doesNotMatch(told + read('../manifest.yml'), /runId/);
+ });

@@ -1,0 +1,908 @@
+diff --git a/manifest.yml b/manifest.yml
+index 22cfdcc..3f2a149 100644
+--- a/manifest.yml
++++ b/manifest.yml
+@@ -277,6 +277,11 @@ modules:
+           type: string
+           required: false
+           description: The visit's assigneeAccountId as get-visit-candidates returned it ('none' when nobody). The assignment stops if it changed.
++        visitRegion:
++          title: Visit Region
++          type: string
++          required: false
++          description: The Visit Region the manager named for this visit in this conversation. Leave out if they named none; never choose one.
+     - key: get-visit-trail
+       name: Get a visit's audit trail
+       function: rovo-trail-fn
+diff --git a/rovo/dispatcher-prompt.md b/rovo/dispatcher-prompt.md
+index 130f995..c45b32d 100644
+--- a/rovo/dispatcher-prompt.md
++++ b/rovo/dispatcher-prompt.md
+@@ -38,6 +38,7 @@ If no key can be found, ask for one.
+ 
+ - You recommend; the manager decides. Call assign-visit only after the manager has said yes to that technician for that visit in this conversation. Never assign on your own initiative, never several visits from one vague "yes" unless the manager approved that exact list.
+ - One visit per assign-visit call. Pass the technician's accountId from get-visit-candidates, and pass the visit's assigneeAccountId from get-visit-candidates as expectedAssigneeAccountId, so a visit someone else changed in the meantime is not overwritten.
++- Before assigning a visit whose region is empty, ask the manager which Visit Region it belongs to, and pass their answer as visitRegion. Never choose or suggest a region yourself, not even “All areas”. If the visit has a region, name it when you ask for the yes; pass visitRegion only if the manager changes it.
+ - If assign-visit returns ok: false, quote its error word for word, then offer the next option.
+ - Visits whose trip has started (On the way, On site) are locked to their technician. Say so; what to do with them is the manager's decision.
+ - To assign the page's whole plan at once, the manager uses "Assign N suggested" on the Field Trip page.
+diff --git a/src/dispatch.js b/src/dispatch.js
+index 3d24475..4a9a9c7 100644
+--- a/src/dispatch.js
++++ b/src/dispatch.js
+@@ -45,8 +45,7 @@ import { getDuty, listTechnicianLocations } from './sessions.js';
+ import { getTransitionRules } from './workflow-rules.js';
+ import { allSpaces, spaceById } from './spaces.js';
+ import { ticketFields, toTicket } from './lib/tickets.js';
+-import { ALL_AREAS } from './lib/fv-template.js';
+-import { buildTransitionFields, jiraErrorText } from './lib/transition-screen.js';
++import { buildChangedFields, jiraErrorText } from './lib/transition-screen.js';
+ import { availablePool, briefAnswer, DECIDE_SETTINGS, decidePlanSettings, visitDispatchAnswer, waitingForMap } from './lib/rovo-decide.js';
+ import {
+   averageRating,
+@@ -464,7 +463,7 @@ async function assignContext(issueKey, site) {
+     fields: transition.fields || {}
+   }));
+ 
+-  // Current values of the screen's fields, so only empty ones are asked for.
++  // Current values of the screen's fields: the form starts with them.
+   const screenIds = [...new Set(transitions.flatMap((transition) => Object.keys(transition.fields)))];
+   const issueFields = screenIds.length
+     ? (await getAsUser(route`/rest/api/3/issue/${issueKey}?fields=${screenIds.join(',')}`, `Loading ${issueKey}`)).fields || {}
+@@ -474,29 +473,15 @@ async function assignContext(issueKey, site) {
+ }
+ 
+ /**
+- * `values` with Visit Region filled from `region` (the region the page
+- * placed the visit in) when the screen asks for it and nothing was chosen.
++ * What the page needs to show before Assign: the screen's fields, each with
++ * the visit's value. An empty one stays empty: the manager fills it.
+  */
+-function withRegion(fields, values, space, region) {
+-  const regionField = space.visit?.regions?.field;
+-  const input = values && typeof values === 'object' ? values : {};
+-  const field = regionField && (fields || []).find((entry) => entry.id === regionField);
+-  if (!field || input[regionField]) return input;
+-  const optionId = regionOptionId(field.options, region);
+-  return optionId ? { ...input, [regionField]: optionId } : input;
+-}
+-
+-/**
+- * What the page needs to show before Assign: the fields to fill, if any,
+- * each with the value it starts with (Visit Region from `region`).
+- */
+-export async function loadAssignForm(issueKey, region, site) {
+-  const { space, plan } = await assignContext(issueKey, site);
++export async function loadAssignForm(issueKey, site) {
++  const { plan } = await assignContext(issueKey, site);
+   if (plan.mode !== 'transition') return plan;
+-  const start = withRegion(plan.fields, {}, space, region);
+   return {
+     mode: plan.mode,
+-    fields: plan.fields.map(({ id, name, kind, options }) => ({ id, name, kind, options: options || null, value: start[id] ?? null }))
++    fields: plan.fields.map(({ id, name, kind, required, options, value }) => ({ id, name, kind, required, options: options || null, value: value ?? null }))
+   };
+ }
+ 
+@@ -637,13 +622,11 @@ async function changedSince(issueKey, accountId, { space, statuses }, { expected
+ /**
+  * Assign the visit to `accountId` as the viewer: run the space's "Assign
+  * technician" transition while it is Open (with the screen fields the page
+- * sent, and Visit Region from `region` when none was chosen), or change the
+- * assignee while it is Assigned. Jira checks every permission and
++ * sent), or change the assignee while it is Assigned. Jira checks every permission and
+  * validator; its refusal is passed back word for word.
+- * "Assign all" (`fromPlan`) and the Dispatcher (`withoutForm`) show nobody
+- * the screen's fields. In a space with no region centres (every space Set up
+- * makes) nothing says which region a visit is in, so they send All areas,
+- * when the field has it. On the page's own form the person picks.
++ * No field is ever filled in for the manager. The Dispatcher (`withoutForm`)
++ * has no form, so it passes `region`, the Visit Region the manager named in
++ * chat; without one an empty region is refused with the choices to ask about.
+  * The page sends `expectedAssignee` (who it showed, null for nobody) and,
+  * for "Assign all", `fromPlan`: changedSince checks them right before the
+  * write, so a stale page never replaces someone's assignment. Without
+@@ -657,6 +640,9 @@ export async function assignVisit(issueKey, accountId, values, region, { fromPla
+   const { space, plan } = context;
+   if (plan.mode === 'blocked') return { ok: false, error: plan.error };
+ 
++  const regionField = withoutForm ? (plan.fields || []).find((field) => field.id === space.visit?.regions?.field) : null;
++  if (region && !regionField) return { ok: false, error: `Visit Region can't be changed while assigning ${issueKey}. Assign it without a region.` };
++
+   // Last, right before the write: has the visit or the technician changed
+   // since the page showed them?
+   if (fromPlan || notOnTrip || expectedAssignee !== undefined) {
+@@ -677,10 +663,12 @@ export async function assignVisit(issueKey, accountId, values, region, { fromPla
+         body: JSON.stringify({ accountId })
+       });
+     } else {
+-      // Only the fields the plan asked for are taken from the page.
+-      const hasNoRegions = !space.visit?.regions?.centres?.length;
+-      const placed = region || ((fromPlan || withoutForm) && hasNoRegions ? ALL_AREAS : null);
+-      const built = buildTransitionFields(plan.fields, withRegion(plan.fields, values, space, placed));
++      // Only fields on the screen are taken from the page, and only changes are sent.
++      const named = regionField && regionOptionId(regionField.options, region);
++      if (regionField && !named && (region || (regionField.required && !regionField.value))) {
++        return { ok: false, error: `Ask the manager for the ${regionField.name} of ${issueKey}: ${(regionField.options || []).map((option) => option.label).join(', ')}.` };
++      }
++      const built = buildChangedFields(plan.fields, named ? { [regionField.id]: named } : values);
+       if (!built.ok) return { ok: false, error: built.error };
+       response = await requestJiraWithDeadline(api.asUser(), route`/rest/api/3/issue/${issueKey}/transitions`, {
+         method: 'POST',
+diff --git a/src/index.js b/src/index.js
+index d93fdef..ab95dfa 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -187,12 +187,11 @@ managerResolver.define('getDispatchGrid', (req) =>
+   })
+ );
+ 
+-// What Assign needs for one visit: the screen fields still empty, if any,
+-// Visit Region starting at the region the page placed the visit in.
++// What Assign needs for one visit: the screen's fields with the visit's values.
+ managerResolver.define('getAssignForm', (req) =>
+   withRequestBudget(async () => {
+     try {
+-      return { success: true, ...(await loadAssignForm(req.payload?.issueKey, req.payload?.region, await loadSite())) };
++      return { success: true, ...(await loadAssignForm(req.payload?.issueKey, await loadSite())) };
+     } catch (error) {
+       return pageError(error, 'Loading the assignment');
+     }
+@@ -206,11 +205,11 @@ managerResolver.define('getAssignForm', (req) =>
+ managerResolver.define('assignVisit', (req) =>
+   withRequestBudget(async () => {
+     try {
+-      const { issueKey, accountId, values, region, fromPlan, expectedAssignee, notOnTrip } = req.payload || {};
++      const { issueKey, accountId, values, fromPlan, expectedAssignee, notOnTrip } = req.payload || {};
+       const expected = typeof expectedAssignee === 'string' || expectedAssignee === null ? expectedAssignee : undefined;
+       return {
+         success: true,
+-        ...(await assignVisit(issueKey, accountId, values, region, {
++        ...(await assignVisit(issueKey, accountId, values, null, {
+           fromPlan: fromPlan === true,
+           expectedAssignee: expected,
+           // From the "Let Rovo decide" widget: refuse if the technician has
+diff --git a/src/lib/dispatch-grid.js b/src/lib/dispatch-grid.js
+index 75b3085..53efe3f 100644
+--- a/src/lib/dispatch-grid.js
++++ b/src/lib/dispatch-grid.js
+@@ -598,8 +598,8 @@ export function freeByRegion({ technicians = [], states = new Map(), assigned =
+  *   issueFields   the visit's current values of the screen's fields
+  * Returns one of
+  *   { mode: 'transition', transitionId, fields }  run "Assign technician";
+- *       fields = the screen's required fields that are still empty (besides
+- *       the assignee), so the page asks only for those
++ *       fields = the screen's fields with the visit's values (besides the
++ *       assignee), leaving out files and kinds the page cannot draw
+  *   { mode: 'reassign' }   already Assigned: change the assignee only
+  *   { mode: 'blocked', error }   cannot be assigned from here
+  */
+@@ -618,14 +618,14 @@ export function planAssign({ statusId, statuses, transitions = [], rules = {}, i
+ 
+   const screen = describeScreenFields(transition.fields, rules[transition.id]?.requiredFields || [], issueFields);
+   const empty = (field) => field.value === null || (Array.isArray(field.value) && field.value.length === 0);
+-  const needed = screen.filter((field) => field.id !== 'assignee' && field.kind !== 'attachment' && field.required && empty(field));
++  const shown = screen.filter((field) => field.id !== 'assignee' && field.kind !== 'attachment');
+ 
+-  const unsupported = needed.filter((field) => field.kind === 'unsupported');
++  const unsupported = shown.filter((field) => field.kind === 'unsupported' && field.required && empty(field));
+   if (unsupported.length) {
+     return { mode: 'blocked', error: `Fill in ${unsupported.map((field) => field.name).join(', ')} in Jira first.` };
+   }
+ 
+-  return { mode: 'transition', transitionId: String(transition.id), fields: needed };
++  return { mode: 'transition', transitionId: String(transition.id), fields: shown.filter((field) => field.kind !== 'unsupported') };
+ }
+ 
+ /**
+diff --git a/src/lib/transition-screen.js b/src/lib/transition-screen.js
+index 93ccef2..37d9ce4 100644
+--- a/src/lib/transition-screen.js
++++ b/src/lib/transition-screen.js
+@@ -229,6 +229,24 @@ export function buildTransitionFields(screen, values, { files = 0 } = {}) {
+   return { ok: true, fields };
+ }
+ 
++const isEmpty = (value) => value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
++const sameValue = (a, b) => (isEmpty(a) && isEmpty(b)) || (Array.isArray(a) && Array.isArray(b) ? [...a].map(String).sort().join() === [...b].map(String).sort().join() : String(a) === String(b));
++
++/**
++ * buildTransitionFields for a screen shown with its current values: only what
++ * the person changed is sent (a long text sent back would lose its
++ * formatting), and an optional field they emptied is cleared. A field missing
++ * from `values` keeps its value.
++ */
++export function buildChangedFields(screen, values) {
++  const input = values && typeof values === 'object' ? values : {};
++  const asked = screen.filter((field) => isEmpty(field.value) || (Object.hasOwn(input, field.id) && !sameValue(input[field.id], field.value)));
++  const built = buildTransitionFields(asked, input);
++  if (!built.ok) return built;
++  for (const field of asked) if (!isEmpty(field.value) && !(field.id in built.fields)) built.fields[field.id] = null;
++  return built;
++}
++
+ /** "A", "A and B", "A, B and C". */
+ export function listText(items) {
+   if (items.length <= 1) return items.join('');
+diff --git a/src/rovo-actions.js b/src/rovo-actions.js
+index a5e58f0..74ea386 100644
+--- a/src/rovo-actions.js
++++ b/src/rovo-actions.js
+@@ -33,9 +33,7 @@
+ //   get-visit-candidates  1 issue read + one manager page load
+ //   get-technician-day    1 permission check per space, 1 people search,
+ //                         1 visit search, 1 storage read
+-//   assign-visit          2 issue reads + the page's Assign (2–4 Jira calls);
+-//                         1 storage read more on a new visit while the
+-//                         two-map check is on
++//   assign-visit          1 issue read + the page's Assign (2–4 Jira calls)
+ //   get-visit-trail       2 issue reads (the second with every field) + 1
+ //                         forms list + 1 per form (at most MOST_FORMS)
+ //                         + 1 per small text file (at most MOST_TEXT_FILES)
+@@ -57,12 +55,9 @@ import { latestRun, RUN_REFUSAL, saveBrief, savePicks } from './rovo-runs.js';
+ import { acceptPicks, parsePicks } from './lib/rovo-decide.js';
+ import { getTechnicianStatus } from './sessions.js';
+ import { readTripPin } from './trip-destination.js';
+-import { readPin } from './visit-destination.js';
+-import { projectDestination } from './lib/visit-destination.js';
+ import { failureLabel } from './lib/safe-error.js';
+ import { allSpaces, spaceById, spaceByKey } from './spaces.js';
+-import { parseCoordinates } from './lib/coordinates.js';
+-import { dispatchStatuses, regionFor } from './lib/dispatch-grid.js';
++import { dispatchStatuses } from './lib/dispatch-grid.js';
+ import {
+   candidatesAnswer,
+   issueKeyFrom,
+@@ -256,24 +251,6 @@ async function readFrozenTrip(issueId, created) {
+   }
+ }
+ 
+-/**
+- * Where a visit is, for its region: the projected pin of a visit under the
+- * two-map check, Site Coordinates on any other. Null while there is no pin,
+- * or it could not be read: then no region is filled in, and the assignment
+- * goes on.
+- */
+-async function sitePointOf(issue, siteField) {
+-  try {
+-    const { policy, destination } = await readPin({ issueId: issue.id, created: issue.fields?.created });
+-    if (policy === 'legacy') return parseCoordinates(issue.fields?.[siteField]);
+-    const { latitude, longitude } = projectDestination(destination);
+-    return latitude === null ? null : { latitude, longitude };
+-  } catch (error) {
+-    console.error('Reading the pin for the visit region failed:', failureLabel(error));
+-    return null;
+-  }
+-}
+-
+ /** The visit's project, status and space, or an error answer. */
+ async function visitFor(issueKey, spaces, extraFields = []) {
+   const issue = await readIssue(issueKey, ['project', 'status', ...extraFields]);
+@@ -465,19 +442,11 @@ export async function rovoAssignVisit(payload, context) {
+     const typedExpected = String(payload?.expectedAssigneeAccountId ?? '').trim();
+     const expectedAssignee = !typedExpected ? undefined : typedExpected.toLowerCase() === 'none' ? null : typedExpected;
+ 
+-    // Visit Region, as the page fills it: the visit's own value, else the
+-    // region of the nearest centre to the site, used only if the Assign
+-    // screen asks for it.
+     const found = await visitFor(issueKey, site.spaces);
+     if (found.error) return { ok: false, ...found };
+-    const { space } = found;
+-    const regions = space.visit.regions;
+-    const siteField = space.visit.fields.siteCoordinates;
+-    const fields = [siteField, regions?.field].filter(Boolean);
+-    const issue = fields.length ? await readIssue(issueKey, ['created', ...fields]) : null;
+-    const chosen = regions?.field ? issue?.fields?.[regions.field]?.value : null;
+-    const centres = regions?.centres || [];
+-    const region = chosen || (issue && centres.length ? regionFor(await sitePointOf(issue, siteField), centres) : null);
++
++    // The Visit Region the manager named in chat, if any: never one of our own.
++    const region = String(payload?.visitRegion ?? '').trim() || null;
+ 
+     // As in the widget and the panel: refused if the technician has started a trip meanwhile.
+     const result = await assignVisit(issueKey, accountId, {}, region, { expectedAssignee, notOnTrip: true, withoutForm: true }, site);
+diff --git a/static/hello-world/src/Manager.css b/static/hello-world/src/Manager.css
+index 06f1280..76c13d2 100644
+--- a/static/hello-world/src/Manager.css
++++ b/static/hello-world/src/Manager.css
+@@ -143,8 +143,19 @@ button.cell:disabled { cursor: default; }
+ .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--text-subtle); }
+ .field select, .field input { font: inherit; font-size: 14px; font-weight: 400; height: 32px; min-width: 160px; padding: 0 8px; border-radius: 3px;
+                               border: 1px solid var(--border-input, #8590A2); background: var(--surface); color: var(--text); }
++.field textarea { font: inherit; font-size: 14px; font-weight: 400; min-width: 240px; padding: 4px 8px; border-radius: 3px;
++                  border: 1px solid var(--border-input, #8590A2); background: var(--surface); color: var(--text); }
+ .field select[multiple] { height: auto; min-height: 64px; padding: 4px; }
+ 
++/* The list under "Assign N suggested" */
++.bulk-assign { margin: 0 0 16px; padding: 12px 16px; border-radius: 6px; background: var(--surface-sunken); overflow-x: auto; }
++.bulk-assign table { width: 100%; border-collapse: collapse; font-size: 14px; }
++.bulk-assign th, .bulk-assign td { padding: 6px 16px 6px 0; text-align: left; vertical-align: middle; font-weight: 400; }
++.bulk-assign thead th { vertical-align: bottom; font-size: 12px; font-weight: 600; color: var(--text-subtle); border-bottom: 1px solid var(--border); }
++.bulk-assign .who { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
++.bulk-assign .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
++.bulk-done:not(:empty) { margin: 0 0 12px; font-weight: 600; }
++
+ /* Key under the list */
+ .key { display: flex; gap: 20px; margin-top: 14px; font-size: 12px; color: var(--text-subtlest); align-items: center; }
+ .key .tag { margin-right: 6px; }
+diff --git a/static/hello-world/src/Manager.js b/static/hello-world/src/Manager.js
+index 3c45f63..f126133 100644
+--- a/static/hello-world/src/Manager.js
++++ b/static/hello-world/src/Manager.js
+@@ -228,13 +228,19 @@ function TeamCount({ team }) {
+ 
+ // ── One screen field the assignment needs (from Jira's transition screen) ─
+ 
+-function FieldInput({ field, value, onChange }) {
+-  const id = `field-${field.id}`;
++/** Jira's date-time as the local "YYYY-MM-DDTHH:mm" a datetime-local input takes. */
++function localDateTime(value) {
++  const at = new Date(value || NaN);
++  return Number.isNaN(at.getTime()) ? '' : new Date(at - at.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
++}
++
++function FieldInput({ field, value, onChange, visit = '', hideLabel = false, disabled = false }) {
++  const id = `field-${visit}${field.id}`;
+   let input;
+   if (field.kind === 'select') {
+     input = (
+-      <select id={id} value={value || ''} onChange={(event) => onChange(event.target.value)}>
+-        <option value="" disabled>Choose</option>
++      <select id={id} disabled={disabled} value={value || ''} onChange={(event) => onChange(event.target.value)}>
++        <option value="" disabled={field.required}>{field.required ? 'Choose' : 'None'}</option>
+         {(field.options || []).map((option) => (
+           <option key={option.id} value={option.id}>{option.label}</option>
+         ))}
+@@ -244,6 +250,7 @@ function FieldInput({ field, value, onChange }) {
+     input = (
+       <select
+         id={id}
++        disabled={disabled}
+         multiple
+         value={value || []}
+         onChange={(event) => onChange([...event.target.selectedOptions].map((option) => option.value))}
+@@ -253,25 +260,35 @@ function FieldInput({ field, value, onChange }) {
+         ))}
+       </select>
+     );
++  } else if (field.kind === 'paragraph') {
++    input = <textarea id={id} disabled={disabled} rows={3} value={value ?? ''} onChange={(event) => onChange(event.target.value)} />;
++  } else if (field.kind === 'datetime') {
++    input = <input id={id} disabled={disabled} type="datetime-local" value={localDateTime(value)} onChange={(event) => onChange(event.target.value && new Date(event.target.value).toISOString())} />;
+   } else {
+-    const type = { number: 'number', date: 'date', datetime: 'datetime-local' }[field.kind] || 'text';
+-    input = <input id={id} type={type} value={value || ''} onChange={(event) => onChange(event.target.value)} />;
++    const type = { number: 'number', date: 'date' }[field.kind] || 'text';
++    input = <input id={id} disabled={disabled} type={type} value={value ?? ''} onChange={(event) => onChange(event.target.value)} />;
+   }
+ 
+   return (
+     <label className="field" htmlFor={id}>
+-      <span>{field.name}</span>
++      <span className={hideLabel ? 'visually-hidden' : undefined}>{visit && `${visit} `}{field.name}{field.required ? '' : ' (optional)'}</span>
+       {input}
+     </label>
+   );
+ }
+ 
+ // ── The assignment bar under a row ───────────────────────────────────────
+-// Opens when a technician is clicked: who goes where, any screen field Jira
+-// still needs (Visit Region starts at the visit's region), and the button.
++// Opens when a technician is clicked: who goes where, the fields of Jira's
++// Assign screen with the visit's values, and the button. Nothing changes in
++// Jira before the button.
++
++/** What the manager typed for a field, else the visit's own value. */
++const shownValue = (field, edits) => edits?.[field.id] ?? field.value;
++const isFilled = (value) => (Array.isArray(value) ? value.length > 0 : value !== null && value !== undefined && String(value).trim() !== '');
+ 
+ export function AssignBar({ row, pick, onAssigned, onCancel, assignOptions }) {
+   const [form, setForm] = useState(null);
++  // Only what the manager changed: the rest keeps what Jira has by then.
+   const [values, setValues] = useState({});
+   const [busy, setBusy] = useState(false);
+   const [error, setError] = useState(null);
+@@ -279,24 +296,22 @@ export function AssignBar({ row, pick, onAssigned, onCancel, assignOptions }) {
+ 
+   useEffect(() => {
+     let live = true;
+-    invoke('getAssignForm', { issueKey: row.key, region: row.region })
++    invoke('getAssignForm', { issueKey: row.key })
+       .then((result) => {
+         if (!live) return;
+-        if (result?.success) {
+-          setForm(result);
+-          setValues(Object.fromEntries((result.fields || []).filter((field) => field.value).map((field) => [field.id, field.value])));
+-        } else setError(result?.message || 'Could not load the assignment.');
++        if (result?.success) setForm(result);
++        else setError(result?.message || 'Could not load the assignment.');
+       })
+       .catch((caught) => live && setError(caught.message || 'Could not load the assignment.'));
+     return () => {
+       live = false;
+     };
+-  }, [row.key, row.region]);
++  }, [row.key]);
+ 
+   // Nothing left to fill in: Enter or Space assigns straight away.
+   useEffect(() => {
+     const fields = form?.fields || [];
+-    if (form && form.mode !== 'blocked' && fields.every((field) => field.value)) assignButton.current?.focus();
++    if (form && form.mode !== 'blocked' && fields.every((field) => !field.required || isFilled(field.value))) assignButton.current?.focus();
+   }, [form]);
+ 
+   const assign = async () => {
+@@ -307,7 +322,6 @@ export function AssignBar({ row, pick, onAssigned, onCancel, assignOptions }) {
+         issueKey: row.key,
+         accountId: pick.accountId,
+         values,
+-        region: row.region,
+         // Who this row showed: the server refuses if that changed meanwhile.
+         expectedAssignee: row.assignee?.accountId || null,
+         // Extra checks a caller asks for (the Rovo widget: notOnTrip).
+@@ -335,7 +349,7 @@ export function AssignBar({ row, pick, onAssigned, onCancel, assignOptions }) {
+         <FieldInput
+           key={field.id}
+           field={field}
+-          value={values[field.id]}
++          value={shownValue(field, values)}
+           onChange={(value) => setValues((current) => ({ ...current, [field.id]: value }))}
+         />
+       ))}
+@@ -354,6 +368,128 @@ export function AssignBar({ row, pick, onAssigned, onCancel, assignOptions }) {
+   );
+ }
+ 
++// ── The list under "Assign N suggested" ─────────────────────────────────
++// Every suggested visit with its technician and the fields Jira's Assign
++// screen requires, starting at the visit's values. The app fills in nothing:
++// an empty region stays on Choose until the manager picks one, per visit or
++// for all in the column's header. Rows follow the live plan.
++
++function BulkAssign({ rows, running, onAssign, onCancel }) {
++  const [forms, setForms] = useState({});
++  const [edits, setEdits] = useState({});
++  const asked = useRef(new Set());
++  const keys = rows.map((row) => row.key).join();
++
++  useEffect(() => {
++    const missing = keys.split(',').filter((key) => key && !asked.current.has(key));
++    missing.forEach((key) => asked.current.add(key));
++    const work = async () => {
++      while (missing.length) {
++        const key = missing.shift();
++        let form;
++        try {
++          const result = await invoke('getAssignForm', { issueKey: key });
++          form = result?.success ? result : { error: result?.message || 'Could not load the assignment.' };
++        } catch (caught) {
++          form = { error: caught.message || 'Could not load the assignment.' };
++        }
++        setForms((current) => ({ ...current, [key]: form }));
++      }
++    };
++    for (let i = 0; i < BULK_PARALLEL; i += 1) work();
++  }, [keys]);
++
++  const requiredOf = (row) => (forms[row.key]?.fields || []).filter((field) => field.required);
++  const columns = [...new Map(rows.flatMap(requiredOf).map((field) => [field.id, field])).values()];
++  const ready = rows.filter((row) => forms[row.key] && !forms[row.key].error);
++  const complete =
++    ready.length > 0 &&
++    rows.every((row) => forms[row.key]) &&
++    ready.every((row) => requiredOf(row).every((field) => isFilled(shownValue(field, edits[row.key]))));
++
++  const setValue = (some, column, value) =>
++    setEdits((current) => {
++      const next = { ...current };
++      for (const row of some) {
++        const field = requiredOf(row).find((entry) => entry.id === column.id);
++        if (field && (field.options || []).some((option) => option.id === value)) next[row.key] = { ...next[row.key], [column.id]: value };
++      }
++      return next;
++    });
++  // The header shows a value only when every visit has it.
++  const common = (column) => {
++    const values = new Set(ready.flatMap((row) => requiredOf(row).filter((field) => field.id === column.id).map((field) => shownValue(field, edits[row.key]))));
++    return values.size === 1 ? [...values][0] : '';
++  };
++
++  return (
++    <section className="bulk-assign" aria-label="Assign suggested visits">
++      <table>
++        <thead>
++          <tr>
++            <th scope="col">Visit</th>
++            <th scope="col">Technician</th>
++            {columns.map((column) => (
++              <th key={column.id} scope="col">
++                {column.kind === 'select' && ready.length > 1 ? (
++                  <FieldInput
++                    field={{ ...column, name: `${column.name} for all` }}
++                    value={common(column)}
++                    disabled={running}
++                    onChange={(value) => setValue(ready, column, value)}
++                  />
++                ) : column.name}
++              </th>
++            ))}
++          </tr>
++        </thead>
++        <tbody>
++          {rows.map((row) => {
++            const form = forms[row.key];
++            const name = row.options.find((option) => option.accountId === row.suggested)?.displayName || 'Technician';
++            return (
++              <tr key={row.key}>
++                <th scope="row"><strong className="num">{row.key}</strong> <span className="subtlest">{row.summary}</span></th>
++                <td><span className="who"><Avatar name={name} />{name}</span></td>
++                {form?.error && <td colSpan={columns.length || 1}><span className="assign-error" role="alert">{form.error}</span></td>}
++                {!form && <td colSpan={columns.length || 1} className="subtlest">Loading…</td>}
++                {form && !form.error && columns.map((column) => {
++                  const field = requiredOf(row).find((entry) => entry.id === column.id);
++                  return (
++                    <td key={column.id}>
++                      {field && (
++                        <FieldInput
++                          field={field}
++                          visit={row.key}
++                          hideLabel
++                          value={shownValue(field, edits[row.key])}
++                          disabled={running}
++                          onChange={(value) => setEdits((current) => ({ ...current, [row.key]: { ...current[row.key], [field.id]: value } }))}
++                        />
++                      )}
++                    </td>
++                  );
++                })}
++              </tr>
++            );
++          })}
++        </tbody>
++      </table>
++      <div className="actions">
++        <button type="button" className="btn" disabled={running} onClick={onCancel}>Cancel</button>
++        <button
++          type="button"
++          className="btn primary"
++          disabled={!complete || running}
++          onClick={() => onAssign(ready.map((row) => ({ key: row.key, accountId: row.suggested, values: edits[row.key] || {} })))}
++        >
++          Yes, assign {ready.length}
++        </button>
++      </div>
++    </section>
++  );
++}
++
+ // ── One technician on a row: a number that turns into Assign ────────────
+ 
+ function TechCell({ row, option, reachKm, picked, disabled, onPick }) {
+@@ -537,7 +673,7 @@ export default function Manager() {
+   const [expanded, setExpanded] = useState(null);
+   const [allAssigned, setAllAssigned] = useState(false);
+   const [bulk, setBulk] = useState(null);
+-  const [confirming, setConfirming] = useState(false);
++  const [listOpen, setListOpen] = useState(false);
+   const [notice, setNotice] = useState(null);
+   const [now, setNow] = useState(Date.now());
+   // The Set up wizard: opened from the header, or shown on its own while
+@@ -554,6 +690,7 @@ export default function Manager() {
+         setData(result);
+         setError(null);
+         loadedAt.current = Date.now();
++        return result;
+       } else {
+         setError(result?.message || 'Could not load the plan.');
+       }
+@@ -658,7 +795,7 @@ export default function Manager() {
+   const chooseRegion = (name) => {
+     setRegion(name);
+     setNeedsOnly(false);
+-    setConfirming(false);
++    setListOpen(false);
+     setPicked(null);
+     setExpanded(null);
+     saveRegion(data.space.id, name);
+@@ -666,36 +803,39 @@ export default function Manager() {
+ 
+   // Assign every suggestion in scope, a couple at a time; each visit shows
+   // Jira's refusal if it has one, then the plan reloads. A plan older than
+-  // STALE_AFTER_MS is never assigned: it is loaded again for the manager to
+-  // check first. Each assignment goes with fromPlan, so the server also
++  // STALE_AFTER_MS is loaded again first, and assigned only if it still
++  // suggests the same technicians; else the manager checks it. Each assignment goes with fromPlan, so the server also
+   // refuses one whose visit or technician changed in the meantime (checked
+   // right before each write: an assignment can't be taken back to Open).
+-  const assignSuggested = async () => {
+-    setConfirming(false);
++  const assignSuggested = async (rows) => {
++    setNotice(null);
+     if (Date.now() - loadedAt.current > STALE_AFTER_MS) {
+-      setNotice('The plan was more than a minute old, so it has been loaded again. Check it, then assign.');
+-      await load(spaceId);
+-      return;
++      const fresh = await load(spaceId);
++      if (!fresh) return;
++      const same = rows.every(({ key, accountId }) => fresh.plan?.waiting.some((row) => row.key === key && row.suggested === accountId && !row.needs));
++      if (!same) {
++        setNotice('The plan changed while you were choosing. Nothing was assigned. Check the list, then assign.');
++        return;
++      }
+     }
+-    setNotice(null);
+-    const rows = suggestedRows.map((row) => ({ key: row.key, accountId: row.suggested, region: row.region }));
+-    if (!rows.length) return;
+     setPicked(null);
+     setExpanded(null);
+     setBulk({ running: true, total: rows.length, done: 0, failed: {} });
+ 
+     let next = 0;
++    let refused = 0;
+     const work = async () => {
+       while (next < rows.length) {
+         const row = rows[next];
+         next += 1;
+         let failure = null;
+         try {
+-          const result = await invoke('assignVisit', { issueKey: row.key, accountId: row.accountId, values: {}, region: row.region, fromPlan: true });
++          const result = await invoke('assignVisit', { issueKey: row.key, accountId: row.accountId, values: row.values, fromPlan: true });
+           if (!(result?.success && result.ok)) failure = result?.error || result?.message || 'Jira refused the assignment.';
+         } catch (caught) {
+           failure = caught.message || 'Jira refused the assignment.';
+         }
++        if (failure) refused += 1;
+         setBulk((current) => ({
+           ...current,
+           done: current.done + 1,
+@@ -705,6 +845,8 @@ export default function Manager() {
+     };
+     await Promise.all(Array.from({ length: Math.min(BULK_PARALLEL, rows.length) }, work));
+     setBulk((current) => ({ ...current, running: false }));
++    // A refused visit stays in the list with what was picked for it.
++    if (!refused) setListOpen(false);
+     load(spaceId);
+   };
+ 
+@@ -737,6 +879,7 @@ export default function Manager() {
+               setPicked(null);
+               setExpanded(null);
+               setBulk(null);
++              setListOpen(false);
+               setSpaceId(event.target.value);
+             }}
+           >
+@@ -837,33 +980,33 @@ export default function Manager() {
+               aria-pressed={needsOnly}
+               onClick={() => {
+                 setNeedsOnly(!needsOnly);
+-                setConfirming(false);
++                setListOpen(false);
+               }}
+             >
+               {needing.length} {needing.length === 1 ? 'needs' : 'need'} you
+             </button>
+           )}
+-          {/* Assignments can't be taken back to Open, so "all" asks once, in place. */}
+-          {confirming && !running && (
+-            <button type="button" className="btn" onClick={() => setConfirming(false)}>Cancel</button>
+-          )}
++          {/* Assignments can't be taken back to Open, so the list asks before anything moves. */}
+           {(suggestedRows.length > 0 || running) && (
+             <button
+               type="button"
+-              className="btn primary"
++              className={`btn ${listOpen ? '' : 'primary'}`}
++              aria-expanded={listOpen}
+               disabled={running || loading}
+-              onClick={confirming ? assignSuggested : () => setConfirming(true)}
++              onClick={() => {
++                setBulk(null);
++                setListOpen(!listOpen);
++              }}
+             >
+-              {running
+-                ? `Assigning ${bulk.done} of ${bulk.total}…`
+-                : confirming
+-                  ? `Yes, assign ${suggestedRows.length}`
+-                  : `Assign ${suggestedRows.length} suggested`}
++              {running ? `Assigning ${bulk.done} of ${bulk.total}…` : `Assign ${suggestedRows.length} suggested`}
+             </button>
+           )}
+         </div>
+       </div>
+-      <div className="visually-hidden" role="status" aria-live="polite">
++      {listOpen && suggestedRows.length > 0 && (
++        <BulkAssign key={data.space.id} rows={suggestedRows} running={running || loading} onAssign={assignSuggested} onCancel={() => setListOpen(false)} />
++      )}
++      <div className="bulk-done" role="status" aria-live="polite">
+         {bulk && !bulk.running ? `${bulk.total - failedCount} assigned${failedCount ? `, ${failedCount} refused` : ''}.` : ''}
+       </div>
+ 
+diff --git a/test/dispatch-grid.test.js b/test/dispatch-grid.test.js
+index 1cbc055..1e036ac 100644
+--- a/test/dispatch-grid.test.js
++++ b/test/dispatch-grid.test.js
+@@ -401,7 +401,7 @@ const assignTransition = {
+ const cancelTransition = { id: '61', toStatusId: '10035', fields: {} };
+ const rules = { 11: { requiredFields: ['assignee', 'customfield_13684'], formsSubmitted: false, messages: [] } };
+ 
+-test('planAssign: Open runs Assign technician and asks only for empty required fields', () => {
++test('planAssign: Open runs Assign technician and shows its screen, with the values the visit has', () => {
+   const plan = planAssign({ statusId: '1', statuses, transitions: [cancelTransition, assignTransition], rules, issueFields: {} });
+   assert.equal(plan.mode, 'transition');
+   assert.equal(plan.transitionId, '11');
+@@ -415,7 +415,7 @@ test('planAssign: Open runs Assign technician and asks only for empty required f
+     rules,
+     issueFields: { customfield_13684: { id: '202', value: 'South' } }
+   });
+-  assert.deepEqual(filled.fields, []);
++  assert.deepEqual(filled.fields.map(({ id, value, required }) => [id, value, required]), [['customfield_13684', '202', true]]);
+ });
+ 
+ test('planAssign: Assigned runs the workflow\'s Reassign technician transition when there is one', () => {
+diff --git a/test/forge-transport.test.js b/test/forge-transport.test.js
+index fe5f255..8582a43 100644
+--- a/test/forge-transport.test.js
++++ b/test/forge-transport.test.js
+@@ -12,7 +12,6 @@ import * as tickets from '../src/lib/tickets.js';
+ import * as transitionScreen from '../src/lib/transition-screen.js';
+ import * as rovoDecide from '../src/lib/rovo-decide.js';
+ import * as dispatchGrid from '../src/lib/dispatch-grid.js';
+-import { ALL_AREAS } from '../src/lib/fv-template.js';
+ import * as rovoAnswers from '../src/lib/rovo-answers.js';
+ import * as coordinates from '../src/lib/coordinates.js';
+ import * as geocoding from '../src/lib/geocoding.js';
+@@ -135,7 +134,6 @@ function dispatchModule(requestJira, extra = {}) {
+     readRegisteredTrips: async () => [],
+     locateTickets: async (list) => list,
+     fetchRoadLegs: async () => null,
+-    ALL_AREAS,
+     learnTraffic: async () => {},
+     getDuty: async () => null,
+     listTechnicianLocations: async () => [],
+@@ -259,32 +257,58 @@ function regionAssign({ options = ['All areas', 'North', 'South'], onVisit = nul
+   return { sent, ...mod };
+ }
+ 
+-test('new space: "Assign suggested" and the Dispatcher, which show no form, assign with All areas', async () => {
+-  for (const options of [{ fromPlan: true }, { withoutForm: true, expectedAssignee: null, notOnTrip: true }]) {
+-    const { sent, assignVisit } = regionAssign();
+-    assert.deepEqual(await assignVisit('FV-1', 'tech-1', {}, null, options, NEW_SPACE), { ok: true });
+-    assert.deepEqual(sent, [{ [REGION_FIELD]: { id: '1' }, assignee: { accountId: 'tech-1' } }]);
++// 27 Dec: "why we are autopopulating that field ourselves... what if manager wants to give a region".
++test('no region is ever filled in for the manager: not All areas, not the nearest centre', async () => {
++  const centres = siteWithCentres([{ name: 'North', latitude: 13.1, longitude: 77.6 }]);
++  for (const site of [NEW_SPACE, centres]) {
++    const { sent, assignVisit, loadAssignForm } = regionAssign();
++    assert.equal((await loadAssignForm('FV-1', site)).fields[0].value, null);
++    assert.match((await assignVisit('FV-1', 'tech-1', {}, null, { fromPlan: true }, site)).error, /Fill in Visit Region/);
++    assert.deepEqual(sent, []);
++    assert.deepEqual(await assignVisit('FV-1', 'tech-1', { [REGION_FIELD]: '3' }, null, { fromPlan: true }, site), { ok: true });
++    assert.deepEqual(sent, [{ [REGION_FIELD]: { id: '3' }, assignee: { accountId: 'tech-1' } }]);
+   }
+ });
+ 
++test('the Dispatcher asks the manager for a missing region, and sends the one they name', async () => {
++  const chat = { withoutForm: true, expectedAssignee: null, notOnTrip: true };
++  const { sent, assignVisit } = regionAssign();
++  const assign = (region) => assignVisit('FV-1', 'tech-1', {}, region, chat, NEW_SPACE);
++  assert.equal((await assign(null)).error, 'Ask the manager for the Visit Region of FV-1: All areas, North, South.');
++  assert.equal((await assign('Mars')).error, 'Ask the manager for the Visit Region of FV-1: All areas, North, South.');
++  assert.deepEqual(sent, []);
++  assert.deepEqual(await assign('south'), { ok: true });
++  assert.deepEqual(sent, [{ [REGION_FIELD]: { id: '3' }, assignee: { accountId: 'tech-1' } }]);
++
++  const noRegions = structuredClone(NEW_SPACE);
++  for (const space of Object.values(noRegions.spaces)) delete space.visit.regions;
++  assert.match((await assignVisit('FV-1', 'tech-1', {}, 'South', chat, noRegions)).error, /without a region/);
++  assert.equal(sent.length, 1);
++
++  const placed = regionAssign({ onVisit: { id: '3', value: 'South' } });
++  assert.deepEqual(await placed.assignVisit('FV-1', 'tech-1', {}, null, chat, NEW_SPACE), { ok: true });
++  assert.deepEqual(await placed.assignVisit('FV-1', 'tech-1', {}, 'North', chat, NEW_SPACE), { ok: true });
++  assert.deepEqual(placed.sent, [{ assignee: { accountId: 'tech-1' } }, { [REGION_FIELD]: { id: '2' }, assignee: { accountId: 'tech-1' } }]);
++});
++
+ test('new space: a region already on the visit is left alone', async () => {
+   const { sent, assignVisit } = regionAssign({ onVisit: { id: '3', value: 'South' } });
+   assert.deepEqual(await assignVisit('FV-1', 'tech-1', {}, null, { fromPlan: true }, NEW_SPACE), { ok: true });
+   assert.deepEqual(sent, [{ assignee: { accountId: 'tech-1' } }]);
+ });
+ 
+-test('new space: on the page\'s own form the person still picks the region', async () => {
+-  const { sent, assignVisit, loadAssignForm } = regionAssign();
+-  const form = await loadAssignForm('FV-1', null, NEW_SPACE);
+-  assert.deepEqual(form.fields.map(({ id, value }) => [id, value]), [[REGION_FIELD, null]]);
+-  assert.match((await assignVisit('FV-1', 'tech-1', {}, null, { expectedAssignee: null }, NEW_SPACE)).error, /Visit Region/);
+-  assert.deepEqual(sent, []);
+-});
+-
+-test('a space with region centres, or whose field has no All areas, still asks: no region is guessed', async () => {
+-  const centres = siteWithCentres([{ name: 'North', latitude: 13.1, longitude: 77.6 }]);
+-  assert.match((await regionAssign().assignVisit('FV-1', 'tech-1', {}, null, { fromPlan: true }, centres)).error, /Visit Region/);
+-  assert.match((await regionAssign({ options: ['North', 'South'] }).assignVisit('FV-1', 'tech-1', {}, null, { fromPlan: true }, NEW_SPACE)).error, /Visit Region/);
++// BV-7, 27 Dec: the region was already All areas, so the manager never saw it.
++test('the Assign form shows a region the visit already has, and sends it only when changed', async () => {
++  const visit = { onVisit: { id: '1', value: 'All areas' } };
++  const { sent, assignVisit, loadAssignForm } = regionAssign(visit);
++  const form = await loadAssignForm('FV-1', NEW_SPACE);
++  assert.deepEqual(form.fields.map(({ id, value, required }) => [id, value, required]), [[REGION_FIELD, '1', true]]);
++  const assign = (value) => assignVisit('FV-1', 'tech-1', { [REGION_FIELD]: value }, null, { expectedAssignee: null }, NEW_SPACE);
++  assert.deepEqual(await assign('1'), { ok: true });
++  assert.deepEqual(await assign('3'), { ok: true });
++  assert.deepEqual(sent, [{ assignee: { accountId: 'tech-1' } }, { [REGION_FIELD]: { id: '3' }, assignee: { accountId: 'tech-1' } }]);
++  assert.match((await assign('')).error, /Fill in Visit Region/);
++  assert.equal(sent.length, 2);
+ });
+ 
+ test('dispatch getAsUser and postAsUser bound hung Jira responses cleanly', async () => {
+diff --git a/test/pin-arrival.test.js b/test/pin-arrival.test.js
+index 7b09074..35b0eee 100644
+--- a/test/pin-arrival.test.js
++++ b/test/pin-arrival.test.js
+@@ -284,19 +284,11 @@ test('the Auditor asks Jira as the person, and storage only for what Jira does n
+   assert.deepEqual(off.costs().storage, {}, 'the rollout is off: nothing more than before');
+ });
+ 
+-test('Rovo assigns in the region of the pin, not of what someone typed into Jira', async (t) => {
++test('Rovo assigns in the region the manager named, and never guesses one from the pin', async (t) => {
+   const spaces = structuredClone(SPACES);
+-  spaces['11924'].visit.regions = { field: 'customfield_19999', centres: [{ name: 'Of the pin', ...HERE }, { name: 'Of the field', latitude: 12.7, longitude: 77.7 }] };
++  spaces['11924'].visit.regions = { field: 'customfield_19999', centres: [{ name: 'Of the pin', ...HERE }] };
+   const w = await trips(t, { spaces });
+-  w.visit.setPin(ELSEWHERE);
+-  assert.equal((await w.assign()).ok, true);
+-  assert.deepEqual(w.assigned, [['FV-1', TECH, 'Of the pin']]);
+-
+-  const unlocated = await trips(t, { spaces, isReady: false, visit: { coordinates: ELSEWHERE } });
+-  await unlocated.assign();
+-  assert.deepEqual(unlocated.assigned, [['FV-1', TECH, null]], 'nobody has verified it yet: no region is guessed');
+-
+-  const older = await trips(t, { spaces, isReady: false, visit: { created: CREATED_BEFORE, coordinates: ELSEWHERE } });
+-  await older.assign();
+-  assert.deepEqual(older.assigned, [['FV-1', TECH, 'Of the field']]);
++  await w.assign();
++  await w.assign({ visitRegion: ' South ' });
++  assert.deepEqual(w.assigned, [['FV-1', TECH, null], ['FV-1', TECH, 'South']]);
+ });
+diff --git a/test/transition-screen.test.js b/test/transition-screen.test.js
+index aff0027..3b67997 100644
+--- a/test/transition-screen.test.js
++++ b/test/transition-screen.test.js
+@@ -1,6 +1,7 @@
+ import { test, describe } from 'node:test';
+ import assert from 'node:assert/strict';
+ import {
++  buildChangedFields,
+   buildTransitionFields,
+   describeScreenFields,
+   jiraErrorText,
+@@ -233,3 +234,14 @@ describe('upload checks', () => {
+     assert.match(validateUpload({ contentType: 'image/png', data: jpeg }).value.filename, /^photo-\d+\.png$/);
+   });
+ });
++
++test('buildChangedFields sends only what the person changed, and clears what they emptied', () => {
++  const field = (id, kind, value, required = false) => ({ id, name: id, kind, value, required, options: [{ id: '1' }, { id: '2' }] });
++  const screen = [field('notes', 'paragraph', 'Two\nlines'), field('tags', 'multiselect', ['1', '2']), field('hours', 'number', 0), field('due', 'date', '2026-12-28'), field('type', 'select', '1', true), field('extra', 'text', null)];
++  const shown = Object.fromEntries(screen.map(({ id, value }) => [id, value]));
++  assert.deepEqual(buildChangedFields(screen, shown), { ok: true, fields: {} });
++  assert.deepEqual(buildChangedFields(screen, {}), { ok: true, fields: {} });
++  assert.deepEqual(buildChangedFields(screen, { ...shown, tags: ['2'], due: '', hours: '3', extra: 'x' }), { ok: true, fields: { tags: [{ id: '2' }], due: null, hours: 3, extra: 'x' } });
++  assert.equal(buildChangedFields(screen, { ...shown, type: '' }).error, 'Fill in type.');
++  assert.equal(buildChangedFields(screen, { ...shown, type: '9' }).ok, false);
++});
+diff --git a/test/trip-fixture.js b/test/trip-fixture.js
+index 6e9618f..d6694e8 100644
+--- a/test/trip-fixture.js
++++ b/test/trip-fixture.js
+@@ -117,7 +117,7 @@ export async function trips(t, { visit = {}, isReady = true, spaces: siteSpaces
+   }, ['rovoVisitTrail', 'rovoAssignVisit']);
+   w.assigned = [];
+   w.trail = () => rovoVisitTrail({ issueKey: 'FV-1' }, {});
+-  w.assign = () => rovoAssignVisit({ issueKey: 'FV-1', technicianAccountId: TECH }, {});
++  w.assign = (input = {}) => rovoAssignVisit({ issueKey: 'FV-1', technicianAccountId: TECH, ...input }, {});
+ 
+   w.frozen = () => structuredClone(w.storage.data.get('pintrip:10001')?.value ?? null);
+   w.tap = (action, point, extra = {}) => visits.captureTrip({ accountId: TECH, issueKey: 'FV-1', action, reading: { ...point, accuracy: 10 }, spaces: siteSpaces, ...extra });

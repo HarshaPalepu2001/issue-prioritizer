@@ -4,6 +4,83 @@ Everything Harsha (the product owner) has decided across the Claude Code session
 
 When Harsha decides something new, add it here in the same change as the code, with the date and his words. If it overrides an older entry, edit the older entry to say "superseded by …" rather than deleting it.
 
+## 29 December 2026 — The Devpost entry is the promise
+
+- Harsha, linking the [Devpost submission](https://devpost.com/software/field-trip-up7wxc): "this is the promise this app should live on".
+- Rule: what the entry says the app does must stay true. Check a change against it (local copy: `docs/acceptance/codegeist-devpost-entry.md`, written 22 December; the published page may differ). If a change would break a claim, ask Harsha first.
+
+## 27 December 2026 — The manager chooses the region, always
+
+- Harsha, after "Assign 4 suggested" ran without asking: "if there are two field to move the transition why we are autopopulating that field ourselves. who asked you to do it..? what if manager wants to give a region", then "Build and test it".
+- Rule: the app never fills in a field on the Assign screen: not All areas, not the region of the nearest centre. An empty region stays empty until the manager picks one. **Replaces the 26 Dec All areas rule.**
+- "Assign N suggested" opens a list: each visit, its technician and the fields the Assign screen requires, starting at the visit's own values, with "for all" at the top of a dropdown column. "Yes, assign N" stays off until every one is filled. The page then says how many were assigned and refused.
+- The Dispatcher asks for a missing region in chat and passes the manager's answer (`visitRegion`); without one the visit is not assigned.
+
+## 27 December 2026 — Assigning shows the whole Assign screen
+
+- Harsha, on BV-7 assigned without its region ever being shown: "if it had transition screen, you should invoke that transition screen right so manager can move the transition himself", then "Build and test it".
+- Rule: after picking a technician (board, visit panel, Rovo widget), the assign bar shows every field of Jira's Assign screen that the app can draw, filled with the visit's values. Nothing moves until the manager presses Assign. Only changed values are sent. Before, it asked only for empty required fields.
+- Unchanged: a space with no Reassign transition only changes the assignee. No Forge way to open Jira's own transition dialog was found.
+
+## 27 December 2026 — Rovo does not see the open-visit count
+
+- Seen on BV-7: Kalyan Ram, its assignee and the nearest, was ranked last for "1 other open visit", which was BV-7 itself. Harsha, on a fix for the assignee's count only: "don't do it per assignee right make it universal don't let rovo look at those options".
+- Rule: "Let Rovo decide" gives Rovo no open-visit count, for anyone. Rovo still knows who already has another visit waiting (alreadyWaitingForThem) and who is on site. The panel and widget still show the count to the manager ("Show it, don't blend", 10 December).
+- Harsha: "Deploy it" (production 4.43.0, all four sites).
+
+## 27 December 2026 — No run number in the Rovo chat; stopped sharing keeps trying
+
+- Harsha, on "Let Rovo decide run r-g4plhhtmg9q0 for BV-7": "can't we hid the run id", then "let's do it and also web page resume sharing thing".
+- Run number: the chat says "Let Rovo decide for BV-7" (panel) or "Let Rovo decide" (widget). Forge can only open Rovo with a visible message, so the message stays. The app finds the asker's own latest run for that visit or space. Runs still keep their id inside the app, and it must not show on Rovo's review card either.
+- Harsha: "Deploy both" (production 4.41.0), then "Deploy the fix" for the review card (4.42.0). Both on all four sites.
+- Resume sharing: extends 20 December below. A trip whose sharing stopped (GPS or network lost, or the one try on return failed) tries again at every 15 second check while the page is open and in front, until it works. Resume sharing stays on the page meanwhile. Unchanged: nothing is shared while the page is hidden, and the server still refuses a visit that is no longer assigned and En Route.
+
+## 27 December 2026 — Nobody on the way in Nearest technicians
+
+- Harsha, on Vishwak Sen shown 9.1 km from BV-3 while En Route to BV-4: "why we don't show people who are en-route right", then chose "Hide En route" ("on-site technicians stay listed, nothing is deployed").
+- Rule: on the Field Trip page a technician who is En Route is not in Nearest technicians, on waiting or assigned visits. They must finish that visit first, so their distance from here says nothing about when they could come. A visit's own assignee always shows. On-site technicians stay. The En route count is unchanged.
+- The Dispatcher's get-visit-candidates uses the same list, so it leaves them out too. A manager can still pick them by name under "Someone else", marked "(on the way)".
+- Harsha: "let's push to prod but only to this installation", then "Deploy with the switch": live in production 4.40.0 for mgtechdemo only, by a temporary switch (`state.md`). It becomes the rule on every site when he says so, and the switch goes.
+
+## 27 December 2026 — The Dispatcher answers how far one technician is from every visit
+
+- Harsha, after the Dispatcher said "I don't have his distance to every ticket" to "Where is suriya and how far is he from all these tickets..?" (BV, 27 Dec, 19:37 IST): "When I asked this question it should ask the forge app for the details and let me know about it".
+- Rule: `get-technician-distances` gives one technician's road km and minutes to every visit whose trip has not started, nearest first, what they are doing now and when their position was taken. Never a place: "where is he" gets distances and a time. Farther than 50 km is still listed: it is a fact, not a suggestion. The Dispatcher only, not the Auditor and not `rovo:mcp`.
+- Technicians on the way: "if a technician is on the way to a visit skip, once the end trip is found let's again consider, but at a given moment we skip every technician who is in en route." Read from Jira's statuses at the moment of the question; it holds even for a visit already assigned to them. Limit: only En Route visits of the space asked about are seen.
+- Harsha: "deploy it to prod but only on mgtechdemo", then "Deploy with the switch", and "Fix and deploy" for the km order Rovo had changed to minutes (4.45.0): live in production for mgtechdemo only, by the same temporary switch as hide-En-Route (`state.md`). It becomes the rule on every site when he says so, and the switch goes.
+
+## 27 December 2026 — Temporary demo technicians in Bangalore Visits
+
+- Harsha: "under Bangalore visits I want to add 10 dummy technicians", then "lovely let's do it. but once after it is done we should remove them".
+- Rule: real Jira accounts that sign in and start their own day; nobody is put on duty by code. All 10 are removed after the demo (steps and account ids: `state.md`, 27 Dec).
+
+## 27 December 2026 — Dispatcher hardening, and the queue page's name
+
+- Harsha: "we want to agressively test and break dispatcher agent", then "Fix the main five. Fixes 1 to 4 and the wrong message, with tests; no deploy".
+- Rule: assign-visit must be told who has the visit now. Assign suggested, Rovo picks and the Dispatcher refuse a technician who is off duty or on a trip. The plan suggests nobody on the way. Rovo is offered nobody beyond 50 km. A manager can still pick anyone by name on the Field Trip page.
+- Not changed: several visits for one technician are not limited; a change made between the last check and Jira's save can still be overwritten.
+- Harsha: "please change that name to technician dashboard". The queue page "Distance Prioritizer" is now "Technician Dashboard".
+
+## 27 December 2026 — mgtechdemo runs development next to production
+
+- Harsha: "now mgtechdemo make it dev version so that kb5k and nz9m sites have prod install"; told that sign-in and the shared link for every site run through mgtechdemo's production, he chose "Install alongside … and keep production there".
+- Rule: development is tested on mgtechdemo, in its own space, never FV. kb5k and nz9mpc9p stay on production. The 21 Dec rule stands: never uninstall production from mgtechdemo.
+- Correction to a reason given on 21 Dec ("a reinstall gets a new link"): development got its old link back when reinstalled on the same site. While an app is uninstalled its link is dead, so the rule does not change.
+
+## 27 December 2026 — Devpost review and dispatch decisions
+
+Harsha said “Keep the three numbered tickets in the repo for now”. The [local backlog](field-trip-backlog.md) keeps them in this order.
+
+1. **Technician presence.** “let them simulate to test whether things are working or not” and “if we are rolling out to actual client then we can prioritize this”. Keep GPS simulation available for the demo.
+2. **Site-wide SLA monitoring.** “for every ticket we need to have end to end SLA monitoring” and “each and every sla is been monitored end to end”. The scope includes every project and every issue on the site, including work awaiting feedback after completion.
+3. **SLA settings in Set up.** “we can exclude for now, later we can seek forge help”. Keep the existing check for creation and the manual check of settings.
+
+**Visit Region.** Harsha said “go by the jira field” and “Implement locally using each technician’s latest assigned Visit Region, leaving missing or conflicting values unknown”. Group waiting visits by their saved Jira value. For free technicians use the latest Technician Assigned At among visits still assigned to them in the project that the viewer can see, including completed visits. A region describes an assignment, never the technician's whereabouts. Harsha said “for now if you see mismatch ignore later we can see”. A mismatch does not change ranking or block assignment. The existing defaults on Assign still apply.
+
+**Rovo and MCP.** Harsha said “let it reach” about text reaching Rovo, with the conditions “if its not guessing where techician is” and “if its not predicting the road distance”. Keep technician GPS fields out of the tools. The Dispatcher should never repeat coordinates or a customer address, infer a technician's whereabouts or invent a distance. Field Trip supplies a labelled estimate if a map fails. The single-visit candidate tool still includes the customer's address and free text can contain coordinates. Instructions alone cannot guarantee confidentiality.
+
+**Assignment.** Harsha said “he will decide whether to assign or not” and “if it's per issue its per issue, if its bulk then its bulk”. Rovo reviews the evidence and recommends a technician for each visit in the requested scope. The manager decides which recommendations to apply, individually or in bulk.
+
 ## 27 December 2026 — Judge in any country, one link, pins, Start my day, earliest technician
 
 What is built and what is not: `state.md`, 27 Dec.
@@ -16,7 +93,7 @@ What is built and what is not: `state.md`, 27 Dec.
 - **Start my day records one position.** "we will record location from the technician and from that we give them an order to deliver the job … that location is used for dispatcher purposes as well". Supersedes 8 Dec (a toggle with no location). Still no all-day tracking.
 - **Start trip also starts the day.** Harsha, after a trip ran while the page said "Off duty": "Start trip also marks you on duty, using its own position; no deploy". Start my day is not required first. A technician already on duty keeps their day and its start time.
 - **Dispatcher.** "based on all available technician locations it will understand the distance in between then and suggest who can close this field trip at earliest. That's the main job of the dispatcher agent". Exact and approximate pins both count.
-  - Rovo's order (supersedes the "decide run" order in the 9 Dec spec): free technicians by road minutes, then those on site, then anyone with a visit already waiting for them. Workload and SLA settle near equals.
+  - Rovo's order (supersedes the "decide run" order in the 9 Dec spec): free technicians by road minutes, then those on site, then anyone with a visit already waiting for them. Workload and SLA settle near equals (workload: superseded 27 December, Rovo no longer sees the count).
   - Agent's choices, for Harsha to change: nobody farther than **50 km** is suggested (`PLAN_SETTINGS.reachKm`, was a placeholder of 15); when a map does not answer, a run goes on with road estimates marked as estimates, instead of stopping.
   - A technician between trips is measured from where they started the day or ended their last visit, however long ago. The page and Rovo say when that was.
 - **Auditor.** "see if we can extend that capability to read attachments in the issue as well".
@@ -27,7 +104,7 @@ What is built and what is not: `state.md`, 27 Dec.
 
 - Harsha, on the 25 Dec review: "Fix all four. Fix dispatch abroad, new-space assigning, stuck /go and the duty wording; no deploy".
 - Rule: dispatch distances follow the 12 Dec "Maps outside India" rule, as Start trip does: Ola Maps in India, Geoapify elsewhere. An Ola failure in India is not replaced by Geoapify. A technician with no road to the site is no candidate.
-- Rule: where no form is shown ("Assign N suggested", the Dispatcher) and the space has no region centres, Visit Region is All areas. On the Assign form people still pick (24 Dec).
+- Rule: where no form is shown ("Assign N suggested", the Dispatcher) and the space has no region centres, Visit Region is All areas. **Replaced 27 Dec: the manager always chooses.** On the Assign form people still pick (24 Dec).
 - Rule (agent's choice): `/go` stops at a site that does not answer and offers sign-in, but never forgets it, because Forge gives a live app's failed run the same 424 as a removed app.
 - Rule: "nobody on duty" is only said with "with a recent position", as people can be on duty with a phone that stopped reporting.
 
@@ -259,6 +336,8 @@ What is built and what is not: `state.md`, 27 Dec.
 
 ## 20 December 2026 — Browser live sharing resumes by itself when the page comes back
 
+(Extended 27 December: it keeps trying, not only once on return.)
+
 - Seen on TT-1 (kb5k): the phone browser went to the background after Start trip, sharing stopped ("interrupted"), and it only came back when "Resume sharing" was tapped, so 7:19–7:37 has no route points.
 - Harsha: "Because the browser is not active, it's in background but the moment it opens the live sharing should auto resume".
 - Rule: when the technician page is in front again (or reopened), a trip this browser paused resumes by itself with a fresh GPS reading; the server's checks are unchanged (visit still assigned and En Route, Start trip recorded, no End trip pending). Pausing while hidden stays: the gap is recorded as a fact, not hidden. If resuming fails (location denied, visit changed), the trip stays "Sharing stopped" and Resume sharing is still offered. Another tab or device never resumes it.
@@ -457,7 +536,7 @@ What is built and what is not: `state.md`, 27 Dec.
 - **Scope of the exception: the manager screen only.** Harsha (10 Dec): "this is only for manager screen.. Not for anything related to technician details, issue fields, and audit details and other things." Rovo ranking technicians is allowed only to fill the manager's distance grid with people: across the batch of open visits (manager page, widget) and, for one visit, in that visit's Field Trip panel. Everything else stays under the hard rules: technician actions, issue fields and audit data hold facts only, with no Rovo in their path.
 - **Rovo chooses, Forge computes.** Harsha: "the distance between the technician and the open job is pure math, the sla is math, priority and other fields explain itself based on all this data the dispatcher agent will rank the technicians and pick top 5". Rovo's picks are shown where the manager works, never stored in a Jira field.
 - **Per-visit picks live in the Field Trip side panel** on the visit (the existing `jira:issueContext`), chosen 10 Dec. What it shows follows the status: Open/Assigned → the app's facts per technician, Let Rovo decide for this one visit, Assign on each name; En Route/In Progress → the live trip. Only people with Assign permission in the space see the picks, so the panel counts as a manager screen for "Rovo on the manager screen only".
-- **Workload is shown, not blended** (10 Dec, "Show it, don't blend"): each candidate shows their open visits (Assigned + En Route + In Progress) as a fact. The app's own order stays by road distance; Rovo weighs workload with the rest.
+- **Workload is shown, not blended** (10 Dec, "Show it, don't blend"): each candidate shows their open visits (Assigned + En Route + In Progress) as a fact. The app's own order stays by road distance; Rovo weighs workload with the rest (superseded 27 December: Rovo no longer sees the count; the manager still does).
 - **Assigning is a transition, never just a field** (10 Dec): "assignning a technician means not populating that field, it means we have to move a transition state with right details, the technician chosen and the region the visit belongs". A **Reassign technician** transition (id 71, Assigned → Assigned, same screen, validator and Dispatched By post function as 11) was added to the FV workflow (v14). The app runs it for an Assigned visit; only a space whose workflow has no such transition falls back to changing the assignee.
 - **Native Jira config, chosen 10 Dec:** a Field Technician project role scopes Assignable User (Harsha names the members); the Unassigned visits queue gains a Visit Region column; the five disabled "FV: …" automation flows are deleted (rather than fixing the placeholder account id in "FV: Audit field changed by a person"). Each change is made with Harsha's go-ahead at the time. Go-ahead given 10 Dec for the queue column only ("Queue column only"): the disabled flows stay for now; the role waits for its members.
 
@@ -556,7 +635,7 @@ What is built and what is not: `state.md`, 27 Dec.
 ## 7. Manager screen
 
 - Brief (8 Dec): see what every technician is doing and every visit's state; a suggested nearest technician under every waiting visit; the manager may follow it or not; customer feedback; "make manager life easier by building visibility".
-- **Distance grid**, minimal text (8 Dec), rebuilt as a "proposed plan" that works for 200 technicians: columns are ranks (3 nearest), each technician suggested at most once, "Assign N suggested", "N need you" filter. Region tabs from per-space `visit.regions`.
+- **Distance grid**, minimal text (8 Dec), rebuilt as a "proposed plan" that works for 200 technicians: columns are ranks (3 nearest), each technician suggested at most once, "Assign N suggested", "N need you" filter. Region tabs from per-space `visit.regions` (tabs superseded by the 27 Dec Visit Region decision).
 - Design doc: `docs/project/manager-screen-design.md`.
 
 ## 8. Git and branches
